@@ -268,9 +268,27 @@ def test_build_air_to_ground_flight_connects_air_motion_and_clamps_fence():
     assert continuous["t_total"] == flight["t_total"]
     assert continuous["total_distance_ft"] == flight["total_distance_ft"]
 
+    # Boundary continuity at t == t_hang and immediate post-landing rollout
+    s_hang, z_hang = flight["position_at_t"](air["t_hang"])
+    assert (s_hang, z_hang) == pytest.approx((air["d_landing"], 0.0), abs=1e-6)
+    s_roll, z_roll = flight["position_at_t"](air["t_hang"] + 0.02)
+    assert s_roll >= air["d_landing"]
+    assert z_roll >= 0.0
+
+    # Deep liner landing short of fence rolls into the wall and clamps to fence_dist
+    roll_to_fence = _build_air_to_ground_flight(105.0, 15.0, 45.0, 3.0)
+    fence = fence_distance_for_spray(45.0)
+    assert roll_to_fence["landing_distance_ft"] < fence
+    assert roll_to_fence["total_distance_ft"] == pytest.approx(fence, abs=0.1)
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+        t_probe = roll_to_fence["t_hang"] + frac * (roll_to_fence["t_total"] - roll_to_fence["t_hang"])
+        s_probe, z_probe = roll_to_fence["position_at_t"](t_probe)
+        assert s_probe <= fence + 1e-6
+        assert s_probe <= roll_to_fence["total_distance_ft"] + 0.05
+        assert z_probe >= 0.0
+
     # Deep fly ball clamps rollout total_distance_ft to fence distance
     deep = _build_air_to_ground_flight(115.0, 28.0, 45.0, 3.0)
-    fence = fence_distance_for_spray(45.0)
     assert deep["total_distance_ft"] <= fence
     s_end, z_end = deep["position_at_t"](deep["t_total"])
     assert s_end <= fence + 1e-6

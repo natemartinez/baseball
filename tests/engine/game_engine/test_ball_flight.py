@@ -257,7 +257,7 @@ def test_trace_flag_does_not_change_seeded_outcomes(monkeypatch):
     assert any(row[1] is not None for row in with_trace)
 
 
-def test_solve_air_motion_returns_calibrated_kinematics_and_handles_edge_cases():
+def test_solve_air_motion_returns_calibrated_kinematics_and_handles_edge_cases(monkeypatch):
     from backend.engine.game_engine.physics import solve_air_motion
     from backend.engine.game_engine.physics.ball_flight import _sample_air_at_time
 
@@ -276,14 +276,32 @@ def test_solve_air_motion_returns_calibrated_kinematics_and_handles_edge_cases()
     assert trace['distance_ft'] == round(air['d_landing'], 1)
     assert trace['apex_height_ft'] == round(air['apex_height'], 1)
 
-    # Vertical / out-of-range inputs clamp safely without zero-division
-    vertical = solve_air_motion(200.0, 90.0, contact_height_ft=0.0)
-    assert vertical['exit_velocity_mph'] == 125.0
-    assert vertical['launch_angle_deg'] == 85.0
-    assert vertical['contact_height_ft'] == 0.0
-    assert vertical['t_hang'] >= 0.05
-    assert 1.0 <= vertical['g_eff'] <= 250.0
-    assert vertical['d_landing'] >= 0.0
+    # Upper and lower input clamping
+    upper = solve_air_motion(200.0, 90.0, contact_height_ft=10.0)
+    assert upper['exit_velocity_mph'] == 125.0
+    assert upper['launch_angle_deg'] == 85.0
+    assert upper['contact_height_ft'] == 6.0
+    assert upper['t_hang'] >= 0.05
+    assert 1.0 <= upper['g_eff'] <= 250.0
+    assert upper['d_landing'] > 0.0
+
+    lower = solve_air_motion(10.0, -50.0, contact_height_ft=-2.0)
+    assert lower['exit_velocity_mph'] == 30.0
+    assert lower['launch_angle_deg'] == -30.0
+    assert lower['contact_height_ft'] == 0.0
+    assert lower['t_hang'] == 0.05
+
+    # Low-launch ground-contact hit exercises t_hang and g_eff floors
+    floor_case = solve_air_motion(30.0, 0.01, contact_height_ft=0.0)
+    assert floor_case['t_hang'] == 0.05
+    assert floor_case['g_eff'] == 1.0
+
+    # Defensive abs(v0xy) < 1e-6 guard
+    monkeypatch.setattr(ball_flight.math, 'cos', lambda _rad: 0.0)
+    zero_xy = solve_air_motion(90.0, 85.0, contact_height_ft=3.0)
+    assert zero_xy['d_landing'] == 0.0
+    assert zero_xy['c'] == 0.0
+    assert zero_xy['v_impact_xy'] == 0.0
 
     # Boundary sampling at t=0 and t=t_hang
     s_0, z_0 = _sample_air_at_time(air, 0.0)
