@@ -113,12 +113,12 @@ export async function runPreloadStep(
     await loader();
     return { isPreloading: false, preloadError: null };
   } catch (err: unknown) {
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : typeof err === 'string' && err
-          ? err
-          : 'Unable to pre-load teams and rosters.';
+    let message = 'Unable to pre-load teams and rosters.';
+    if (err instanceof Error && err.message) {
+      message = err.message;
+    } else if (typeof err === 'string' && err) {
+      message = err;
+    }
     return { isPreloading: false, preloadError: message };
   }
 }

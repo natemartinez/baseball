@@ -247,6 +247,12 @@ export interface ZoneOptionWeight {
   is_least_likely: boolean;
 }
 
+export interface ManagerOverrides {
+  pitch_intent?: string | null;
+  batter_approach?: string | null;
+  defense_alignment?: string | null;
+}
+
 export interface StrategyIntentDecision {
   strategy_name: string;
   situation_tag: 'BASES_LOADED' | 'DOUBLE_PLAY_SITUATION' | 'SCORING_POSITION' | 'BASES_EMPTY';
@@ -257,6 +263,11 @@ export interface StrategyIntentDecision {
   pitch_weights: PitchOptionWeight[];
   zone_weights: ZoneOptionWeight[];
   command_quality?: CommandQuality;
+  team_adjustments?: {
+    team_abbr?: string;
+    philosophy_label?: string;
+    active_triggers?: string[];
+  };
 }
 
 export interface TeamAnalyticsProfile {
