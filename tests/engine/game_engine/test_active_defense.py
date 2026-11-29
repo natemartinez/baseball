@@ -1,6 +1,6 @@
 import pytest
 from backend.engine.models.player import Player
-from backend.engine.game_engine.defense import (
+from backend.engine.game_engine.fielding_logic import (
     ActiveDefense,
     FielderState,
     STANDARD_FIELDER_COORDINATES,
@@ -68,4 +68,25 @@ def test_standard_outfield_coordinates_match_expanded_park():
     assert STANDARD_FIELDER_COORDINATES["LF"] == (-122.0, 268.0)
     assert STANDARD_FIELDER_COORDINATES["CF"] == (0.0, 335.0)
     assert STANDARD_FIELDER_COORDINATES["RF"] == (122.0, 268.0)
+
+
+def test_standard_corner_infield_coordinates_match_straight_up_alignment():
+    import math
+
+    x_1b, y_1b = STANDARD_FIELDER_COORDINATES["1B"]
+    off_line_1b = (y_1b - x_1b) / math.sqrt(2.0)
+    depth_1b = (y_1b + x_1b) / math.sqrt(2.0) - 90.0
+    dist_home_1b = math.hypot(x_1b, y_1b)
+    assert 10.0 <= off_line_1b <= 15.0
+    assert 0.0 <= depth_1b <= 15.0
+    assert 85.0 <= dist_home_1b <= 130.0
+
+    x_3b, y_3b = STANDARD_FIELDER_COORDINATES["3B"]
+    off_line_3b = (y_3b - abs(x_3b)) / math.sqrt(2.0)
+    depth_3b = (y_3b + abs(x_3b)) / math.sqrt(2.0) - 90.0
+    dist_home_3b = math.hypot(x_3b, y_3b)
+    assert 10.0 <= off_line_3b <= 15.0
+    assert 0.0 <= depth_3b <= 10.0
+    assert 80.0 <= dist_home_3b <= 130.0
+
 

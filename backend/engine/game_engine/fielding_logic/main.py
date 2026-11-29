@@ -16,25 +16,14 @@ from backend.engine.models.player import (
 
 STANDARD_FIELDER_COORDINATES: Dict[str, Tuple[float, float]] = {
     "P": (0.0, 60.5),
-    "1B": (63.6, 63.6),
+    "1B": (63.3, 81.0),
     "2B": (45.0, 115.0),
-    "3B": (-63.6, 63.6),
+    "3B": (-60.5, 78.1),
     "SS": (-45.0, 115.0),
     "LF": (-122.0, 268.0),
     "CF": (0.0, 335.0),
     "RF": (122.0, 268.0),
 }
-
-DEFENSIVE_POSITIONS: Tuple[str, ...] = (
-    "P",
-    "1B",
-    "2B",
-    "3B",
-    "SS",
-    "LF",
-    "CF",
-    "RF",
-)
 
 
 @dataclass
@@ -58,8 +47,7 @@ class ActiveDefense:
     def default(cls) -> "ActiveDefense":
         """Instantiates default 8-man defense positioned at standard coordinates."""
         fielders: Dict[str, FielderState] = {}
-        for pos in DEFENSIVE_POSITIONS:
-            std_x, std_y = STANDARD_FIELDER_COORDINATES[pos]
+        for pos, (std_x, std_y) in STANDARD_FIELDER_COORDINATES.items():
             p = Player(
                 name=f"Default {pos}",
                 position=pos,
@@ -88,11 +76,11 @@ class ActiveDefense:
         if defending_lineup:
             for p in defending_lineup:
                 pos = str(getattr(p, "position", "") or "").upper()
-                if pos in DEFENSIVE_POSITIONS and pos not in lineup_by_pos:
+                if pos in STANDARD_FIELDER_COORDINATES and pos not in lineup_by_pos:
                     lineup_by_pos[pos] = p
 
         fielders: Dict[str, FielderState] = {}
-        for pos in DEFENSIVE_POSITIONS:
+        for pos, (std_x, std_y) in STANDARD_FIELDER_COORDINATES.items():
             if pos == "P":
                 player = pitcher or lineup_by_pos.get("P")
                 if player is None:
@@ -102,7 +90,6 @@ class ActiveDefense:
                 if player is None:
                     player = Player(name=f"Default {pos}", position=pos, ratings=dict(DEFAULT_DEFENSIVE_RATINGS))
 
-            std_x, std_y = STANDARD_FIELDER_COORDINATES[pos]
             pos_rating = player.get_defensive_rating("positioning")
 
             # Positioning depth shading

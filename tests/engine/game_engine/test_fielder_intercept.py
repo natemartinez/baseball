@@ -1,5 +1,5 @@
 import pytest
-from backend.engine.game_engine.defense import ActiveDefense
+from backend.engine.game_engine.fielding_logic import ActiveDefense
 from backend.engine.game_engine.physics.fielder_intercept import (
     solve_continuous_ball_flight,
     solve_defense_intercept,

@@ -4,7 +4,7 @@ Integration tests for Infield Throws, Batter-Runner Timing, and Contact Outcome 
 
 import pytest
 from backend.engine.batting_engine.contact.contact_outcome import resolve_contact_outcome
-from backend.engine.game_engine.defense import ActiveDefense
+from backend.engine.game_engine.fielding_logic import ActiveDefense
 
 
 def test_routine_groundout_to_ss_has_throw_telemetry():

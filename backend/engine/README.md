@@ -67,7 +67,8 @@ When fixing a bug or altering baseball behavior, use this quick-reference table 
 
 1. **State Mutation Boundary:** Only `GameEngine` mutates game state (`balls`, `strikes`, `outs`, `score`, `runners`).
 2. **Pure Calculation Engines:** `PitchingEngine` and `BattingEngine` are pure functional coordinators; they accept pre-pitch context and return outcomes without modifying global game state.
-3. **Backward Compatibility:** Root modules (`batters.py`, `batter_strategy.py`, `ball_flight.py`, `strike_zone.py`, `gameday_math.py`) maintain lightweight backward-compatibility shims using in-place module aliasing (`sys.modules[__name__] = _canonical`), while contact resolution and outcomes live cleanly under `batting_engine/contact/`.
+3. **Cold Path vs. Hot Path Separation:** Precompute static player baselines, normalized profiles, arsenals, and defensive alignments once on the **Cold Path** (game load, mound entry, or substitution). Keep the **Hot Path** (per-pitch execution) limited to live dynamic modifiers (count, fatigue, confidence/effectiveness deltas, situational context, and flight/intercept physics).
+4. **Backward Compatibility:** Root modules (`batters.py`, `batter_strategy.py`, `ball_flight.py`, `strike_zone.py`, `gameday_math.py`) maintain lightweight backward-compatibility shims using in-place module aliasing (`sys.modules[__name__] = _canonical`), while contact resolution and outcomes live cleanly under `batting_engine/contact/`.
 
 ---
 

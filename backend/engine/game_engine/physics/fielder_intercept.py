@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import math
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from backend.engine.game_engine.defense import ActiveDefense, FielderState
+from backend.engine.game_engine.fielding_logic import ActiveDefense, FielderState
 from backend.engine.game_engine.physics.ball_flight import (
     CONTACT_HEIGHT_FT,
     GROUND_LAUNCH_ANGLE,

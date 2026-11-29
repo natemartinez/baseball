@@ -92,7 +92,7 @@ def test_orchestrator_accepts_precomputed_delivery_without_pitching_engine():
 
 
 def test_pitch_orchestration_uses_defending_team_active_defense():
-    from backend.engine.game_engine.defense import ActiveDefense
+    from backend.engine.game_engine.fielding_logic import ActiveDefense
     from tests.conftest import _game
 
     game = _game(seed=2026, batter_id=4)

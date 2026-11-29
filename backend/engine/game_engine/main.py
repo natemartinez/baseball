@@ -207,7 +207,7 @@ class GameEngine:
 
     def get_active_defense(self) -> Any:
         """Returns the ActiveDefense spatial alignment for the currently defending team."""
-        from .defense import ActiveDefense
+        from .fielding_logic import ActiveDefense
         defending_lineup = self.home_lineup if self.top_bottom == 'TOP' else self.away_lineup
         pitcher = self.current_pitcher_obj()
         return ActiveDefense.from_lineup(defending_lineup=defending_lineup, pitcher=pitcher)

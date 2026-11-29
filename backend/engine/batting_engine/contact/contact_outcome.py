@@ -19,7 +19,7 @@ grounders in front of the plate are infield hits rather than automatic outs.
 import math
 from typing import Any, Dict, Optional, Tuple
 
-from ...game_engine.defense import ActiveDefense
+from ...game_engine.fielding_logic import ActiveDefense
 from ...game_engine.physics.ball_flight import (
     compute_batted_ball_geometry,
     compute_batted_ball_trace,
@@ -53,10 +53,10 @@ FOUL_LINE_DEG = 45.0
 # mirrored in frontend/app/src/services/fielders.ts.
 FIELDERS: Tuple[Dict[str, Any], ...] = (
     {'id': 'P', 'label': 'P', 'name': 'pitcher', 'x': 0.0, 'y': 60.5, 'responsibility_radius': 26.0, 'ground_radius': 5.5, 'is_infield': True},
-    {'id': '1B', 'label': '1B', 'name': 'first base', 'x': 63.6, 'y': 63.6, 'responsibility_radius': 44.0, 'ground_radius': 12.0, 'is_infield': True},
+    {'id': '1B', 'label': '1B', 'name': 'first base', 'x': 63.3, 'y': 81.0, 'responsibility_radius': 44.0, 'ground_radius': 12.0, 'is_infield': True},
     {'id': '2B', 'label': '2B', 'name': 'second base', 'x': 45.0, 'y': 115.0, 'responsibility_radius': 48.0, 'ground_radius': 14.0, 'is_infield': True},
     {'id': 'SS', 'label': 'SS', 'name': 'shortstop', 'x': -45.0, 'y': 115.0, 'responsibility_radius': 48.0, 'ground_radius': 14.0, 'is_infield': True},
-    {'id': '3B', 'label': '3B', 'name': 'third base', 'x': -63.6, 'y': 63.6, 'responsibility_radius': 44.0, 'ground_radius': 12.0, 'is_infield': True},
+    {'id': '3B', 'label': '3B', 'name': 'third base', 'x': -60.5, 'y': 78.1, 'responsibility_radius': 44.0, 'ground_radius': 12.0, 'is_infield': True},
     {'id': 'LF', 'label': 'LF', 'name': 'left field', 'x': -122.0, 'y': 268.0, 'responsibility_radius': 64.0, 'ground_radius': 0.0, 'is_infield': False},
     {'id': 'CF', 'label': 'CF', 'name': 'center field', 'x': 0.0, 'y': 335.0, 'responsibility_radius': 68.0, 'ground_radius': 0.0, 'is_infield': False},
     {'id': 'RF', 'label': 'RF', 'name': 'right field', 'x': 122.0, 'y': 268.0, 'responsibility_radius': 64.0, 'ground_radius': 0.0, 'is_infield': False},

@@ -31,15 +31,15 @@ def test_contact_outcome_maps_landing_to_result():
     assert gap['call'] == 'SINGLE'
     assert gap['fielder_name'] is None
 
-    weak = resolve_contact_outcome(119.3, -25.0, -33.6)
+    weak = resolve_contact_outcome(119.3, -25.0, -8.0)
     assert weak['call'] == 'SINGLE'
     assert weak['fielder_name'] is None
     assert weak['batted_ball'] is not None
 
 
 def test_short_grounder_in_front_of_plate_is_not_an_automatic_out():
-    # Grounder through the gap rolls past the infielders and is an infield/outfield hit
-    contact = resolve_contact_outcome(119.3, -25.0, -33.6)
+    # Grounder through the P/SS middle gap rolls past the infielders and is an infield/outfield hit
+    contact = resolve_contact_outcome(119.3, -25.0, -8.0)
     assert contact['call'] == 'SINGLE'
     assert contact['batted_ball']['landing_y_ft'] >= 100.0
     assert contact['fielder_name'] is None
@@ -71,8 +71,8 @@ def test_routine_ground_out_has_realistic_transit_time():
 
 
 def test_gap_grounders_roll_into_outfield_for_singles():
-    # Scorcher through the gap (-33.6 deg) splits fielders into shallow outfield
-    gap_single = resolve_contact_outcome(105.0, 0.0, -33.6)
+    # Scorcher through the P/SS middle gap (-8.0 deg) splits fielders into outfield
+    gap_single = resolve_contact_outcome(105.0, 0.0, -8.0)
     assert gap_single['call'] == 'SINGLE'
     assert gap_single['batted_ball']['distance_ft'] >= 160.0
 
@@ -291,8 +291,8 @@ def test_infield_grounder_out_vs_outfield_base_hit():
     assert ground_out["batted_ball"]["fielder_id"] == "SS"
     assert ground_out["batted_ball"]["fielding_type"] in ("GROUND_SCOOP", "BACKHAND_PICK")
 
-    # Rocket grounder through the gap (105 mph, -33.6 deg) reaches outfield grass
-    gap_hit = resolve_contact_outcome(105.0, 0.0, -33.6)
+    # Rocket grounder through the P/SS middle gap (105 mph, -8.0 deg) reaches outfield grass
+    gap_hit = resolve_contact_outcome(105.0, 0.0, -8.0)
     assert gap_hit["call"] in ("SINGLE", "DOUBLE")
 
 
@@ -329,8 +329,8 @@ def test_all_batted_ball_base_hits_are_called_singles_pending_baserunners():
     assert wall['call'] == 'SINGLE'
     assert wall['batted_ball']['is_clean_hit'] is True
 
-    # Clean grounder through the 5.5 hole (-33.6 deg, 105 mph) -> SINGLE
-    grounder = resolve_contact_outcome(105.0, 0.0, -33.6)
+    # Clean grounder through the P/SS middle gap (-8.0 deg, 105 mph) -> SINGLE
+    grounder = resolve_contact_outcome(105.0, 0.0, -8.0)
     assert grounder['call'] == 'SINGLE'
     assert grounder['batted_ball']['is_clean_hit'] is True
 
