@@ -259,6 +259,47 @@ export interface StrategyIntentDecision {
   command_quality?: CommandQuality;
 }
 
+export interface TeamAnalyticsProfile {
+  pitch_category_multipliers: Record<string, number>;
+  zone_type_multipliers: Record<string, number>;
+  platoon_strictness: number;
+  chase_aggression: number;
+  plate_patience_logit: number;
+  shift_aggressiveness: number;
+  baserunning_aggression: number;
+}
+
+export interface TeamManagerProfile {
+  aggression_when_behind: number;
+  momentum_sensitivity: number;
+  infield_in_bias: number;
+  no_doubles_bias: number;
+}
+
+export interface TeamStrategyProfile {
+  team_id?: number | null;
+  team_abbr: string;
+  team_name: string;
+  philosophy_label: string;
+  analytics: TeamAnalyticsProfile;
+  manager: TeamManagerProfile;
+}
+
+export interface ActiveDefenseFielder {
+  position_id: string;
+  player_id: number | null;
+  player_name: string;
+  x: number;
+  y: number;
+  depth_ft: number;
+}
+
+export interface ActiveDefensePayload {
+  alignment: string;
+  alignment_reason: string;
+  fielders: Record<string, ActiveDefenseFielder>;
+}
+
 export interface GameState {
   inning: number;
   top_bottom: 'TOP' | 'BOT';
@@ -274,6 +315,8 @@ export interface GameState {
   away_team: string;
   win_probability?: number;
   strategy_intent?: StrategyIntentDecision;
+  team_strategies?: Record<string, TeamStrategyProfile>;
+  active_defense?: ActiveDefensePayload;
 }
 
 export type BattedBallSample = [number, number, number, number?];
@@ -410,12 +453,15 @@ export interface TeamDto {
   id: number;
   name: string;
   abbreviation?: string | null;
+  strategy_profile?: TeamStrategyProfile;
   position_players?: Record<string, unknown>[];
   pitchers?: {
     starters: Record<string, unknown>[];
     bullpen: Record<string, unknown>[];
   };
 }
+
+export type TeamInfo = TeamDto;
 
 export interface TeamsResponse {
   status: string;
