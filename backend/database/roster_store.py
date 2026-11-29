@@ -7,6 +7,7 @@ delivering O(1) constant-time access for runtime operations.
 """
 
 import copy
+from dataclasses import replace
 import json
 from pathlib import Path
 import threading
@@ -21,6 +22,11 @@ from backend.engine.models.player import (
     DEFAULT_DEFENSIVE_RATINGS,
     Player,
 )
+from backend.engine.models.team_strategy import (
+    NEUTRAL_TEAM_STRATEGY,
+    TeamStrategyProfile,
+    load_team_strategies,
+)
 
 
 class RosterStore:
@@ -33,6 +39,8 @@ class RosterStore:
         self._teams_by_name: Dict[str, Dict[str, Any]] = {}
         self._rosters: Dict[Tuple[int, int], Dict[str, Any]] = {}
         self._players_by_id: Dict[Tuple[int, int], Player] = {}
+        self._team_strategies_by_id: Dict[int, TeamStrategyProfile] = {}
+        self._team_strategies_by_name: Dict[str, TeamStrategyProfile] = {}
         self._is_warmed: bool = False
 
     @property
@@ -48,6 +56,8 @@ class RosterStore:
             self._teams_by_name.clear()
             self._rosters.clear()
             self._players_by_id.clear()
+            self._team_strategies_by_id.clear()
+            self._team_strategies_by_name.clear()
             self._is_warmed = False
 
     def warmup(self, season: int = 2026, force: bool = False) -> None:
@@ -61,6 +71,11 @@ class RosterStore:
 
             raw_teams = db_get_all_teams()
             self._teams = [dict(t) for t in raw_teams]
+            self._team_strategies_by_id.clear()
+            self._team_strategies_by_name.clear()
+            loaded_strategies = load_team_strategies()
+            for key, profile in loaded_strategies.items():
+                self._team_strategies_by_name[key.strip().lower()] = profile
 
             # Attempt to load supplementary 40-man roster data
             latest_roster_data = {}
@@ -81,6 +96,18 @@ class RosterStore:
                 self._teams_by_name[t_name.lower()] = t
                 if t_abbr:
                     self._teams_by_name[t_abbr.lower()] = t
+
+                strategy = (
+                    loaded_strategies.get(t_abbr.upper())
+                    or loaded_strategies.get(t_name.lower())
+                    or NEUTRAL_TEAM_STRATEGY
+                )
+                if strategy is not NEUTRAL_TEAM_STRATEGY and strategy.team_id is None:
+                    strategy = replace(strategy, team_id=t_id)
+                self._team_strategies_by_id[t_id] = strategy
+                self._team_strategies_by_name[t_name.lower()] = strategy
+                if t_abbr:
+                    self._team_strategies_by_name[t_abbr.lower()] = strategy
 
                 db_players = list(db_get_team_roster_players(t_name, season=season))
                 existing_names = {p.name.lower(): p for p in db_players}
@@ -325,6 +352,25 @@ class RosterStore:
                 return dict(t)
 
             return None
+
+    def get_team_strategy(self, identifier: Any) -> TeamStrategyProfile:
+        """Resolves team strategy profile by ID, name, or abbreviation in O(1) time."""
+        if identifier is None:
+            return NEUTRAL_TEAM_STRATEGY
+        if not self._is_warmed:
+            self.warmup()
+
+        with self._lock:
+            is_int = isinstance(identifier, int) and not isinstance(identifier, bool)
+            if is_int or str(identifier).strip().isdigit():
+                strategy = self._team_strategies_by_id.get(int(identifier))
+                if strategy is not None:
+                    return strategy
+
+            key = str(identifier).strip().lower()
+            if not key:
+                return NEUTRAL_TEAM_STRATEGY
+            return self._team_strategies_by_name.get(key, NEUTRAL_TEAM_STRATEGY)
 
     def get_roster(
         self, team_identifier: Any, season: int = 2026, clone: bool = True
