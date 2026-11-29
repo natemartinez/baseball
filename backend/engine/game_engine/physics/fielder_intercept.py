@@ -13,14 +13,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from backend.engine.game_engine.defense import ActiveDefense, FielderState
 from backend.engine.game_engine.physics.ball_flight import (
     CONTACT_HEIGHT_FT,
-    G,
+    GROUND_LAUNCH_ANGLE,
     MAX_GROUND_DISTANCE_FT,
-    MPH_TO_FPS,
     _clamp,
-    _drag_coefficient,
+    _sample_air_at_time,
     _sample_ground_at_time,
     fence_distance_for_spray,
     ground_transit_time,
+    solve_air_motion,
     solve_ground_motion,
 )
 
@@ -40,6 +40,55 @@ class InterceptResult:
     samples: List[List[float]]
 
 
+def _build_air_to_ground_flight(
+    ev: float,
+    launch: float,
+    spray: float,
+    contact_h: float,
+) -> Dict[str, Any]:
+    """Connects airborne projectile kinematics with landing ground bounce and rollout."""
+    air = solve_air_motion(ev, launch, contact_h)
+    t_hang = air["t_hang"]
+    d_landing = air["d_landing"]
+    v_impact_xy = air["v_impact_xy"]
+    v_impact_z = air["v_impact_z"]
+
+    ground_motion = solve_ground_motion(
+        exit_velocity_mph=ev,
+        launch_angle_deg=launch,
+        contact_height_ft=0.0,
+        v_xy=v_impact_xy,
+        v_z=v_impact_z,
+    )
+    d_ground = ground_motion["d_total"]
+    fence_dist = fence_distance_for_spray(spray)
+    d_total = min(fence_dist, d_landing + d_ground)
+    t_ground_roll = ground_transit_time(ground_motion, d_ground)
+    t_total = t_hang + t_ground_roll
+
+    def position_at_t_air(t: float) -> Tuple[float, float]:
+        if t <= t_hang:
+            return _sample_air_at_time(air, t)
+        if t >= t_total:
+            return (d_total, 0.0)
+        s_g, z_g = _sample_ground_at_time(ground_motion, 0.0, t - t_hang)
+        return (min(d_total, d_landing + s_g), max(0.0, z_g))
+
+    return {
+        "exit_velocity_mph": round(ev, 1),
+        "launch_angle_deg": round(launch, 1),
+        "spray_angle_deg": round(spray, 1),
+        "contact_height_ft": contact_h,
+        "t_hang": round(t_hang, 3),
+        "landing_distance_ft": round(d_landing, 1),
+        "total_distance_ft": round(d_total, 1),
+        "v_impact_xy": round(v_impact_xy, 1),
+        "v_impact_z": round(v_impact_z, 1),
+        "t_total": round(t_total, 3),
+        "position_at_t": position_at_t_air,
+    }
+
+
 def solve_continuous_ball_flight(
     exit_velocity_mph: float,
     launch_angle_deg: float,
@@ -55,12 +104,7 @@ def solve_continuous_ball_flight(
     spray = _clamp(float(spray_angle_deg), -80.0, 80.0)
     contact_h = _clamp(float(contact_height_ft), 0.0, 6.0)
 
-    theta = math.radians(launch)
-    v0 = ev * MPH_TO_FPS
-    v0z = v0 * math.sin(theta)
-    v0xy = v0 * math.cos(theta)
-
-    if launch < 10.0:
+    if launch < GROUND_LAUNCH_ANGLE:
         ground_motion = solve_ground_motion(ev, launch, contact_h)
         t_hang = ground_motion["t_descent"]
         d_landing = ground_motion["d_descent"]
@@ -91,76 +135,7 @@ def solve_continuous_ball_flight(
             "position_at_t": position_at_t_ground,
         }
 
-    # Airborne trajectory (launch >= 10.0)
-    discriminant = v0z * v0z + 2.0 * G * contact_h
-    t_vac = (v0z + math.sqrt(max(0.0, discriminant))) / G
-    t_vac = max(t_vac, 0.05)
-
-    hang_factor = (
-        1.0
-        - 0.008 * max(0.0, launch - 45.0)
-        - 0.0002 * max(0.0, 95.0 - ev)
-    )
-    hang_factor = _clamp(hang_factor, 0.80, 1.05)
-    t_hang = _clamp(t_vac * hang_factor, 0.05, 7.0)
-
-    k = _drag_coefficient(launch)
-    d_landing = (v0xy / k) * (1.0 - math.exp(-k * t_hang)) if v0xy > 1e-6 else 0.0
-
-    travel = v0xy * t_hang
-    c = _clamp(1.0 - d_landing / travel, 0.0, 0.95) if travel > 1e-6 else 0.0
-
-    g_eff = 2.0 * (contact_h + v0z * t_hang) / (t_hang * t_hang)
-    g_eff = _clamp(g_eff, 1.0, 250.0)
-
-    # Impact velocity vectors at landing
-    v_impact_xy = v0xy * math.exp(-k * t_hang)
-    v_impact_z = -(v0z - g_eff * t_hang)
-
-    # Ground rollout solver connected at landing point
-    ground_motion = solve_ground_motion(
-        exit_velocity_mph=ev,
-        launch_angle_deg=launch,
-        contact_height_ft=0.0,
-        v_xy=v_impact_xy,
-        v_z=v_impact_z,
-    )
-    d_ground = ground_motion["d_total"]
-    fence_dist = fence_distance_for_spray(spray)
-    d_total = min(fence_dist, d_landing + d_ground)
-    t_ground_roll = ground_transit_time(ground_motion, d_ground)
-    t_total = t_hang + t_ground_roll
-
-    def position_at_t_air(t: float) -> Tuple[float, float]:
-        if t <= 0.0:
-            return (0.0, contact_h)
-        if t < t_hang:
-            u = t / t_hang
-            s = travel * u * (1.0 - c * u)
-            z = contact_h + v0z * t - 0.5 * g_eff * t * t
-            return (s, max(0.0, z))
-        if t == t_hang:
-            return (d_landing, 0.0)
-        if t >= t_total:
-            return (d_total, 0.0)
-        # Ground rollout phase
-        dt = t - t_hang
-        s_g, z_g = _sample_ground_at_time(ground_motion, 0.0, dt)
-        return (min(d_total, d_landing + s_g), max(0.0, z_g))
-
-    return {
-        "exit_velocity_mph": round(ev, 1),
-        "launch_angle_deg": round(launch, 1),
-        "spray_angle_deg": round(spray, 1),
-        "contact_height_ft": contact_h,
-        "t_hang": round(t_hang, 3),
-        "landing_distance_ft": round(d_landing, 1),
-        "total_distance_ft": round(d_total, 1),
-        "v_impact_xy": round(v_impact_xy, 1),
-        "v_impact_z": round(v_impact_z, 1),
-        "t_total": round(t_total, 3),
-        "position_at_t": position_at_t_air,
-    }
+    return _build_air_to_ground_flight(ev, launch, spray, contact_h)
 
 
 def generate_bounded_samples(

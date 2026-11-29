@@ -248,3 +248,31 @@ def test_section3_ground_retrieval_does_not_teleport_fielder_to_landing_spot():
             f"(only {res.t_intercept - motion['t_hang']:+.3f}s after t_hang={motion['t_hang']:.3f}s)"
         )
         assert res.fielding_type in ("GROUND_SCOOP", "UNFIELDED")
+
+
+def test_build_air_to_ground_flight_connects_air_motion_and_clamps_fence():
+    from backend.engine.game_engine.physics.ball_flight import (
+        fence_distance_for_spray,
+        solve_air_motion,
+    )
+    from backend.engine.game_engine.physics.fielder_intercept import _build_air_to_ground_flight
+
+    air = solve_air_motion(95.0, 15.0, contact_height_ft=3.0)
+    flight = _build_air_to_ground_flight(95.0, 15.0, 0.0, 3.0)
+    continuous = solve_continuous_ball_flight(95.0, 15.0, 0.0, contact_height_ft=3.0)
+
+    assert flight["t_hang"] == pytest.approx(air["t_hang"], abs=1e-3)
+    assert flight["landing_distance_ft"] == pytest.approx(air["d_landing"], abs=0.1)
+    assert flight["v_impact_xy"] == pytest.approx(air["v_impact_xy"], abs=0.1)
+    assert flight["v_impact_z"] == pytest.approx(air["v_impact_z"], abs=0.1)
+    assert continuous["t_total"] == flight["t_total"]
+    assert continuous["total_distance_ft"] == flight["total_distance_ft"]
+
+    # Deep fly ball clamps rollout total_distance_ft to fence distance
+    deep = _build_air_to_ground_flight(115.0, 28.0, 45.0, 3.0)
+    fence = fence_distance_for_spray(45.0)
+    assert deep["total_distance_ft"] <= fence
+    s_end, z_end = deep["position_at_t"](deep["t_total"])
+    assert s_end <= fence + 1e-6
+    assert z_end == 0.0
+
