@@ -257,17 +257,19 @@ def resolve_contact_outcome(
     if not fair:
         foul_trace = None
         if trace is not None:
-            t_stop = motion["t_total"]
+            t_stop = max(0.01, float(motion["t_total"]))
             foul_samples = generate_bounded_samples(motion, spray, t_stop, 20)
+            end_x, end_y = foul_samples[-1][0], foul_samples[-1][1]
+            end_distance = math.hypot(end_x, end_y)
             foul_trace = {
                 'exit_velocity_mph': round(ev, 1),
                 'launch_angle_deg': round(launch, 1),
                 'spray_angle_deg': round(spray, 1),
-                'hang_time_s': round(motion["t_hang"], 3),
+                'hang_time_s': round(t_stop, 3),
                 'apex_height_ft': geometry.get('apex_height_ft', 3.0),
-                'distance_ft': round(motion["landing_distance_ft"], 1),
-                'landing_x_ft': landing_x,
-                'landing_y_ft': landing_y,
+                'distance_ft': round(end_distance, 1),
+                'landing_x_ft': round(end_x, 1),
+                'landing_y_ft': round(end_y, 1),
                 'sample_count': len(foul_samples),
                 'samples': foul_samples,
                 'fielded': False,

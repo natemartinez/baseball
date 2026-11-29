@@ -380,3 +380,29 @@ def test_airborne_catch_under_ball_is_in_play_out_not_single():
         assert co['batted_ball']['is_clean_hit'] is False, (
             f"ev={ev} la={la} sp={sp}: is_clean_hit should be False for a catch"
         )
+
+
+def test_foul_ball_trace_duration_and_landing_match_samples():
+    """Foul traces must align hang_time_s and landing coords with samples[-1] so UI never teleports."""
+    import math
+
+    cases = [
+        (90.0, -5.0, 55.0),   # foul grounder
+        (95.0, 8.0, 60.0),    # foul low liner
+        (95.0, 25.0, 60.0),   # foul fly ball
+        (115.0, -10.0, -58.0),  # hard foul chopper
+    ]
+    for ev, la, sp in cases:
+        res = resolve_contact_outcome(ev, la, sp)
+        assert res is not None
+        assert res['call'] == 'FOUL'
+        trace = res['batted_ball']
+        assert trace is not None
+        last_sample = trace['samples'][-1]
+        assert trace['hang_time_s'] == pytest.approx(last_sample[3], abs=0.02)
+        assert trace['landing_x_ft'] == pytest.approx(last_sample[0], abs=0.2)
+        assert trace['landing_y_ft'] == pytest.approx(last_sample[1], abs=0.2)
+        assert trace['distance_ft'] == pytest.approx(
+            math.hypot(last_sample[0], last_sample[1]), abs=0.5
+        )
+
