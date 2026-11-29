@@ -83,11 +83,12 @@ def _compute_team_flow_logit(
             effect = FLOW_TRIGGER_EFFECTS.get(trigger, {})
             logit_delta += _number(effect.get('batter_aggression_logit', 0.0), 0.0)
 
-    effective_score_diff = (
-        int(score_diff)
-        if score_diff
-        else (int(getattr(flow_state, 'score_diff', 0) or 0) if flow_state is not None else 0)
-    )
+    if score_diff:
+        effective_score_diff = int(score_diff)
+    elif flow_state is not None:
+        effective_score_diff = int(getattr(flow_state, 'score_diff', 0) or 0)
+    else:
+        effective_score_diff = 0
     if effective_score_diff < 0:
         manager = getattr(team_strategy, 'manager', None) if team_strategy is not None else None
         aggression_when_behind = (
