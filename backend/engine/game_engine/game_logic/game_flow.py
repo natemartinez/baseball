@@ -112,6 +112,38 @@ class ManagerOverrides:
             defense_alignment=data.get("defense_alignment"),
         )
 
+    @classmethod
+    def _coerce(cls, value: Optional[Any]) -> Optional["ManagerOverrides"]:
+        """Normalizes None, dict, or ManagerOverrides-like objects to ManagerOverrides."""
+        if value is None:
+            return None
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, dict):
+            return cls.from_dict(value)
+        return cls(
+            pitch_intent=getattr(value, "pitch_intent", None),
+            batter_approach=getattr(value, "batter_approach", None),
+            defense_alignment=getattr(value, "defense_alignment", None),
+        )
+
+    @classmethod
+    def merge(
+        cls, base: Optional[Any], override: Optional[Any]
+    ) -> Optional["ManagerOverrides"]:
+        """Merges two optional overrides field-by-field; override values take precedence."""
+        base_obj = cls._coerce(base)
+        override_obj = cls._coerce(override)
+        if base_obj is None:
+            return override_obj
+        if override_obj is None:
+            return base_obj
+        return cls(
+            pitch_intent=override_obj.pitch_intent or base_obj.pitch_intent,
+            batter_approach=override_obj.batter_approach or base_obj.batter_approach,
+            defense_alignment=override_obj.defense_alignment or base_obj.defense_alignment,
+        )
+
 
 class TeamFlowTracker:
     """Incremental O(1) tracker for per-half-inning pitching/contact flow state."""
@@ -144,7 +176,8 @@ class TeamFlowTracker:
             self.consecutive_balls = 0
 
         if (
-            exit_velocity_mph is not None
+            result != "FOUL"
+            and exit_velocity_mph is not None
             and float(exit_velocity_mph) >= HARD_CONTACT_EV_MPH
         ):
             self.recent_hard_contact += 1

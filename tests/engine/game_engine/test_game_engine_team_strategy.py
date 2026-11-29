@@ -135,3 +135,126 @@ def test_api_pitch_throw_and_resolve_accept_manager_override():
     )
     assert resolve_res.status_code == 200
     assert "active_defense" in resolve_res.get_json()["game"]
+
+
+def test_live_mound_flow_triggers_reach_batting_flow_and_batter_strategy():
+    roster_store.warmup()
+    home = roster_store.get_roster("NYM", clone=True)
+    away = roster_store.get_roster("NYY", clone=True)
+    game = GameEngine(home, away, seed=101)
+
+    fastball_strike = {
+        "selected_pitch": "4-Seam Fastball",
+        "pitch_category": "Fastball",
+        "is_strike": True,
+        "realized_zone_cat": "HEART",
+        "realized_x": 0.0,
+        "realized_z": 2.5,
+        "velocity_mph": 96.0,
+        "target_zone": "heart",
+        "nominal_zone": "heart",
+    }
+    fastball_ball = {
+        "selected_pitch": "4-Seam Fastball",
+        "pitch_category": "Fastball",
+        "is_strike": False,
+        "realized_zone_cat": "CHASE",
+        "realized_x": 1.4,
+        "realized_z": 2.5,
+        "velocity_mph": 95.0,
+        "target_zone": "chase-away",
+        "nominal_zone": "chase-away",
+    }
+
+    # Two hard-hit fair fastballs + two consecutive balls in live GameEngine play
+    for _ in range(2):
+        thrown = game.throw_pitch(delivery=dict(fastball_strike))
+        assert thrown["status"] == "success"
+        resolved = game.resolve_pitch(
+            contact={
+                "contacted": True,
+                "exit_velocity_mph": 103.0,
+                "launch_angle_deg": 18.0,
+                "spray_angle_deg": 0.0,
+            }
+        )
+        assert resolved["status"] == "success"
+        game.outs = 0  # keep half-inning alive if either ball was caught
+
+    for _ in range(2):
+        thrown = game.throw_pitch(delivery=dict(fastball_ball))
+        assert thrown["status"] == "success"
+        resolved = game.resolve_pitch(batter_decision="TAKE")
+        assert resolved["status"] == "success"
+
+    batting_snap = game._batting_flow_state()
+    assert "COMMAND_DRIFT" in batting_snap.active_triggers
+    assert "HARD_CONTACT_ALERT" in batting_snap.active_triggers
+    assert "FASTBALL_HARD_CONTACT" in batting_snap.active_triggers
+
+    next_throw = game.throw_pitch(delivery=dict(fastball_strike))
+    assert next_throw["status"] == "success"
+    pending_flow = game.orchestrator.pending.flow_state
+    assert "COMMAND_DRIFT" in pending_flow.active_triggers
+    assert "FASTBALL_HARD_CONTACT" in pending_flow.active_triggers
+
+    next_resolve = game.resolve_pitch()
+    assert next_resolve["status"] == "success"
+    factors = game.orchestrator._last_context.reaction.decision_factors["factors"]
+    assert "team_flow" in factors
+
+
+def test_invalid_override_batter_approach_on_throw_resolves_cleanly():
+    roster_store.warmup()
+    home = roster_store.get_roster("NYM", clone=True)
+    away = roster_store.get_roster("NYY", clone=True)
+    game = GameEngine(home, away, seed=55)
+
+    thrown = game.throw_pitch(
+        selection_mode="ai",
+        manager_override={"batter_approach": "BUNT"},
+    )
+    assert thrown["status"] == "success"
+    assert game.has_pending_pitch is True
+
+    resolved = game.resolve_pitch(batter_approach="PATIENT")
+    assert resolved["status"] == "success"
+    assert resolved["phase"] == "RESOLVED"
+    assert game.has_pending_pitch is False
+    assert game.orchestrator._last_context.reaction.approach == "PATIENT"
+
+
+def test_two_phase_partial_manager_override_merges_defense_and_approach():
+    from backend.engine.game_engine.game_logic.game_flow import ManagerOverrides
+
+    roster_store.warmup()
+    home = roster_store.get_roster("NYM", clone=True)
+    away = roster_store.get_roster("NYY", clone=True)
+    game = GameEngine(home, away, seed=88)
+
+    thrown = game.throw_pitch(
+        selection_mode="ai",
+        manager_override={"defense_alignment": "INFIELD_IN"},
+    )
+    assert thrown["status"] == "success"
+
+    captured = {}
+    orig_resolve = game.orchestrator.resolve_pitch
+
+    def spy_resolve(*args, **kwargs):
+        captured["defense"] = kwargs.get("defense")
+        captured["manager_override"] = kwargs.get("manager_override")
+        return orig_resolve(*args, **kwargs)
+
+    game.orchestrator.resolve_pitch = spy_resolve
+
+    resolved = game.resolve_pitch(
+        manager_override={"batter_approach": "PATIENT"},
+    )
+    assert resolved["status"] == "success"
+    assert captured["defense"].alignment == "INFIELD_IN"
+    assert captured["manager_override"] == ManagerOverrides(
+        batter_approach="PATIENT",
+        defense_alignment="INFIELD_IN",
+    )
+    assert game.orchestrator._last_context.reaction.approach == "PATIENT"

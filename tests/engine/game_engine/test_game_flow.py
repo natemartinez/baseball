@@ -101,3 +101,36 @@ def test_snapshot_copies_category_dict_and_supports_walk_pressure_and_reexports(
     )
     assert minimal_flow.hard_contact_by_category == {}
     assert ManagerOverrides.from_dict({"pitch_intent": "STRIKE"}).pitch_intent == "STRIKE"
+
+
+def test_foul_balls_do_not_count_toward_hard_contact_triggers():
+    tracker = TeamFlowTracker()
+    tracker.record_pitch(
+        pitch_result="FOUL",
+        exit_velocity_mph=103.5,
+        pa_ended=False,
+        pitch_category="Fastball",
+    )
+    tracker.record_pitch(
+        pitch_result="FOUL",
+        exit_velocity_mph=99.0,
+        pa_ended=False,
+        pitch_category="Fastball",
+    )
+
+    snap = tracker.snapshot(score_diff=0, inning=4, outs=1)
+    assert snap.recent_hard_contact == 0
+    assert snap.hard_contact_by_category == {}
+    assert "HARD_CONTACT_ALERT" not in snap.active_triggers
+    assert "FASTBALL_HARD_CONTACT" not in snap.active_triggers
+
+
+def test_manager_overrides_merge_preserves_partial_fields():
+    base = ManagerOverrides(pitch_intent="STRIKE", defense_alignment="INFIELD_IN")
+    merged = ManagerOverrides.merge(base, {"batter_approach": "PATIENT"})
+    assert merged == ManagerOverrides(
+        pitch_intent="STRIKE",
+        batter_approach="PATIENT",
+        defense_alignment="INFIELD_IN",
+    )
+    assert ManagerOverrides.merge(None, None) is None

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ...batting_engine.engine import BatterActivity
 from ...batting_engine.batters import BatterInstanceManager, InGameBatterRatings
 from ..geometry import nearest_zone_name
+from ..game_logic.game_flow import ManagerOverrides
 from .pitch_context import PitchContext, CountSnapshot, PitchInput
 from .packet_builder import build_gameday_packet, build_pitch_details
 
@@ -296,8 +297,8 @@ class PitchFlowOrchestrator:
         approach: str,
         manager_override: Optional[Any] = None,
     ) -> BatterReactionContext:
-        effective_override = (
-            manager_override if manager_override is not None else pending.manager_override
+        effective_override = ManagerOverrides.merge(
+            pending.manager_override, manager_override
         )
         return BatterReactionContext(
             batter_id=getattr(pending.batter, 'id', None)

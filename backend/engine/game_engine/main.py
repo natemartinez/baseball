@@ -263,7 +263,7 @@ class GameEngine:
         )
 
     def _batting_flow_state(self) -> Any:
-        tracker = self._flow_by_team.get(self._batting_team_name())
+        tracker = self._flow_by_team.get(self._defending_team_name())
         if tracker is None:
             return None
         return tracker.snapshot(
@@ -630,20 +630,19 @@ class GameEngine:
             return {'status': 'error', 'message': 'No pitch in flight to resolve'}
 
         override = self._coerce_manager_override(manager_override)
-        effective_defense_override = (
-            override
-            if override is not None
-            else getattr(getattr(self.orchestrator, 'pending', None), 'manager_override', None)
+        pending_override = getattr(
+            getattr(self.orchestrator, 'pending', None), 'manager_override', None
         )
+        effective_override = ManagerOverrides.merge(pending_override, override)
 
         try:
-            defense = self.get_active_defense(manager_override=effective_defense_override)
+            defense = self.get_active_defense(manager_override=effective_override)
             outcome = self.orchestrator.resolve_pitch(
                 batter_decision=batter_decision,
                 batter_approach=batter_approach,
                 contact=contact,
                 defense=defense,
-                manager_override=override,
+                manager_override=effective_override,
             )
         except PitchFlowError as error:
             return {'status': 'error', 'message': str(error)}

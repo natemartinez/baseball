@@ -44,7 +44,7 @@ def _number(value: Any, default: float) -> float:
 
 
 def _extract_override_approach(manager_override: Optional[Any]) -> Optional[str]:
-    """Extracts a non-empty batter_approach from a ManagerOverrides instance or dict."""
+    """Extracts a valid batter_approach from a ManagerOverrides instance or dict."""
     if manager_override is None:
         return None
     raw = (
@@ -54,8 +54,10 @@ def _extract_override_approach(manager_override: Optional[Any]) -> Optional[str]
     )
     if raw is None:
         return None
-    cleaned = str(raw).strip()
-    return cleaned if cleaned else None
+    cleaned = str(raw).strip().upper()
+    if cleaned not in ('AUTO', 'AGGRESSIVE', 'PATIENT', 'CONTACT'):
+        return None
+    return cleaned
 
 
 def _compute_team_flow_logit(

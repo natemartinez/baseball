@@ -122,9 +122,14 @@ class AIBatterController:
         flow_state: Optional[Any] = None,
         manager_override: Optional[Any] = None,
     ) -> BatterReaction:
+        normalized_approach = (approach or 'AUTO').upper()
+        if normalized_approach not in VALID_APPROACHES:
+            normalized_approach = 'AUTO'
         override_approach = _extract_override_approach(manager_override)
         effective_approach = (
-            override_approach.upper() if override_approach is not None else approach
+            override_approach
+            if override_approach in VALID_APPROACHES
+            else normalized_approach
         )
 
         strategy = BatterStrategy(ratings, rng=self.rng)
