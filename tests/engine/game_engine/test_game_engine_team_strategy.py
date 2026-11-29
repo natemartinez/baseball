@@ -33,3 +33,105 @@ def test_api_teams_and_state_preload_team_strategies():
     state_json = state_res.get_json()
     assert "team_strategies" in state_json["game"]
     assert "active_defense" in state_json["game"]
+
+    selection_res = client.get("/api/teams/selection")
+    assert selection_res.status_code == 200
+    selection_json = selection_res.get_json()
+    assert all("strategy_profile" in t for t in selection_json["teams"])
+
+
+def test_flow_tracker_updates_o1_and_resets_on_half_inning_switch():
+    roster_store.warmup()
+    home = roster_store.get_roster("NYM", clone=True)
+    away = roster_store.get_roster("NYY", clone=True)
+    game = GameEngine(home, away, home_name="Home Team", away_name="Away Team", seed=42)
+
+    # Custom team names still resolve strategy from roster metadata
+    assert game._defending_team_strategy().team_abbr == "NYM"
+
+    # Score diff sign convention: home leads 3-1 in TOP -> batting trails (-2), defending leads (+2)
+    game.score[game.home_name] = 3
+    game.score[game.away_name] = 1
+    assert game._batting_score_diff() == -2
+    assert game._batting_flow_state().score_diff == -2
+    assert game._defending_flow_state().score_diff == 2
+    assert "TRAILING_AGGRESSION" in game._batting_flow_state().active_triggers
+
+    # Incremental O(1) tracker updates and snapshot triggers
+    home_tracker = game._flow_by_team[game.home_name]
+    home_tracker.record_pitch("BALL", pitch_category="Fastball")
+    home_tracker.record_pitch("BALL", pitch_category="Fastball")
+    assert "COMMAND_DRIFT" in game._defending_flow_state().active_triggers
+
+    home_tracker.record_pitch("HOME_RUN", exit_velocity_mph=104.5, pa_ended=True, pitch_category="Fastball")
+    home_tracker.record_runs_allowed(2)
+
+    snap = game._defending_flow_state()
+    assert snap.consecutive_balls == 0
+    assert snap.recent_hard_contact == 1
+    assert snap.hard_contact_by_category.get("Fastball") == 1
+    assert snap.runs_allowed_this_inning == 2
+    assert snap.last_pa_result == "HOME_RUN"
+
+    # Half-inning switch clears per-inning counters while keeping last_pa_result
+    game._switch_half_inning()
+    assert home_tracker.consecutive_balls == 0
+    assert home_tracker.recent_hard_contact == 0
+    assert home_tracker.hard_contact_by_category == {}
+    assert home_tracker.runs_allowed_this_inning == 0
+    assert home_tracker.last_pa_result == "HOME_RUN"
+
+
+def test_finalize_resolved_pitch_updates_defending_flow_and_handles_third_out():
+    roster_store.warmup()
+    home = roster_store.get_roster("NYM", clone=True)
+    away = roster_store.get_roster("NYY", clone=True)
+    game = GameEngine(home, away, seed=99)
+
+    game.outs = 2
+    thrown = game.throw_pitch(selection_mode="ai")
+    assert thrown["status"] == "success"
+
+    # Resolve with a hard-hit flyball out (>= 95 mph EV) that ends the half-inning
+    resolved = game.resolve_pitch(
+        contact={
+            "contacted": True,
+            "exit_velocity_mph": 96.0,
+            "launch_angle_deg": 42.0,
+            "spray_angle_deg": 0.0,
+        }
+    )
+    assert resolved["status"] == "success"
+    assert game.top_bottom == "BOT"
+    home_tracker = game._flow_by_team[game.home_name]
+    # Because the 3rd out switched half-inning, per-inning hard contact must be reset, not leaked!
+    assert home_tracker.recent_hard_contact == 0
+    assert home_tracker.last_pa_result == "IN_PLAY_OUT"
+
+
+def test_api_pitch_throw_and_resolve_accept_manager_override():
+    app = create_app()
+    client = app.test_client()
+    assert client.post("/api/start_game", json={"seed": 77}).status_code == 200
+
+    bad_throw = client.post("/api/pitch/throw", json={"manager_override": "invalid"})
+    assert bad_throw.status_code == 400
+
+    throw_res = client.post(
+        "/api/pitch/throw",
+        json={
+            "selection_mode": "ai",
+            "manager_override": {"pitch_intent": "STRIKE"},
+        },
+    )
+    assert throw_res.status_code == 200
+
+    resolve_res = client.post(
+        "/api/pitch/resolve",
+        json={
+            "batter_decision": "TAKE",
+            "manager_override": {"defense_alignment": "INFIELD_IN"},
+        },
+    )
+    assert resolve_res.status_code == 200
+    assert "active_defense" in resolve_res.get_json()["game"]

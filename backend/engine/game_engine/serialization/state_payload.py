@@ -177,6 +177,22 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
         'win_probability': 0.52,
     }
 
+    strategies_by_team = getattr(engine, '_strategies_by_team', None)
+    if isinstance(strategies_by_team, dict):
+        payload['team_strategies'] = {
+            name: strat.to_dict() if hasattr(strat, 'to_dict') else strat
+            for name, strat in strategies_by_team.items()
+        }
+
+    if hasattr(engine, 'get_active_defense') and callable(engine.get_active_defense):
+        active_defense = engine.get_active_defense()
+        if active_defense is not None:
+            payload['active_defense'] = (
+                active_defense.to_dict()
+                if hasattr(active_defense, 'to_dict')
+                else active_defense
+            )
+
     if hasattr(engine, 'calculate_strategy_and_intent'):
         payload['strategy_intent'] = engine.calculate_strategy_and_intent(payload)
 

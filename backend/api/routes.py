@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional, List, Tuple
 
 from backend.database.roster_store import roster_store
 from backend.engine.game_engine import GameEngine, PitchFlowError
+from backend.engine.game_engine.game_logic import ManagerOverrides
 
 api_bp = Blueprint('api', __name__)
 
@@ -291,6 +292,8 @@ def _parse_pitch_request(data: dict) -> dict:
         except (TypeError, ValueError):
             pitch_effectiveness = None
 
+    manager_override = _parse_manager_override(data)
+
     return {
         'selection_mode': selection_mode,
         'pitch_name': pitch_name,
@@ -301,6 +304,7 @@ def _parse_pitch_request(data: dict) -> dict:
         'timing_tier': timing_tier,
         'timing_label': timing_label,
         'pitch_effectiveness': pitch_effectiveness,
+        'manager_override': manager_override,
     }
 
 
@@ -334,6 +338,15 @@ def _parse_practice_pitch_request(data: dict) -> dict:
         'target_zone': data.get('target_zone'),
         'custom_target': {'x': target_x, 'z': target_z},
     }
+
+
+def _parse_manager_override(data: dict) -> Optional[ManagerOverrides]:
+    raw = data.get('manager_override')
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError('manager_override must be an object')
+    return ManagerOverrides.from_dict(raw)
 
 
 def _parse_batter_decision(data: dict):
@@ -442,6 +455,7 @@ def pitch():
         batter_approach=options['batter_approach'],
         timing_tier=options.get('timing_tier'),
         timing_label=options.get('timing_label'),
+        manager_override=options.get('manager_override'),
     )
     return _pitch_response(
         outcome,
@@ -467,6 +481,7 @@ def throw_pitch():
         timing_tier=options['timing_tier'],
         timing_label=options['timing_label'],
         pitch_effectiveness=options.get('pitch_effectiveness'),
+        manager_override=options.get('manager_override'),
     )
     return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
 
@@ -477,6 +492,7 @@ def resolve_pitch():
     data = request.get_json(silent=True) or {}
     try:
         batter_decision = _parse_batter_decision(data)
+        manager_override = _parse_manager_override(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
@@ -484,6 +500,7 @@ def resolve_pitch():
         batter_approach=data.get('batter_approach', 'AUTO'),
         batter_decision=batter_decision,
         contact=_parse_contact(data),
+        manager_override=manager_override,
     )
     return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
 
@@ -713,6 +730,7 @@ def get_teams():
             'id': t['id'],
             'name': t['name'],
             'abbreviation': t.get('abbreviation'),
+            'strategy_profile': roster_store.get_team_strategy(t['id']).to_dict(),
         }
         if include_players:
             r = load_team_roster(t['id'], season=season)
@@ -744,6 +762,7 @@ def get_team_selection():
             'id': t['id'],
             'name': t['name'],
             'abbreviation': t.get('abbreviation'),
+            'strategy_profile': roster_store.get_team_strategy(t['id']).to_dict(),
             'position_players': [
                 p.to_dict() if hasattr(p, 'to_dict') else p for p in r['position_players']
             ],

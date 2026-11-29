@@ -99,7 +99,7 @@ def _apply_team_and_flow_weights(
                 zw_dict['zw'] *= 0.5 if zw_dict['zone_is_strike'] else 1.6
 
     for p_name, w in raw_weights.items():
-        raw_weights[p_name] = max(0.05, w)
+        raw_weights[p_name] = max(0.001, w)
     for zw_dict in zone_weights_raw:
         zw_dict['zw'] = max(0.05, zw_dict['zw'])
 
