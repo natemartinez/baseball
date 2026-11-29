@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 import sys
 
+import pytest
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -253,3 +255,40 @@ def test_trace_flag_does_not_change_seeded_outcomes(monkeypatch):
 
     assert with_trace == without_trace
     assert any(row[1] is not None for row in with_trace)
+
+
+def test_solve_air_motion_returns_calibrated_kinematics_and_handles_edge_cases():
+    from backend.engine.game_engine.physics import solve_air_motion
+    from backend.engine.game_engine.physics.ball_flight import _sample_air_at_time
+
+    air = solve_air_motion(108.0, 28.0, contact_height_ft=3.0)
+    assert air['t_hang'] == pytest.approx(4.88, rel=0.10)
+    assert air['d_landing'] == pytest.approx(422.0, rel=0.12)
+    assert air['apex_height'] == pytest.approx(96.0, rel=0.25)
+    assert air['travel'] == pytest.approx(air['v0xy'] * air['t_hang'])
+    assert 0.0 <= air['c'] <= 0.95
+    assert air['v_impact_xy'] > 0.0
+    assert air['v_impact_z'] > 0.0
+
+    trace = compute_batted_ball_trace(108.0, 28.0, -12.0)
+    assert trace is not None
+    assert trace['hang_time_s'] == round(air['t_hang'], 3)
+    assert trace['distance_ft'] == round(air['d_landing'], 1)
+    assert trace['apex_height_ft'] == round(air['apex_height'], 1)
+
+    # Vertical / out-of-range inputs clamp safely without zero-division
+    vertical = solve_air_motion(200.0, 90.0, contact_height_ft=0.0)
+    assert vertical['exit_velocity_mph'] == 125.0
+    assert vertical['launch_angle_deg'] == 85.0
+    assert vertical['contact_height_ft'] == 0.0
+    assert vertical['t_hang'] >= 0.05
+    assert 1.0 <= vertical['g_eff'] <= 250.0
+    assert vertical['d_landing'] >= 0.0
+
+    # Boundary sampling at t=0 and t=t_hang
+    s_0, z_0 = _sample_air_at_time(air, 0.0)
+    s_end, z_end = _sample_air_at_time(air, air['t_hang'])
+    assert (s_0, z_0) == (0.0, 3.0)
+    assert s_end == pytest.approx(air['d_landing'], abs=1e-6)
+    assert z_end == pytest.approx(0.0, abs=1e-6)
+

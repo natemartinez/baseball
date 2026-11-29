@@ -22,6 +22,7 @@ from .ball_flight import (
     compute_batted_ball_geometry,
     compute_batted_ball_trace,
     ground_transit_time,
+    solve_air_motion,
     solve_ground_motion,
 )
 
@@ -49,6 +50,7 @@ __all__ = [
     'compute_batted_ball_geometry',
     'compute_batted_ball_trace',
     'ground_transit_time',
+    'solve_air_motion',
     'solve_ground_motion',
 ]
 

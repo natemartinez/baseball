@@ -144,6 +144,90 @@ def solve_ground_motion(
     }
 
 
+def solve_air_motion(
+    exit_velocity_mph: float,
+    launch_angle_deg: float,
+    contact_height_ft: float = CONTACT_HEIGHT_FT,
+) -> Dict[str, Any]:
+    """
+    Calibrated airborne projectile solver with launch-angle drag, hang factor,
+    effective gravity, apex height, and landing impact velocity vectors.
+    """
+    ev = _clamp(float(exit_velocity_mph), 30.0, 125.0)
+    launch = _clamp(float(launch_angle_deg), -30.0, 85.0)
+    contact_h = _clamp(float(contact_height_ft), 0.0, 6.0)
+
+    theta = math.radians(launch)
+    v0 = ev * MPH_TO_FPS
+    v0z = v0 * math.sin(theta)
+    v0xy = v0 * math.cos(theta)
+
+    discriminant = v0z * v0z + 2.0 * G * contact_h
+    t_vac = (v0z + math.sqrt(max(0.0, discriminant))) / G
+    t_vac = max(t_vac, 0.05)
+
+    hang_factor = (
+        1.0
+        - 0.008 * max(0.0, launch - 45.0)
+        - 0.0002 * max(0.0, 95.0 - ev)
+    )
+    hang_factor = _clamp(hang_factor, 0.80, 1.05)
+    t_hang = _clamp(t_vac * hang_factor, 0.05, 7.0)
+
+    if abs(v0xy) < 1e-6:
+        d_landing = 0.0
+        travel = 0.0
+        c = 0.0
+        v_impact_xy = 0.0
+    else:
+        k = _drag_coefficient(launch)
+        d_landing = (v0xy / k) * (1.0 - math.exp(-k * t_hang))
+        travel = v0xy * t_hang
+        c = _clamp(1.0 - d_landing / travel, 0.0, 0.95) if travel > 1e-6 else 0.0
+        v_impact_xy = v0xy * math.exp(-k * t_hang)
+
+    g_eff = 2.0 * (contact_h + v0z * t_hang) / (t_hang * t_hang)
+    g_eff = _clamp(g_eff, 1.0, 250.0)
+    v_impact_z = -(v0z - g_eff * t_hang)
+
+    apex_height = contact_h
+    if v0z > 0.0:
+        apex_height += (v0z * v0z) / (2.0 * g_eff)
+
+    return {
+        'exit_velocity_mph': ev,
+        'launch_angle_deg': launch,
+        'contact_height_ft': contact_h,
+        'v0z': v0z,
+        'v0xy': v0xy,
+        't_hang': t_hang,
+        'd_landing': d_landing,
+        'travel': travel,
+        'c': c,
+        'g_eff': g_eff,
+        'apex_height': apex_height,
+        'v_impact_xy': v_impact_xy,
+        'v_impact_z': v_impact_z,
+    }
+
+
+def _sample_air_at_time(
+    air_motion: Dict[str, Any],
+    t: float,
+) -> tuple[float, float]:
+    """Samples horizontal distance s and elevation z along an airborne arc at time t."""
+    contact_h = air_motion['contact_height_ft']
+    t_hang = air_motion['t_hang']
+    if t <= 0.0:
+        return 0.0, contact_h
+    if t >= t_hang:
+        return air_motion['d_landing'], 0.0
+    u = t / t_hang
+    s = air_motion['travel'] * u * (1.0 - air_motion['c'] * u)
+    z = contact_h + air_motion['v0z'] * t - 0.5 * air_motion['g_eff'] * t * t
+    return s, max(0.0, z)
+
+
 def ground_transit_time(motion: Dict[str, Any], distance_ft: float) -> float:
     """
     Computes exact kinematic time to reach target distance across the 3 phases:
@@ -328,19 +412,17 @@ def compute_batted_ball_geometry(
         sample_count = TRACE_SAMPLE_COUNT
     sample_count = max(2, min(64, sample_count))
 
-    theta = math.radians(launch)
     phi = math.radians(spray)
-    v0 = ev * MPH_TO_FPS
-    v0z = v0 * math.sin(theta)
-    v0xy = v0 * math.cos(theta)
+    sin_phi = math.sin(phi)
+    cos_phi = math.cos(phi)
 
     if launch < GROUND_LAUNCH_ANGLE:
         motion = solve_ground_motion(ev, launch, contact_height)
         d_raw = motion['d_total']
         distance = min(MAX_GROUND_DISTANCE_FT, d_raw)
         t_hang = ground_transit_time(motion, distance)
-        landing_x = round(distance * math.sin(phi), 1)
-        landing_y = round(distance * math.cos(phi), 1)
+        landing_x = round(distance * sin_phi, 1)
+        landing_y = round(distance * cos_phi, 1)
         apex_height = contact_height
         if motion['hops']:
             apex_height = max(apex_height, max(h['apex_ft'] for h in motion['hops']))
@@ -348,8 +430,8 @@ def compute_batted_ball_geometry(
         samples = _generate_ground_samples(
             motion=motion,
             contact_height_ft=contact_height,
-            sin_phi=math.sin(phi),
-            cos_phi=math.cos(phi),
+            sin_phi=sin_phi,
+            cos_phi=cos_phi,
             sample_count=sample_count,
             distance_ft=distance,
             transit_time_s=t_hang,
@@ -369,51 +451,24 @@ def compute_batted_ball_geometry(
             'model_version': MODEL_VERSION,
         }
 
-    discriminant = v0z * v0z + 2.0 * G * contact_height
-    t_vac = (v0z + math.sqrt(max(0.0, discriminant))) / G
-    t_vac = max(t_vac, 0.05)
+    air = solve_air_motion(ev, launch, contact_height)
+    t_hang = air['t_hang']
+    distance = air['d_landing']
+    apex_height = air['apex_height']
+    landing_x = round(distance * sin_phi, 1)
+    landing_y = round(distance * cos_phi, 1)
 
-    hang_factor = (
-        1.0
-        - 0.008 * max(0.0, launch - 45.0)
-        - 0.0002 * max(0.0, 95.0 - ev)
-    )
-    hang_factor = _clamp(hang_factor, 0.80, 1.05)
-    t_hang = _clamp(t_vac * hang_factor, 0.05, 7.0)
-
-    if abs(v0xy) < 1e-6:
-        distance = 0.0
-        landing_x = 0.0
-        landing_y = 0.0
-        c = 0.0
-    else:
-        k = _drag_coefficient(launch)
-        distance = (v0xy / k) * (1.0 - math.exp(-k * t_hang))
-        landing_x = round(distance * math.sin(phi), 1)
-        landing_y = round(distance * math.cos(phi), 1)
-        travel = v0xy * t_hang
-        c = _clamp(1.0 - distance / travel, 0.0, 0.95) if travel > 1e-6 else 0.0
-
-    g_eff = 2.0 * (contact_height + v0z * t_hang) / (t_hang * t_hang)
-    g_eff = _clamp(g_eff, 1.0, 250.0)
-
-    apex_height = contact_height
-    if v0z > 0.0:
-        apex_height += (v0z * v0z) / (2.0 * g_eff)
-
-    sin_phi = math.sin(phi)
-    cos_phi = math.cos(phi)
     samples = []
     for i in range(sample_count):
         u = i / (sample_count - 1)
         t = u * t_hang
-        s = v0xy * t_hang * u * (1.0 - c * u)
-        x = s * sin_phi
-        y = s * cos_phi
-        z = contact_height + v0z * t - 0.5 * g_eff * t * t
-        if z < 0.0:
-            z = 0.0
-        samples.append([round(x, 2), round(y, 2), round(z, 2), round(t, 3)])
+        s, z = _sample_air_at_time(air, t)
+        samples.append([
+            round(s * sin_phi, 2),
+            round(s * cos_phi, 2),
+            round(z, 2),
+            round(t, 3),
+        ])
 
     samples[0] = [0.0, 0.0, round(contact_height, 2), 0.0]
     samples[-1] = [landing_x, landing_y, 0.0, round(t_hang, 3)]
