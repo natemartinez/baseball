@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Protocol, Sequence, Tuple
 
 try:
-    from ...batting_engine.batter_strategy import BatterStrategy
+    from ...batting_engine.batter_strategy import BatterStrategy, _extract_override_approach
     from ...batting_engine.batters import InGameBatterRatings
 except ImportError:  # direct script execution from backend/engine
-    from batting_engine.batter_strategy import BatterStrategy
+    from batting_engine.batter_strategy import BatterStrategy, _extract_override_approach
     from batting_engine.batters import InGameBatterRatings
 
 VALID_DECISIONS = ('SWING', 'TAKE')
@@ -43,6 +43,9 @@ class BatterReactionContext:
     pitcher_ratings: Dict[str, Any] = field(default_factory=dict)
     score_diff: int = 0
     inning: int = 1
+    team_strategy: Optional[Any] = None
+    flow_state: Optional[Any] = None
+    manager_override: Optional[Any] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -115,24 +118,35 @@ class AIBatterController:
         score_diff: int = 0,
         inning: int = 1,
         pitcher_ratings: Optional[Dict[str, Any]] = None,
+        team_strategy: Optional[Any] = None,
+        flow_state: Optional[Any] = None,
+        manager_override: Optional[Any] = None,
     ) -> BatterReaction:
+        override_approach = _extract_override_approach(manager_override)
+        effective_approach = (
+            override_approach.upper() if override_approach is not None else approach
+        )
+
         strategy = BatterStrategy(ratings, rng=self.rng)
         evaluation = strategy.evaluate_swing(
             delivery,
             actual_zone_name=actual_zone_name,
             balls=balls,
             strikes=strikes,
-            approach_mode=approach,
+            approach_mode=effective_approach,
             pitch_sequence=pitch_sequence,
             outs=outs,
             runners=runners,
             score_diff=score_diff,
             inning=inning,
             pitcher_ratings=pitcher_ratings,
+            team_strategy=team_strategy,
+            flow_state=flow_state,
+            manager_override=manager_override,
         )
         return BatterReaction(
             decision='SWING' if evaluation.will_swing else 'TAKE',
-            approach=approach,
+            approach=effective_approach,
             source='AI',
             swing_probability=round(evaluation.probability, 3),
             decision_factors=evaluation.to_dict(),
@@ -154,4 +168,7 @@ class AIBatterController:
             score_diff=context.score_diff,
             inning=context.inning,
             pitcher_ratings=context.pitcher_ratings,
+            team_strategy=context.team_strategy,
+            flow_state=context.flow_state,
+            manager_override=context.manager_override,
         )
