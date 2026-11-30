@@ -90,3 +90,53 @@ def test_standard_corner_infield_coordinates_match_straight_up_alignment():
     assert 80.0 <= dist_home_3b <= 130.0
 
 
+def test_fielder_state_precomputes_player_kinematics_and_coordinator_queries():
+    cf = Player(name="Speed CF", position="CF", ratings={"speed": 90.0, "fielding": 80.0})
+    lf = Player(name="Slow LF", position="LF", ratings={"speed": 45.0, "fielding": 70.0})
+    defense = ActiveDefense.from_lineup([cf, lf])
+
+    cf_state = defense.get_fielder("CF")
+    lf_state = defense.get_fielder("LF")
+    ss_state = defense.get_fielder("SS")
+    p_state = defense.get_fielder("P")
+
+    assert cf_state.sprint_speed_fps == pytest.approx(cf.get_sprint_speed_fps(), abs=1e-6)
+    assert cf_state.reaction_delay_s == pytest.approx(cf.get_reaction_time_s(), abs=1e-6)
+    assert cf_state.route_efficiency == pytest.approx(cf.get_route_efficiency(), abs=1e-6)
+    assert cf_state.reach_radius_ft == pytest.approx(cf.get_reach_radius_ft(), abs=1e-6)
+    assert cf_state.glove_radius_ft == pytest.approx(cf.get_glove_radius_ft(), abs=1e-6)
+    assert cf_state.max_vertical_reach_ft == pytest.approx(cf.get_max_vertical_reach_ft(), abs=1e-6)
+    assert cf_state.effective_speed == pytest.approx(90.0, abs=1e-6)
+    assert cf_state.fielding_rating == pytest.approx(80.0, abs=1e-6)
+    assert cf_state.range_rating == pytest.approx(cf.get_defensive_rating("range"), abs=1e-6)
+    assert cf_state.reaction_rating == pytest.approx(cf.get_defensive_rating("reaction"), abs=1e-6)
+    assert cf_state.route_rating == pytest.approx(cf.get_defensive_rating("route_efficiency"), abs=1e-6)
+    assert cf_state.baseball_iq == pytest.approx(cf.get_defensive_rating("baseball_iq"), abs=1e-6)
+    assert cf_state.is_infield is False
+    assert ss_state.is_infield is True
+    assert p_state.is_infield is True
+
+    # Fallback default players remain MLB-average 65.0
+    assert ss_state.effective_speed == pytest.approx(65.0, abs=1e-6)
+    assert ss_state.fielding_rating == pytest.approx(65.0, abs=1e-6)
+    assert p_state.effective_speed == pytest.approx(65.0, abs=1e-6)
+    assert p_state.fielding_rating == pytest.approx(65.0, abs=1e-6)
+
+    assert lf_state.can_slide() is True  # range >= 55 even when speed == 45
+    slow_rf = Player(name="Statue RF", position="RF", ratings={"speed": 40.0, "fielding": 40.0})
+    assert ActiveDefense.from_lineup([slow_rf]).get_fielder("RF").can_slide() is False
+
+    assert defense.nearest_fielder_to(110.0, 280.0, outfield_only=True).position_id == "RF"
+    assert defense.nearest_fielder_to(-15.0, 320.0, outfield_only=True).position_id == "CF"
+    # At -15 deg fence (~ -100, 372), equidistant LF/CF tie breaks to faster CF when by_eta=True
+    assert defense.nearest_fielder_to(-99.6, 371.9, outfield_only=True, by_eta=True).position_id == "CF"
+    # Slightly closer to LF (by ~2 ft) than CF, yet faster CF still wins by ETA
+    assert defense.nearest_fielder_to(-101.0, 371.0, outfield_only=True, by_eta=False).position_id == "LF"
+    assert defense.nearest_fielder_to(-101.0, 371.0, outfield_only=True, by_eta=True).position_id == "CF"
+
+    assert cf_state.distance_to(0.0, 335.0) == pytest.approx(0.0, abs=1e-6)
+    assert cf_state.estimated_arrival_time(0.0, 335.0) == pytest.approx(cf_state.reaction_delay_s, abs=1e-6)
+    assert len(defense.infielders()) == 5
+    assert len(defense.outfielders()) == 3
+
+
