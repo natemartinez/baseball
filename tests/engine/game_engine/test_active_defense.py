@@ -123,6 +123,19 @@ def test_fielder_state_precomputes_player_kinematics_and_coordinator_queries():
     assert p_state.fielding_rating == pytest.approx(65.0, abs=1e-6)
 
     assert lf_state.can_slide() is True  # range >= 55 even when speed == 45
+    # Split-branch coverage for can_slide(): speed >= 45 OR range >= 55
+    fast_low_skill_cf = Player(name="Fast Raw CF", position="CF", ratings={"speed": 55.0, "fielding": 35.0})
+    fast_low_skill_state = ActiveDefense.from_lineup([fast_low_skill_cf]).get_fielder("CF")
+    assert fast_low_skill_state.effective_speed == pytest.approx(55.0, abs=1e-6)
+    assert fast_low_skill_state.range_rating == pytest.approx(43.0, abs=1e-6)
+    assert fast_low_skill_state.can_slide() is True
+
+    slow_high_skill_lf = Player(name="Slow Instinctive LF", position="LF", ratings={"speed": 40.0, "fielding": 85.0})
+    slow_high_skill_state = ActiveDefense.from_lineup([slow_high_skill_lf]).get_fielder("LF")
+    assert slow_high_skill_state.effective_speed == pytest.approx(40.0, abs=1e-6)
+    assert slow_high_skill_state.range_rating == pytest.approx(67.0, abs=1e-6)
+    assert slow_high_skill_state.can_slide() is True
+
     slow_rf = Player(name="Statue RF", position="RF", ratings={"speed": 40.0, "fielding": 40.0})
     assert ActiveDefense.from_lineup([slow_rf]).get_fielder("RF").can_slide() is False
 

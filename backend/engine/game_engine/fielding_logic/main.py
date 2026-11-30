@@ -247,8 +247,8 @@ class FielderState:
         return self.reaction_delay_s + self.distance_to(x, y) / eff_speed
 
     def can_slide(self) -> bool:
-        """Returns True if range rating meets the sliding catch threshold (>= 55)."""
-        return self.range_rating >= 55.0
+        """Returns True if speed (>= 45) or range (>= 55) meets the sliding catch threshold."""
+        return self.effective_speed >= 45.0 or self.range_rating >= 55.0
 
 
 @dataclass
