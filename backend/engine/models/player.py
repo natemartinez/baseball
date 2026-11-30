@@ -95,6 +95,82 @@ POSITION_GATES: Dict[str, List[Tuple[str, float, float]]] = {
     "LF": [],
 }
 
+_INFIELD_POSITIONS = frozenset({"P", "C", "1B", "2B", "3B", "SS"})
+
+
+def _extract_raw_rating(raw: Dict[str, Any], key: str) -> Optional[float]:
+    """Case- and space/underscore-insensitive lookup for a numeric rating."""
+    if not raw:
+        return None
+    if key in raw and raw[key] is not None:
+        return float(raw[key])
+    target = key.lower().strip().replace(" ", "_")
+    for k, v in raw.items():
+        if v is not None and str(k).lower().strip().replace(" ", "_") == target:
+            return float(v)
+    return None
+
+
+def _clamp_unit(rating: float) -> float:
+    """Normalizes a 0-100 rating to [0.0, 1.0]."""
+    return max(0.0, min(100.0, float(rating))) / 100.0
+
+
+def hydrate_fielder_ratings(raw: Dict[str, Any], position: str = "DH") -> Dict[str, float]:
+    """
+    Hydrates defensive sub-ratings and kinematic envelopes from raw player ratings,
+    strictly separating physical locomotion (speed) from defensive skill (fielding).
+    """
+    speed = _extract_raw_rating(raw, "speed")
+    range_rating = _extract_raw_rating(raw, "range")
+    fielding = _extract_raw_rating(raw, "fielding")
+    reaction_raw = _extract_raw_rating(raw, "reaction")
+    route_raw = _extract_raw_rating(raw, "route_efficiency")
+    iq_raw = _extract_raw_rating(raw, "baseball_iq")
+
+    fielding_val = float(fielding) if fielding is not None else 50.0
+    effective_speed = (
+        float(speed)
+        if speed is not None
+        else (float(range_rating) if range_rating is not None else 50.0)
+    )
+    is_infield = str(position or "").upper().strip() in _INFIELD_POSITIONS
+
+    derived_range = (
+        float(range_rating)
+        if range_rating is not None
+        else (
+            0.80 * fielding_val + 0.20 * effective_speed
+            if is_infield
+            else 0.60 * fielding_val + 0.40 * effective_speed
+        )
+    )
+    reaction = (
+        float(reaction_raw)
+        if reaction_raw is not None
+        else (0.75 * fielding_val + 0.25 * effective_speed)
+    )
+    route_rating = (
+        float(route_raw)
+        if route_raw is not None
+        else (0.85 * fielding_val + 0.15 * effective_speed)
+    )
+    baseball_iq = float(iq_raw) if iq_raw is not None else fielding_val
+
+    return {
+        "sprint_speed_fps": 23.0 + 7.5 * _clamp_unit(effective_speed),
+        "reaction_delay_s": 0.45 - 0.27 * _clamp_unit(reaction),
+        "route_efficiency": 0.86 + 0.135 * _clamp_unit(route_rating),
+        "reach_radius_ft": 5.5 + 4.5 * _clamp_unit(derived_range),
+        "glove_radius_ft": 3.2 + 2.3 * _clamp_unit(fielding_val),
+        "fielding": fielding_val,
+        "baseball_iq": baseball_iq,
+        "effective_speed": effective_speed,
+        "derived_range": derived_range,
+        "reaction": reaction,
+        "route_rating": route_rating,
+    }
+
 
 class Player:
     """
@@ -224,9 +300,27 @@ class Player:
             )
         )
         self.release_consistency: float = self.consistency
-        if self.is_pitcher and "consistency" not in self.ratings:
-            self.ratings["consistency"] = self.consistency
-        elif not self.is_pitcher:
+        hydrated = hydrate_fielder_ratings(self.ratings, self.position)
+        self._sprint_speed_fps: float = hydrated["sprint_speed_fps"]
+        self._reaction_delay_s: float = hydrated["reaction_delay_s"]
+        self._route_efficiency: float = hydrated["route_efficiency"]
+        self._reach_radius_ft: float = hydrated["reach_radius_ft"]
+        self._glove_radius_ft: float = hydrated["glove_radius_ft"]
+
+        if self.is_pitcher:
+            if "consistency" not in self.ratings:
+                self.ratings["consistency"] = self.consistency
+        else:
+            synthesized = {
+                "range": hydrated["derived_range"],
+                "reaction": hydrated["reaction"],
+                "route_efficiency": hydrated["route_rating"],
+                "baseball_iq": hydrated["baseball_iq"],
+                "fielding": hydrated["fielding"],
+            }
+            for k, val in synthesized.items():
+                if k not in self.ratings:
+                    self.ratings[k] = float(val)
             for k in DEFENSIVE_RATING_KEYS:
                 if k not in self.ratings:
                     self.ratings[k] = float(DEFAULT_DEFENSIVE_RATINGS[k])
@@ -502,24 +596,24 @@ class Player:
         return self.get_rating(key, default)
 
     def get_reaction_time_s(self) -> float:
-        """Translates 0-99 reaction rating to start delay: [0.15s, 0.45s]."""
-        rating = max(0.0, min(99.0, self.get_defensive_rating("reaction")))
-        return 0.45 - (rating / 100.0) * 0.25
+        """Returns cached reaction start delay (s) in [0.18s, 0.45s]."""
+        return self._reaction_delay_s
 
     def get_sprint_speed_fps(self) -> float:
-        """Translates 0-99 range rating to top sprint speed: [22.0, 30.5 ft/s]."""
-        rating = max(0.0, min(99.0, self.get_defensive_rating("range")))
-        return 22.0 + (rating / 100.0) * 8.5
+        """Returns cached top sprint speed (ft/s) in [23.0, 30.5 ft/s]."""
+        return self._sprint_speed_fps
 
     def get_route_efficiency(self) -> float:
-        """Translates 0-99 route_efficiency rating to path linearity: [0.85, 1.00]."""
-        rating = max(0.0, min(99.0, self.get_defensive_rating("route_efficiency")))
-        return 0.85 + (rating / 100.0) * 0.15
+        """Returns cached route path linearity in [0.86, 0.995]."""
+        return self._route_efficiency
+
+    def get_reach_radius_ft(self) -> float:
+        """Returns cached extended reach/dive radius (ft) in [5.5, 10.0 ft]."""
+        return self._reach_radius_ft
 
     def get_glove_radius_ft(self) -> float:
-        """Translates 0-99 fielding rating to catch window reach: [3.2, 5.5 ft]."""
-        rating = max(0.0, min(99.0, self.get_defensive_rating("fielding")))
-        return 3.2 + (rating / 100.0) * 2.3
+        """Returns cached standing catch window reach (ft) in [3.2, 5.5 ft]."""
+        return self._glove_radius_ft
 
     def get_glove_range_ft(self) -> float:
         """Fielder object property: lateral catch window radius in feet."""
