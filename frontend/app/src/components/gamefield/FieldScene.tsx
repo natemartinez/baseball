@@ -9,7 +9,11 @@ import {
   type GameCameraMode,
   type ProjectedPlatePosition,
 } from '../camera';
-import type { SwingContactReport } from '../../types/api';
+import type {
+  BatSpec,
+  CpuSwingPlan,
+  SwingInputPayload,
+} from '../../types/api';
 import type { ControlMode, PitchPhase } from '../../store/gameStore';
 import { BattedBallVisualizer } from './BattedBallVisualizer';
 import { BattingLayer } from './BattingLayer';
@@ -67,8 +71,9 @@ export function FieldScene({
   pitchPhase = 'IDLE',
   battingInputEnabled = false,
   battingChargeRef,
-  onBattingContact,
-  onBattingPitchArrival,
+  batSpec,
+  cpuSwingPlan,
+  onBattingSwingSubmit,
 }: {
   onPlateProjected?: (p: ProjectedPlatePosition) => void;
   activePitch?: ActivePitchData | null;
@@ -80,8 +85,9 @@ export function FieldScene({
   pitchPhase?: PitchPhase;
   battingInputEnabled?: boolean;
   battingChargeRef?: MutableRefObject<number>;
-  onBattingContact?: (contact: SwingContactReport) => void;
-  onBattingPitchArrival?: (swingAttempted: boolean) => void;
+  batSpec?: BatSpec | null;
+  cpuSwingPlan?: CpuSwingPlan | null;
+  onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
 }) {
   const fallbackChargeRef = useRef(0);
   const chargeRef = battingChargeRef ?? fallbackChargeRef;
@@ -268,27 +274,28 @@ export function FieldScene({
 
       <FielderLayer activeBattedBall={activeBattedBall} />
 
-      {isBatting ? (
+      {cameraMode === 'PITCH' && (
         <BattingLayer
           activePitch={activePitch ?? null}
           pitchPhase={pitchPhase}
-          inputEnabled={battingInputEnabled}
+          inputEnabled={isBatting && battingInputEnabled}
           chargeRef={chargeRef}
-          onContact={onBattingContact ?? NOOP}
-          onPitchArrival={onBattingPitchArrival ?? NOOP}
+          batSpec={batSpec}
+          cpuSwingPlan={cpuSwingPlan}
+          onSwingSubmit={onBattingSwingSubmit}
         />
-      ) : (
-        activePitch && (
-          <PitchVisualizer
-            key={activePitch.id}
-            pitchId={activePitch.id}
-            release={activePitch.release}
-            plate={activePitch.plate}
-            pfx={activePitch.pfx}
-            flightTime={activePitch.flightTime}
-            onComplete={onPitchComplete ?? NOOP}
-          />
-        )
+      )}
+
+      {activePitch && (
+        <PitchVisualizer
+          key={activePitch.id}
+          pitchId={activePitch.id}
+          release={activePitch.release}
+          plate={activePitch.plate}
+          pfx={activePitch.pfx}
+          flightTime={activePitch.flightTime}
+          onComplete={onPitchComplete ?? NOOP}
+        />
       )}
 
       {activeBattedBall && (

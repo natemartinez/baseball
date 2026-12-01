@@ -38,7 +38,7 @@ import {
 import type {
   BattedBallTelemetry,
   PitchDetails,
-  SwingContactReport,
+  SwingInputPayload,
   TimingTier,
   ExecutionTelemetry,
   PitcherAbilityTier,
@@ -241,6 +241,7 @@ export function BaseballSimScreen() {
   const revealedResolutionRef = useRef<unknown>(null);
   const animatedBattedBallTraceRef = useRef<BattedBallTelemetry | null>(null);
   const battingChargeRef = useRef(0);
+  const pendingSwingInputRef = useRef<SwingInputPayload | null>(null);
   const [resultCameraHold, setResultCameraHold] = useState(false);
   const [manualCameraMode, setManualCameraMode] = useState<GameCameraMode>('PITCH');
 
@@ -349,12 +350,14 @@ export function BaseballSimScreen() {
     setActiveBattedBall(null);
     setResultCameraHold(false);
     animatedBattedBallTraceRef.current = null;
+    pendingSwingInputRef.current = null;
   }, [controlMode, battingDrill?.active]);
 
   // Animate the ball flight from the throw response, before any reaction or
   // outcome is published. The ball ends at the packet's realized location, not
   // a zone center, so the 3D endpoint and the 2D marker always agree.
   useEffect(() => {
+    pendingSwingInputRef.current = null;
     const pitch = pendingThrow?.pitch_details;
     if (!pitch || lastAnimatedPitchRef.current === pitch) return;
     lastAnimatedPitchRef.current = pitch;
@@ -400,10 +403,20 @@ export function BaseballSimScreen() {
   // The ball reached the plate: resolve contact, but do not publish the result
   // yet. The reaction beat below controls the reveal.
   const handlePitchComplete = useCallback(() => {
-    if (pitchPhase !== 'IN_FLIGHT') return;
+    if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
     setActivePitch(null);
+    if (controlMode === 'BATTING') {
+      const swingInput = pendingSwingInputRef.current;
+      pendingSwingInputRef.current = null;
+      if (swingInput) {
+        void resolvePitch({ batterDecision: 'SWING', swingInput });
+      } else {
+        void resolvePitch({ batterDecision: 'TAKE' });
+      }
+      return;
+    }
     void resolvePitch();
-  }, [pitchPhase, resolvePitch]);
+  }, [controlMode, resolvePitch]);
 
   // Reaction beat: after the SWING/TAKE indicator has played, either start the
   // batted-ball flight or publish the result immediately when there is no trace.
@@ -548,24 +561,10 @@ export function BaseballSimScreen() {
     setResultCameraHold(false);
   }, []);
 
-  const handleBattingContact = useCallback((contact: SwingContactReport) => {
+  const handleBattingSwingSubmit = useCallback((swing: SwingInputPayload) => {
     if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
-    setActivePitch(null);
-    void resolvePitch({ batterDecision: 'SWING', contact });
-  }, [resolvePitch]);
-
-  const handleBattingPitchArrival = useCallback((swingAttempted: boolean) => {
-    if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
-    setActivePitch(null);
-    if (swingAttempted) {
-      void resolvePitch({
-        batterDecision: 'SWING',
-        contact: { contacted: false },
-      });
-      return;
-    }
-    void resolvePitch({ batterDecision: 'TAKE' });
-  }, [resolvePitch]);
+    pendingSwingInputRef.current = swing;
+  }, []);
 
   const [pitchRadiusVisible, setPitchRadiusVisible] = useState(false);
 
@@ -758,8 +757,9 @@ export function BaseballSimScreen() {
         pitchPhase={pitchPhase}
         battingInputEnabled={battingInputEnabled}
         battingChargeRef={battingChargeRef}
-        onBattingContact={handleBattingContact}
-        onBattingPitchArrival={handleBattingPitchArrival}
+        batSpec={pendingThrow?.bat_spec}
+        cpuSwingPlan={pendingThrow?.cpu_swing_plan}
+        onBattingSwingSubmit={handleBattingSwingSubmit}
       />
 
       {/* Reaction beat: SWING/TAKE appears at the plate before the reveal. */}

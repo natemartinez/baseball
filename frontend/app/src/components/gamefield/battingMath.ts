@@ -1,4 +1,4 @@
-import type { BatSection, BatSpec } from '../../types/api';
+import type { BatSection, BatSpec, CpuSwingPlan } from '../../types/api';
 
 export type { BatSection, BatSpec } from '../../types/api';
 
@@ -131,4 +131,68 @@ export function swingYawAt(
   const followT =
     (t - spec.sweep_s - spec.dwell_s) / Math.max(1e-6, spec.follow_s);
   return spec.contact_angle_rad + half * clamp(followT, 0, 1);
+}
+
+export interface CpuBatPose {
+  pivot: Vec3;
+  yaw: number;
+  swinging: boolean;
+}
+
+/**
+ * Compute human timing offset (ms) relative to ideal plate crossing, where 0ms
+ * means mid-dwell aligns with `pitchStartMs + flightTimeMs`.
+ */
+export function computeHumanTimingOffsetMs(
+  swingStartMs: number,
+  pitchStartMs: number,
+  flightTimeMs: number,
+  spec: BatSpec = DEFAULT_BAT_SPEC,
+): number {
+  const midDwellMs = spec.sweep_s * 1000 + (spec.dwell_s * 1000) / 2;
+  return swingStartMs + midDwellMs - (pitchStartMs + flightTimeMs);
+}
+
+/**
+ * Compute the CPU bat pose at `elapsedMs` since pitch release for `plan`.
+ */
+export function computeCpuBatPose(
+  elapsedMs: number,
+  flightTimeMs: number,
+  plan: CpuSwingPlan,
+  spec: BatSpec = DEFAULT_BAT_SPEC,
+): CpuBatPose {
+  const effectiveSpec: BatSpec =
+    plan.batter_side && plan.batter_side !== spec.batter_side
+      ? { ...spec, batter_side: plan.batter_side }
+      : spec;
+  const aim: Vec3 = { x: plan.aim_x, y: plan.aim_y, z: 0 };
+  const pivot = aimPivot(aim, effectiveSpec);
+
+  if (!plan.should_swing) {
+    return { pivot, yaw: effectiveSpec.contact_angle_rad, swinging: false };
+  }
+
+  const sweepMs = effectiveSpec.sweep_s * 1000;
+  const dwellMs = effectiveSpec.dwell_s * 1000;
+  const totalMs = Math.max(1e-6, swingDurationS(effectiveSpec) * 1000);
+  const swingStartMs = flightTimeMs + plan.timing_offset_ms - (sweepMs + dwellMs / 2);
+
+  if (elapsedMs < swingStartMs) {
+    return { pivot, yaw: effectiveSpec.contact_angle_rad, swinging: false };
+  }
+  if (elapsedMs > swingStartMs + totalMs) {
+    return {
+      pivot,
+      yaw: swingYawAt(1, plan.charge, effectiveSpec),
+      swinging: false,
+    };
+  }
+
+  const progress = clamp((elapsedMs - swingStartMs) / totalMs, 0, 1);
+  return {
+    pivot,
+    yaw: swingYawAt(progress, plan.charge, effectiveSpec),
+    swinging: true,
+  };
 }

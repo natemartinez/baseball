@@ -4,6 +4,8 @@ import {
   DEFAULT_BAT_SPEC,
   aimPivot,
   batAxisPoint,
+  computeCpuBatPose,
+  computeHumanTimingOffsetMs,
   swingDurationMs,
   swingYawAt,
 } from '../battingMath';
@@ -29,5 +31,27 @@ describe('battingMath visual geometry', () => {
     const spec = { ...DEFAULT_BAT_SPEC, sweep_s: 0.05, dwell_s: 0.08, follow_s: 0.05 };
     assert.equal(swingDurationMs(spec), 180);
     assert.equal(swingYawAt(0.5, 0.5, spec), spec.contact_angle_rad);
+  });
+});
+
+describe('CPU and Human bat pose scheduling', () => {
+  it('triggers CPU swing at flightTime + timing_offset_ms - sweepMs and returns idle before', () => {
+    const spec = { ...DEFAULT_BAT_SPEC, sweep_s: 0.05, dwell_s: 0.08, follow_s: 0.05 };
+    const plan = { should_swing: true, aim_x: 0.2, aim_y: 2.4, timing_offset_ms: 0, charge: 0.7, batter_side: 'R' as const };
+    const flightTimeMs = 400;
+    // Before windup/swing: bat sits ready near aim, not swinging
+    const earlyPose = computeCpuBatPose(100, flightTimeMs, plan, spec);
+    assert.equal(earlyPose.swinging, false);
+    // At ideal plate crossing (t = 400ms), swing is mid-dwell at contact_angle_rad
+    const contactPose = computeCpuBatPose(400, flightTimeMs, plan, spec);
+    assert.equal(contactPose.swinging, true);
+    assert.equal(contactPose.yaw, spec.contact_angle_rad);
+  });
+
+  it('computes human timing_offset_ms from swingStartMs + sweep + half dwell vs plate crossing', () => {
+    const spec = { ...DEFAULT_BAT_SPEC, sweep_s: 0.05, dwell_s: 0.08, follow_s: 0.05 };
+    // Ideally timed release: swingStartMs = pitchStartMs + flightTimeMs - (50 + 40) = pitchStartMs + 310
+    const offset = computeHumanTimingOffsetMs(1310, 1000, 400, spec);
+    assert.equal(offset, 0);
   });
 });
