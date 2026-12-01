@@ -463,6 +463,7 @@ export function BaseballSimScreen() {
       fieldingType: trace.fielding_type,
       fielderStart: trace.fielder_start,
       interceptPoint: trace.intercept_point,
+      chaseSpeedFps: trace.chase_speed_fps,
     });
 
     const timeoutMs = Math.min(

@@ -156,5 +156,135 @@ describe('Fielder Pursuit Kinematics', () => {
     assert.ok(lf);
     assert.ok(lf.scenePos[0] > -122.0); // LF stepped toward center
   });
+
+  it('sprints active chaser at physical speed on unfielded/HR balls without snapping to arrival', () => {
+    // CF baseline is (0, 335). Target (0, 410, 0) is 75 ft away.
+    // At t=2.0 with reactionDelay=0.25 and speed=28 fps: dist = 28 * 1.75 = 49 ft -> y = 384.
+    const midChase = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [0.0, 410.0, 0.0],
+      elapsedTime: 2.0,
+      totalDuration: 3.0,
+      isFielded: false,
+      chaseSpeedFps: 28,
+    });
+
+    const cfMid = midChase.get('CF');
+    assert.ok(cfMid);
+    assert.equal(cfMid.isPursuing, true);
+    assert.equal(cfMid.isArrived, false);
+    assert.ok(Math.abs(cfMid.scenePos[0] - 0.0) < 1e-4);
+    assert.ok(Math.abs(cfMid.scenePos[2] - (-384.0)) < 1e-4);
+
+    // At t=totalDuration=3.0 toward deep target [0, 430, 0], CF covers 28 * 2.75 = 77 ft -> y = 412 (not snapped to 430)
+    const deepEndChase = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [0.0, 430.0, 0.0],
+      elapsedTime: 3.0,
+      totalDuration: 3.0,
+      isFielded: false,
+      chaseSpeedFps: 28,
+    });
+
+    const cfDeep = deepEndChase.get('CF');
+    assert.ok(cfDeep);
+    assert.equal(cfDeep.isPursuing, true);
+    assert.equal(cfDeep.isArrived, false);
+    assert.ok(Math.abs(cfDeep.scenePos[2] - (-412.0)) < 1e-4);
+
+    // Even when physical chase reaches [0, 410] by t=3.0, isArrived remains false on unfielded balls
+    const reachedEnd = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [0.0, 410.0, 0.0],
+      elapsedTime: 3.0,
+      totalDuration: 3.0,
+      isFielded: false,
+      chaseSpeedFps: 28,
+    });
+
+    const cfReached = reachedEnd.get('CF');
+    assert.ok(cfReached);
+    assert.equal(cfReached.isPursuing, true);
+    assert.equal(cfReached.isArrived, false);
+    assert.deepEqual(cfReached.scenePos, [0.0, 0.0, -410.0]);
+  });
+
+  it('locks caught pursuit at interceptPoint with isArrived true when isFielded is true', () => {
+    const caught = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [10.0, 310.0, 3.5],
+      elapsedTime: 3.0,
+      totalDuration: 3.0,
+      isFielded: true,
+      chaseSpeedFps: 28,
+    });
+
+    const cf = caught.get('CF');
+    assert.ok(cf);
+    assert.equal(cf.isPursuing, true);
+    assert.equal(cf.isArrived, true);
+    assert.deepEqual(cf.scenePos, [10.0, 0.0, -310.0]);
+    assert.deepEqual(cf.glovePos, [10.0, 3.5, -310.0]);
+  });
+
+  it('moves non-chasing outfielders to backup offset on deep outfield balls while keeping infield shade capped', () => {
+    const deepPlay = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [0.0, 410.0, 0.0],
+      elapsedTime: 2.0,
+      totalDuration: 3.0,
+      isFielded: false,
+      chaseSpeedFps: 28,
+    });
+
+    // Backup point is 25 ft behind [0, 410] along radial -> [0, 435].
+    // LF starts at [-122, 268]. Vector to [0, 435] is (122, 167), length ~206.82.
+    // At t=2.0 (dt=1.75s) and 60% of 28 fps = 16.8 fps, LF travels 29.4 ft (> 3.5 ft shade cap).
+    const lf = deepPlay.get('LF');
+    assert.ok(lf);
+    const lfMoved = Math.hypot(lf.scenePos[0] - (-122.0), (-lf.scenePos[2]) - 268.0);
+    assert.ok(Math.abs(lfMoved - 29.4) < 0.1, `Expected LF backup ~29.4 ft, got ${lfMoved}`);
+
+    // At long elapsed time, backup travel is capped at 40 ft
+    const deepLate = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [0.0, 410.0, 0.0],
+      elapsedTime: 10.0,
+      totalDuration: 3.0,
+      isFielded: false,
+      chaseSpeedFps: 28,
+    });
+    const lfLate = deepLate.get('LF');
+    assert.ok(lfLate);
+    const lfLateMoved = Math.hypot(lfLate.scenePos[0] - (-122.0), (-lfLate.scenePos[2]) - 268.0);
+    assert.ok(Math.abs(lfLateMoved - 40.0) < 0.1, `Expected LF backup capped at 40 ft, got ${lfLateMoved}`);
+
+    // Infielders retain 2.0 ft anticipation shade cap
+    const ss = deepPlay.get('SS');
+    assert.ok(ss);
+    const ssMoved = Math.hypot(ss.scenePos[0] - (-45.0), (-ss.scenePos[2]) - 115.0);
+    assert.ok(ssMoved <= 2.0 + 1e-4, `Expected SS shade <= 2.0 ft, got ${ssMoved}`);
+
+    // On shallow balls (targetY <= 175), non-chasing outfielders keep 3.5 ft shade cap
+    const shallowPlay = computeAllFielderPositions({
+      activeFielderId: 'SS',
+      activeStartStatcast: [-45.0, 115.0],
+      activeTargetStatcast: [0.0, 140.0, 0.0],
+      elapsedTime: 2.0,
+      totalDuration: 2.0,
+      isFielded: true,
+      chaseSpeedFps: 28,
+    });
+    const lfShallow = shallowPlay.get('LF');
+    assert.ok(lfShallow);
+    const lfShallowMoved = Math.hypot(lfShallow.scenePos[0] - (-122.0), (-lfShallow.scenePos[2]) - 268.0);
+    assert.ok(lfShallowMoved <= 3.5 + 1e-4, `Expected LF shallow shade <= 3.5 ft, got ${lfShallowMoved}`);
+  });
 });
 
