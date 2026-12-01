@@ -459,3 +459,29 @@ def test_batting_engine_accepts_swing_input_dict_and_rejects_invalid():
     assert bad_act.decision == 'SWING'
     assert bad_act.call == 'SWINGING_STRIKE'
 
+
+def test_batting_engine_explicit_swing_reaction_preserves_caller_rng_stream():
+    from backend.engine.game_engine.orchestration.controllers import BatterReaction
+
+    batter = Player(
+        name='Explicit Swing Tester',
+        id=96,
+        ratings={'power': 75, 'contact': 75, 'vision': 75, 'speed': 65},
+        zones={},
+    )
+    delivery = _delivery(category='HEART', is_strike=True)
+    caller_rng = random.Random(2026)
+    ref_rng = random.Random(2026)
+
+    act = BattingEngine(batter, delivery, rng=caller_rng).resolve(
+        balls=0,
+        strikes=0,
+        outs=0,
+        runners=(False, False, False),
+        situation='NEUTRAL',
+        actual_zone_name='heart',
+        reaction=BatterReaction.explicit('SWING'),
+    )
+    assert act.decision == 'SWING'
+    assert caller_rng.random() == ref_rng.random()
+

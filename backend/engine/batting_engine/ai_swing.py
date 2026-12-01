@@ -322,6 +322,7 @@ class CpuSwingPlanner:
             timing_ms = 52.0
             bad_charge = _clamp(0.10 + 0.28 * power_u, 0.10, 0.40)
 
+        fallback_swing: Optional[SwingInput] = None
         for idx in range(10):
             swing = self._make_swing(
                 realized_x + dx,
@@ -335,6 +336,7 @@ class CpuSwingPlanner:
                 delivery, swing, actual_zone_name=actual_zone_name, pitcher_hand=pitcher_hand
             )
             if result.contacted:
+                fallback_swing = swing
                 if is_foul_mode and abs(result.spray_angle_deg or 0.0) <= 45.0:
                     timing_ms = -58.0 + idx * 3.0
                     continue
@@ -362,6 +364,17 @@ class CpuSwingPlanner:
                 dy *= 0.75
                 timing_ms = 15.0 + (timing_ms - 15.0) * 0.75
 
+        if fallback_swing is not None:
+            return fallback_swing
+
+        for fallback_t in (15.0, 0.0):
+            snapped = self._make_swing(
+                realized_x, realized_z, fallback_t, bad_charge, approach, "BAD_CONTACT"
+            )
+            if self.bat.resolve_swing(
+                delivery, snapped, actual_zone_name=actual_zone_name, pitcher_hand=pitcher_hand
+            ).contacted:
+                return snapped
         return self._make_swing(
             realized_x, realized_z, 15.0, bad_charge, approach, "BAD_CONTACT"
         )

@@ -208,7 +208,8 @@ class BattingEngine:
         planned_swing = getattr(reaction, 'swing_input', None)
         if planned_swing is None:
             bat = Bat.from_ratings(ratings)
-            planned_swing = CpuSwingPlanner(ratings, bat, rng=self.rng).plan_swing(
+            swing_rng = self._fielding_rng if self.rng is self._rng_source else derive_fielding_rng(self.rng)
+            planned_swing = CpuSwingPlanner(ratings, bat, rng=swing_rng).plan_swing(
                 self.delivery,
                 actual_zone_name=actual_zone_name,
                 balls=balls,
