@@ -416,6 +416,14 @@ def test_rng_and_fielding_drive_tough_play_conversion_and_drop_lockout():
     assert res_pos_wall.fielding_type == "WALL_LEAP"
     assert 6.5 <= res_pos_wall.intercept_z <= 10.5
 
+    # Early-arriving fast outfielder (eff_margin > 0.10 at wall height) must also convert WALL_LEAP (no dead zone).
+    fast_wall_defense = _make_outfield_lineup(cf_ratings={"speed": 95.0, "fielding": 65.0})
+    res_fast_wall = solve_defense_intercept(wall_motion, spray_deg=0.0, defense=fast_wall_defense, rng=None)
+    assert res_fast_wall.fielded is True
+    assert res_fast_wall.fielder_id == "CF"
+    assert res_fast_wall.fielding_type == "WALL_LEAP"
+    assert 6.5 <= res_fast_wall.intercept_z <= 10.5
+
 
 def test_unfielded_populates_nearest_outfielder_chaser_and_chase_speed():
     motion = solve_continuous_ball_flight(112.0, 12.0, 38.0)

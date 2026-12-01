@@ -383,7 +383,7 @@ def _evaluate_airborne_tick(
                 standing.append((dist_from_start, f, "SLIDING_CATCH", max(0.0, z), p_catch))
                 continue
 
-        if at_wall and 6.5 <= z <= 10.5 and -0.25 <= eff_margin <= 0.10:
+        if at_wall and 6.5 <= z <= 10.5 and eff_margin >= -0.25:
             p_catch = _clamp(
                 0.25
                 + 0.35 * _clamp_unit(f.fielding_rating)
