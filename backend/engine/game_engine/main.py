@@ -483,6 +483,7 @@ class GameEngine:
         pitch_effectiveness: Optional[float] = None,
         delivery: Optional[Dict[str, Any]] = None,
         manager_override: Optional[Any] = None,
+        batter_approach: str = 'AUTO',
     ) -> Dict[str, Any]:
         """
         Stage 1 — Throw the ball.
@@ -556,6 +557,7 @@ class GameEngine:
                 defending_flow=self._defending_flow_state(),
                 batting_flow=self._batting_flow_state(),
                 manager_override=override,
+                batter_approach=batter_approach,
                 await_human_input=bool(practice or self.mode_controller.is_practice_active),
             )
         except (PitchFlowError, PitchSelectionError) as error:
