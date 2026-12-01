@@ -1,0 +1,105 @@
+import math
+from backend.engine.batting_engine.bat import Bat, BatSpec, SwingInput, build_pitch_path, pitch_point_at
+from backend.engine.batting_engine.batter_info import BatterInstanceManager
+
+
+def _ratings(power=60.0, contact=60.0, vision=60.0, hand="R", zones=None, pitcher_hand="R"):
+    return BatterInstanceManager.get_adjusted_ratings(
+        {
+            "id": 1,
+            "name": "Test Batter",
+            "handedness": hand,
+            "ratings": {"power": power, "contact": contact, "vision": vision, "speed": 60.0},
+            "zones": zones or {},
+        },
+        pitcher_hand=pitcher_hand,
+    )
+
+
+def _delivery(x=0.0, z=2.5, velo=93.0, hb=0.0, ivb=10.0, eff=80.0):
+    return {
+        "selected_pitch": "4-Seam Fastball",
+        "pitch_category": "Fastball",
+        "velocity_mph": velo,
+        "release_speed_mph": velo,
+        "horizontal_break_in": hb,
+        "induced_vertical_break_in": ivb,
+        "realized_x": x,
+        "realized_z": z,
+        "realized_zone_cat": "HEART",
+        "is_strike": True,
+        "pitch_effectiveness": eff,
+    }
+
+
+def test_bat_spec_scales_with_ratings_and_serializes():
+    slugger = BatSpec.from_ratings(_ratings(power=95.0, contact=50.0, vision=50.0, hand="R"))
+    slap = BatSpec.from_ratings(_ratings(power=35.0, contact=95.0, vision=95.0, hand="L"))
+    assert slugger.swing_speed_factor > slap.swing_speed_factor
+    assert slugger.restitution_base > slap.restitution_base
+    assert slap.contact_tolerance_ft > slugger.contact_tolerance_ft
+    assert slap.dwell_s > slugger.dwell_s
+    payload = slap.to_dict()
+    assert payload["batter_side"] == "L"
+    assert len(payload["sections"]) == 4
+
+
+def test_squared_up_swing_contacts_and_miss_whiffs():
+    bat = Bat.from_ratings(_ratings(power=80.0, contact=80.0, vision=80.0))
+    delivery = _delivery(x=0.0, z=2.5)
+    hit = bat.resolve_swing(delivery, SwingInput(aim_x=0.0, aim_y=2.5, timing_offset_ms=0.0, charge=0.7), actual_zone_name="heart")
+    assert hit.contacted is True
+    assert hit.exit_velocity_mph is not None and hit.exit_velocity_mph > 85.0
+    assert -25.0 <= hit.launch_angle_deg <= 78.0
+
+    whiff = bat.resolve_swing(delivery, SwingInput(aim_x=0.0, aim_y=3.4, timing_offset_ms=0.0, charge=0.7), actual_zone_name="heart")
+    assert whiff.contacted is False
+    assert whiff.contact_tier == "WHIFF"
+
+
+def test_power_and_hot_zones_increase_exit_velocity_on_identical_swing():
+    delivery = _delivery(x=0.0, z=2.5)
+    swing = SwingInput(aim_x=0.0, aim_y=2.5, timing_offset_ms=0.0, charge=0.6)
+    low_power = Bat.from_ratings(_ratings(power=30.0, zones={"heart": 0.250}))
+    high_power = Bat.from_ratings(_ratings(power=98.0, zones={"heart": 0.700}))
+    res_low = low_power.resolve_swing(delivery, swing, actual_zone_name="heart")
+    res_high = high_power.resolve_swing(delivery, swing, actual_zone_name="heart")
+    assert res_low.contacted and res_high.contacted
+    assert res_high.exit_velocity_mph > res_low.exit_velocity_mph
+
+
+def test_handedness_mirrors_pull_spray_and_handles_switch_hitters():
+    delivery = _delivery(x=0.0, z=2.5, hb=0.0, ivb=10.0)
+    early_swing = SwingInput(aim_x=0.0, aim_y=2.5, timing_offset_ms=-20.0, charge=0.6)
+    rhh = Bat.from_ratings(_ratings(hand="R"))
+    lhh = Bat.from_ratings(_ratings(hand="L"))
+    switch_vs_rhp = Bat.from_ratings(_ratings(hand="S", pitcher_hand="R"))
+
+    res_r = rhh.resolve_swing(delivery, early_swing, actual_zone_name="heart")
+    res_l = lhh.resolve_swing(delivery, early_swing, actual_zone_name="heart")
+    res_s = switch_vs_rhp.resolve_swing(delivery, early_swing, actual_zone_name="heart")
+    assert res_r.contacted and res_l.contacted and res_s.contacted
+    assert res_r.spray_angle_deg < 0.0  # RHH pulls to LF (-X)
+    assert res_l.spray_angle_deg > 0.0  # LHH pulls to RF (+X)
+    assert res_s.spray_angle_deg > 0.0  # Switch vs RHP bats L
+
+
+def test_pitch_path_ends_at_realized_plate_and_mirrors_lhp_break():
+    path_r = build_pitch_path(_delivery(x=0.25, z=2.4, hb=12.0, ivb=8.0), pitcher_hand="R")
+    path_l = build_pitch_path(_delivery(x=0.25, z=2.4, hb=12.0, ivb=8.0), pitcher_hand="L")
+    assert math.isclose(path_r.pfx[0], 1.0, abs_tol=1e-6)
+    assert math.isclose(path_l.pfx[0], -1.0, abs_tol=1e-6)
+    end_pt = pitch_point_at(path_r.flight_time, path_r)
+    assert math.isclose(end_pt[0], 0.25, abs_tol=1e-5)
+    assert math.isclose(end_pt[1], 2.4, abs_tol=1e-5)
+    assert math.isclose(end_pt[2], 0.0, abs_tol=1e-5)
+
+
+def test_swing_input_sanitizes_non_finite_and_out_of_range_values():
+    assert SwingInput.from_dict({"aim_x": float("nan"), "aim_y": 2.5}) is None
+    clamped = SwingInput.from_dict({"aim_x": 99.0, "aim_y": -10.0, "timing_offset_ms": 999.0, "charge": 4.0})
+    assert clamped is not None
+    assert clamped.aim_x == 3.5
+    assert clamped.aim_y == 1.0
+    assert clamped.timing_offset_ms == 150.0
+    assert clamped.charge == 1.0

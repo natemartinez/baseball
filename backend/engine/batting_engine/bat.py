@@ -1,0 +1,460 @@
+"""
+Unified Bat Physics & Analytical Pitch-Path Solver.
+
+Port of the frontend bat-ball swept-cylinder contact math (`battingMath.ts`)
+and quadratic pitch-flight model (`pitchPath.ts`), parameterized by
+`InGameBatterRatings` so both simulation and interactive gameplay share the
+exact same bat model.
+"""
+
+from dataclasses import dataclass
+import math
+from typing import Any, Dict, Optional, Tuple
+
+from backend.engine.batting_engine.batter_info.batters import InGameBatterRatings
+from backend.engine.pitching_engine.pitcher_info.pitch_effectiveness import (
+    apply_effectiveness_to_exit_velocity,
+)
+
+GRAVITY = 32.174
+MPH_TO_FPS = 1.46667
+
+BALL_RADIUS_FT = 0.121
+BAT_LENGTH_FT = 2.75
+BAT_SWEET_SPOT_FT = 2.15
+BAT_CONTACT_ANGLE_RAD = (20.0 * math.pi) / 180.0
+
+SWING_SWEEP_S = 0.050
+SWING_FOLLOW_S = 0.050
+SWING_SPAN_MIN_RAD = 2.4
+SWING_SPAN_MAX_RAD = 4.0
+TANGENTIAL_TRANSFER = 0.45
+
+BAT_SECTIONS: Tuple[Dict[str, float], ...] = (
+    {"offset": 0.0, "length": 0.55, "radiusStart": 0.038, "radiusEnd": 0.038},
+    {"offset": 0.55, "length": 0.6, "radiusStart": 0.038, "radiusEnd": 0.095},
+    {"offset": 1.15, "length": 1.3, "radiusStart": 0.095, "radiusEnd": 0.095},
+    {"offset": 2.45, "length": 0.3, "radiusStart": 0.095, "radiusEnd": 0.085},
+)
+
+Vec3 = Tuple[float, float, float]
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def _lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def _piecewise(value: float, points: Tuple[Tuple[float, float], ...]) -> float:
+    if value <= points[0][0]:
+        return points[0][1]
+    for i in range(1, len(points)):
+        x1, y1 = points[i]
+        if value <= x1:
+            x0, y0 = points[i - 1]
+            t = (value - x0) / max(1e-6, x1 - x0)
+            return _lerp(y0, y1, t)
+    return points[-1][1]
+
+
+def bat_radius_at(offset_ft: float, sections: Tuple[Dict[str, float], ...] = BAT_SECTIONS) -> float:
+    """Returns bat radius in feet at `offset_ft` from the handle."""
+    r = _clamp(offset_ft, 0.0, BAT_LENGTH_FT)
+    for section in sections:
+        end = section["offset"] + section["length"]
+        if r <= end:
+            t = _clamp((r - section["offset"]) / max(1e-6, section["length"]), 0.0, 1.0)
+            return _lerp(section["radiusStart"], section["radiusEnd"], t)
+    return sections[-1]["radiusEnd"]
+
+
+def sweet_spot_factor(offset_ft: float) -> float:
+    """Trampoline effect along the bat: weak at the handle, peak at the sweet spot."""
+    return _piecewise(
+        _clamp(offset_ft, 0.0, BAT_LENGTH_FT),
+        (
+            (0.0, 0.25),
+            (0.5, 0.45),
+            (1.5, 0.8),
+            (BAT_SWEET_SPOT_FT, 1.0),
+            (2.45, 0.95),
+            (BAT_LENGTH_FT, 0.7),
+        ),
+    )
+
+
+def _closest_point_on_segment(point: Vec3, start: Vec3, end: Vec3) -> Tuple[Vec3, float]:
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    dz = end[2] - start[2]
+    length_sq = dx * dx + dy * dy + dz * dz
+    if length_sq < 1e-9:
+        return start, 0.0
+    t = _clamp(
+        ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy + (point[2] - start[2]) * dz)
+        / length_sq,
+        0.0,
+        1.0,
+    )
+    return (start[0] + dx * t, start[1] + dy * t, start[2] + dz * t), t
+
+
+@dataclass(frozen=True)
+class BatSpec:
+    """Physical and timing profile of a batter's bat derived from ratings."""
+
+    batter_side: str
+    swing_speed_factor: float
+    restitution_base: float
+    restitution_sweet: float
+    contact_tolerance_ft: float
+    dwell_s: float
+    sweep_s: float = SWING_SWEEP_S
+    follow_s: float = SWING_FOLLOW_S
+    bat_length_ft: float = BAT_LENGTH_FT
+    sweet_spot_ft: float = BAT_SWEET_SPOT_FT
+    contact_angle_rad: float = BAT_CONTACT_ANGLE_RAD
+    sections: Tuple[Dict[str, float], ...] = BAT_SECTIONS
+
+    @classmethod
+    def from_ratings(cls, ratings: InGameBatterRatings) -> "BatSpec":
+        """Builds a `BatSpec` from a batter's in-game adjusted ratings."""
+        batter_side = "L" if str(ratings.batter_side).upper().startswith("L") else "R"
+        power_u = _clamp(ratings.power, 0.0, 100.0) / 100.0
+        contact_u = _clamp(ratings.effective_contact, 0.0, 100.0) / 100.0
+        vision_u = _clamp(ratings.vision, 0.0, 100.0) / 100.0
+
+        return cls(
+            batter_side=batter_side,
+            swing_speed_factor=0.85 + 0.30 * power_u,
+            restitution_base=0.28 + 0.14 * power_u,
+            restitution_sweet=0.20 + 0.12 * power_u,
+            contact_tolerance_ft=0.05 + 0.06 * contact_u,
+            dwell_s=0.065 + 0.030 * vision_u,
+            sweep_s=SWING_SWEEP_S,
+            follow_s=SWING_FOLLOW_S,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serializes the bat specification to a JSON-compatible dictionary."""
+        return {
+            "batter_side": self.batter_side,
+            "swing_speed_factor": self.swing_speed_factor,
+            "restitution_base": self.restitution_base,
+            "restitution_sweet": self.restitution_sweet,
+            "contact_tolerance_ft": self.contact_tolerance_ft,
+            "dwell_s": self.dwell_s,
+            "sweep_s": self.sweep_s,
+            "follow_s": self.follow_s,
+            "bat_length_ft": self.bat_length_ft,
+            "sweet_spot_ft": self.sweet_spot_ft,
+            "contact_angle_rad": self.contact_angle_rad,
+            "sections": [dict(s) for s in self.sections],
+        }
+
+
+@dataclass(frozen=True)
+class SwingInput:
+    """Normalized swing parameters shared by interactive UI and AI batters."""
+
+    aim_x: float
+    aim_y: float
+    timing_offset_ms: float = 0.0
+    charge: float = 0.5
+    approach: str = "AUTO"
+    intended_tier: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, raw: Dict[str, Any]) -> Optional["SwingInput"]:
+        """Parses and clamps a raw swing dict; returns None on invalid/non-finite inputs."""
+        if not isinstance(raw, dict):
+            return None
+        try:
+            aim_x = float(raw["aim_x"])
+            aim_y = float(raw["aim_y"])
+            timing_offset_ms = float(raw.get("timing_offset_ms", 0.0))
+            charge = float(raw.get("charge", 0.5))
+        except (KeyError, TypeError, ValueError):
+            return None
+
+        if not all(math.isfinite(v) for v in (aim_x, aim_y, timing_offset_ms, charge)):
+            return None
+
+        approach = str(raw.get("approach") or "AUTO")
+        raw_tier = raw.get("intended_tier")
+        intended_tier = str(raw_tier) if raw_tier is not None else None
+
+        return cls(
+            aim_x=_clamp(aim_x, -3.5, 3.5),
+            aim_y=_clamp(aim_y, 1.0, 5.0),
+            timing_offset_ms=_clamp(timing_offset_ms, -150.0, 150.0),
+            charge=_clamp(charge, 0.0, 1.0),
+            approach=approach,
+            intended_tier=intended_tier,
+        )
+
+
+@dataclass(frozen=True)
+class BatContactResult:
+    """Outcome of resolving a swing against a pitch path."""
+
+    contacted: bool
+    exit_velocity_mph: Optional[float]
+    launch_angle_deg: Optional[float]
+    spray_angle_deg: Optional[float]
+    contact_offset_ft: Optional[float]
+    bat_speed_mph: Optional[float]
+    contact_tier: str
+
+
+@dataclass(frozen=True)
+class PitchPath:
+    """Analytical quadratic pitch trajectory matching `pitchPath.ts`."""
+
+    release: Vec3
+    plate: Vec3
+    pfx: Tuple[float, float]
+    flight_time: float
+
+
+def _duration_of(path: PitchPath) -> float:
+    return max(path.flight_time, 0.01)
+
+
+def _initial_vertical_velocity(path: PitchPath) -> float:
+    duration = _duration_of(path)
+    baseline_y = path.plate[1] - path.pfx[1]
+    return (baseline_y - path.release[1] + 0.5 * GRAVITY * duration * duration) / duration
+
+
+def build_pitch_path(delivery: Dict[str, Any], pitcher_hand: str = "R") -> PitchPath:
+    """Constructs a `PitchPath` from a pitching delivery dictionary."""
+    speed_mph = float(delivery.get("release_speed_mph") or delivery.get("velocity_mph") or 93.0)
+    flight_time = max(0.01, 59.5 / (speed_mph * 1.4667))
+
+    hb_in = float(delivery.get("horizontal_break_in") or 0.0)
+    ivb_in = float(delivery.get("induced_vertical_break_in") or 0.0)
+    p_hand = "L" if str(pitcher_hand).upper().startswith("L") else "R"
+    pfx_x = (-hb_in if p_hand == "L" else hb_in) / 12.0
+    pfx_z = ivb_in / 12.0
+
+    rel = delivery.get("release_point") or delivery.get("release")
+    if isinstance(rel, dict) and all(k in rel for k in ("x", "y", "z")):
+        release: Vec3 = (float(rel["x"]), float(rel["z"]), -float(rel["y"]))
+    else:
+        release = (-1.5, 6.0, -59.5)
+
+    plate: Vec3 = (
+        float(delivery.get("realized_x", 0.0)),
+        float(delivery.get("realized_z", 2.5)),
+        0.0,
+    )
+    return PitchPath(
+        release=release,
+        plate=plate,
+        pfx=(pfx_x, pfx_z),
+        flight_time=flight_time,
+    )
+
+
+def pitch_point_at(time_s: float, path: PitchPath) -> Vec3:
+    """Returns the ball's 3D position (ft) at `time_s` along `path`."""
+    duration = _duration_of(path)
+    u = _clamp(time_s / duration, 0.0, 1.0)
+    t = _clamp(time_s, 0.0, duration)
+    target_x = path.plate[0] - path.pfx[0]
+    initial_vy = _initial_vertical_velocity(path)
+
+    return (
+        path.release[0] + (target_x - path.release[0]) * u + path.pfx[0] * u * u,
+        path.release[1] + initial_vy * t - 0.5 * GRAVITY * t * t + path.pfx[1] * u * u,
+        path.release[2] + (path.plate[2] - path.release[2]) * u,
+    )
+
+
+def pitch_velocity_at(time_s: float, path: PitchPath) -> Vec3:
+    """Returns the ball's 3D velocity (ft/s) at `time_s` along `path`."""
+    duration = _duration_of(path)
+    u = _clamp(time_s / duration, 0.0, 1.0)
+    t = _clamp(time_s, 0.0, duration)
+    target_x = path.plate[0] - path.pfx[0]
+    initial_vy = _initial_vertical_velocity(path)
+
+    return (
+        (target_x - path.release[0]) / duration + (2.0 * path.pfx[0] * u) / duration,
+        initial_vy - GRAVITY * t + (2.0 * path.pfx[1] * u) / duration,
+        (path.plate[2] - path.release[2]) / duration,
+    )
+
+
+def _bat_axis_direction(yaw: float, side_sign: float) -> Vec3:
+    return (side_sign * math.cos(yaw), 0.0, -math.sin(yaw))
+
+
+def _aim_pivot(aim: Vec3, yaw: float, offset_ft: float, side_sign: float) -> Vec3:
+    d = _bat_axis_direction(yaw, side_sign)
+    return (
+        aim[0] - d[0] * offset_ft,
+        aim[1],
+        aim[2] - d[2] * offset_ft,
+    )
+
+
+def _swing_span(charge: float) -> float:
+    return SWING_SPAN_MIN_RAD + _clamp(charge, 0.0, 1.0) * (SWING_SPAN_MAX_RAD - SWING_SPAN_MIN_RAD)
+
+
+def _swing_yaw_at(elapsed_s: float, charge: float, spec: BatSpec) -> float:
+    span = _swing_span(charge)
+    half = span / 2.0
+    if elapsed_s < spec.sweep_s:
+        return spec.contact_angle_rad - half + half * (_clamp(elapsed_s, 0.0, spec.sweep_s) / spec.sweep_s)
+    if elapsed_s < spec.sweep_s + spec.dwell_s:
+        return spec.contact_angle_rad
+    follow_t = (elapsed_s - spec.sweep_s - spec.dwell_s) / max(1e-6, spec.follow_s)
+    return spec.contact_angle_rad + half * _clamp(follow_t, 0.0, 1.0)
+
+
+def _classify_contact_tier(ev_mph: float, la_deg: float) -> str:
+    if ev_mph >= 98.0 and 12.0 <= la_deg <= 34.0:
+        return "BARREL"
+    if ev_mph >= 88.0:
+        return "SOLID"
+    return "WEAK"
+
+
+class Bat:
+    """Unified bat instance that resolves swings against an analytical pitch path."""
+
+    def __init__(self, spec: BatSpec, hot_zones: Dict[str, float]) -> None:
+        self.spec = spec
+        self.hot_zones = dict(hot_zones or {})
+
+    @classmethod
+    def from_ratings(cls, ratings: InGameBatterRatings) -> "Bat":
+        """Creates a `Bat` from a batter's `InGameBatterRatings`."""
+        return cls(spec=BatSpec.from_ratings(ratings), hot_zones=ratings.hot_zones)
+
+    def resolve_swing(
+        self,
+        delivery: Dict[str, Any],
+        swing: SwingInput,
+        *,
+        actual_zone_name: str = "heart",
+        pitcher_hand: str = "R",
+    ) -> BatContactResult:
+        """Sweeps the bat cylinder through the swing window and returns contact physics."""
+        path = build_pitch_path(delivery, pitcher_hand=pitcher_hand)
+        spec = self.spec
+        side_sign = 1.0 if spec.batter_side == "R" else -1.0
+
+        pivot = _aim_pivot(
+            (swing.aim_x, swing.aim_y, 0.0),
+            spec.contact_angle_rad,
+            spec.sweet_spot_ft,
+            side_sign,
+        )
+
+        total_s = spec.sweep_s + spec.dwell_s + spec.follow_s
+        t_center = path.flight_time + swing.timing_offset_ms / 1000.0
+        t_start = t_center - (spec.sweep_s + spec.dwell_s / 2.0)
+        angular_vel = (_swing_span(swing.charge) / (2.0 * spec.sweep_s)) * spec.swing_speed_factor
+
+        dt = 1.0 / 240.0
+        steps = max(1, int(math.ceil(total_s / dt)))
+
+        for step in range(steps + 1):
+            elapsed = min(total_s, step * dt)
+            t = t_start + elapsed
+            if t < 0.0 or t > path.flight_time + 0.05:
+                continue
+
+            yaw = _swing_yaw_at(elapsed, swing.charge, spec)
+            d = _bat_axis_direction(yaw, side_sign)
+            axis_end: Vec3 = (
+                pivot[0] + d[0] * spec.bat_length_ft,
+                pivot[1],
+                pivot[2] + d[2] * spec.bat_length_ft,
+            )
+
+            ball_pos = pitch_point_at(t, path)
+            closest_pt, seg_t = _closest_point_on_segment(ball_pos, pivot, axis_end)
+            offset = seg_t * spec.bat_length_ft
+            radius = bat_radius_at(offset, spec.sections)
+
+            dx = ball_pos[0] - closest_pt[0]
+            dy = ball_pos[1] - closest_pt[1]
+            dz = ball_pos[2] - closest_pt[2]
+            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+            if dist > BALL_RADIUS_FT + radius + spec.contact_tolerance_ft:
+                continue
+
+            if dist > 1e-6:
+                normal: Vec3 = (dx / dist, dy / dist, dz / dist)
+            else:
+                normal = (0.0, 0.0, -1.0)
+
+            r_x = closest_pt[0] - pivot[0]
+            r_z = closest_pt[2] - pivot[2]
+            bat_vel: Vec3 = (
+                side_sign * angular_vel * r_z,
+                0.0,
+                -side_sign * angular_vel * r_x,
+            )
+
+            ball_vel = pitch_velocity_at(t, path)
+            rel_x = ball_vel[0] - bat_vel[0]
+            rel_y = ball_vel[1] - bat_vel[1]
+            rel_z = ball_vel[2] - bat_vel[2]
+            v_normal = rel_x * normal[0] + rel_y * normal[1] + rel_z * normal[2]
+            if v_normal >= 0.0:
+                continue
+
+            sweet = sweet_spot_factor(offset)
+            restitution = spec.restitution_base + spec.restitution_sweet * sweet
+            bat_normal = bat_vel[0] * normal[0] + bat_vel[1] * normal[1] + bat_vel[2] * normal[2]
+            bat_tan_x = bat_vel[0] - normal[0] * bat_normal
+            bat_tan_y = bat_vel[1] - normal[1] * bat_normal
+            bat_tan_z = bat_vel[2] - normal[2] * bat_normal
+
+            exit_x = ball_vel[0] - (1.0 + restitution) * v_normal * normal[0] + TANGENTIAL_TRANSFER * sweet * bat_tan_x
+            exit_y = ball_vel[1] - (1.0 + restitution) * v_normal * normal[1] + TANGENTIAL_TRANSFER * sweet * bat_tan_y
+            exit_z = ball_vel[2] - (1.0 + restitution) * v_normal * normal[2] + TANGENTIAL_TRANSFER * sweet * bat_tan_z
+
+            speed_fps = math.sqrt(exit_x * exit_x + exit_y * exit_y + exit_z * exit_z)
+            horiz_fps = math.sqrt(exit_x * exit_x + exit_z * exit_z)
+            bat_speed_fps = math.sqrt(bat_vel[0] * bat_vel[0] + bat_vel[2] * bat_vel[2])
+
+            slg = self.hot_zones.get(actual_zone_name, 0.400)
+            zone_mult = 1.0 + (slg - 0.400) * 0.25
+            raw_ev_mph = (speed_fps / MPH_TO_FPS) * zone_mult
+            eff = float(delivery.get("pitch_effectiveness", 80.0))
+            ev_mph = _clamp(apply_effectiveness_to_exit_velocity(raw_ev_mph, eff), 45.0, 122.0)
+
+            la_deg = _clamp(math.degrees(math.atan2(exit_y, horiz_fps)), -25.0, 78.0)
+            spray_deg = _clamp(math.degrees(math.atan2(exit_x, -exit_z)), -65.0, 65.0)
+            tier = _classify_contact_tier(ev_mph, la_deg)
+
+            return BatContactResult(
+                contacted=True,
+                exit_velocity_mph=round(ev_mph, 1),
+                launch_angle_deg=round(la_deg, 1),
+                spray_angle_deg=round(spray_deg, 1),
+                contact_offset_ft=round(offset, 3),
+                bat_speed_mph=round(bat_speed_fps / MPH_TO_FPS, 1),
+                contact_tier=tier,
+            )
+
+        return BatContactResult(
+            contacted=False,
+            exit_velocity_mph=None,
+            launch_angle_deg=None,
+            spray_angle_deg=None,
+            contact_offset_ft=None,
+            bat_speed_mph=None,
+            contact_tier="WHIFF",
+        )
