@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from .batter_info import BatterInstanceManager
-from .contact import ContactResolver, resolve_contact_outcome
+from .contact import ContactResolver, derive_fielding_rng, resolve_contact_outcome
 
 from ..game_engine.physics.ball_flight import compute_batted_ball_trace
 
@@ -85,6 +85,8 @@ class BattingEngine:
         self.batter = batter
         self.delivery = delivery or {}
         self.rng = rng or random
+        self._rng_source = self.rng
+        self._fielding_rng = derive_fielding_rng(self.rng)
 
     def resolve(
         self,
@@ -241,12 +243,14 @@ class BattingEngine:
                 batted_ball=None,
             )
 
+        fielding_rng = self._fielding_rng if self.rng is self._rng_source else derive_fielding_rng(self.rng)
         outcome = resolve_contact_outcome(
             contact.get('exit_velocity_mph'),
             contact.get('launch_angle_deg'),
             contact.get('spray_angle_deg'),
             batter_speed=float(getattr(ratings, 'speed', 75.0) or 75.0),
             defense=defense,
+            rng=fielding_rng,
         )
         if outcome is None:
             return BatterActivity(
