@@ -96,3 +96,32 @@ def test_cpu_swing_planner_barrel_ev_exceeds_bad_contact_and_rates_are_realistic
     assert 0.05 <= barrel_rate <= 0.16
     assert 0.14 <= whiff_rate <= 0.35
     assert sum(barrel_evs) / len(barrel_evs) > sum(bad_evs) / len(bad_evs)
+
+
+def test_cpu_swing_planner_handles_breaking_offspeed_and_approaches():
+    ratings = _ratings(power=75.0, contact=75.0, vision=75.0)
+    bat = Bat.from_ratings(ratings)
+    planner = CpuSwingPlanner(ratings, bat, rng=random.Random(77))
+
+    for pitch_cat, hb, ivb, velo in [
+        ("Breaking", -10.0, -6.0, 81.0),
+        ("OffSpeed", 12.0, 4.0, 84.0),
+    ]:
+        delivery = {
+            **_delivery(cat="SHADOW", is_strike=True, x=-0.5, z=1.9, velo=velo, eff=82.0, hb=hb, ivb=ivb),
+            "pitch_category": pitch_cat,
+        }
+        p_contact = planner.compute_tier_probabilities(delivery, balls=1, strikes=2, approach_mode="CONTACT")
+        p_aggr = planner.compute_tier_probabilities(delivery, balls=1, strikes=2, approach_mode="AGGRESSIVE")
+        p_pat = planner.compute_tier_probabilities(delivery, balls=1, strikes=2, approach_mode="PATIENT")
+        assert abs(sum(p_contact.values()) - 1.0) < 1e-9
+        assert abs(sum(p_pat.values()) - 1.0) < 1e-9
+        assert p_contact["WHIFF"] < p_aggr["WHIFF"]
+
+        for _ in range(15):
+            swing = planner.plan_swing(delivery, actual_zone_name="lower-in", balls=1, strikes=2, approach_mode="CONTACT")
+            res = bat.resolve_swing(delivery, swing, actual_zone_name="lower-in")
+            if swing.intended_tier in ("BARREL", "BAD_CONTACT"):
+                assert res.contacted is True
+            else:
+                assert res.contacted is False

@@ -207,3 +207,29 @@ def test_bat_handles_nullable_and_zero_delivery_keys():
     }
     path_zero = build_pitch_path(zero_delivery)
     assert path_zero.plate == (0.0, 0.0, 0.0)
+
+
+def test_swing_input_from_dict_handles_none_optionals_and_rejects_booleans():
+    parsed = SwingInput.from_dict({"aim_x": 0.0, "aim_y": 2.5, "timing_offset_ms": None, "charge": None})
+    assert parsed is not None
+    assert parsed.timing_offset_ms == 0.0
+    assert parsed.charge == 0.5
+    assert SwingInput.from_dict({"aim_x": True, "aim_y": 2.5}) is None
+    assert SwingInput.from_dict({"aim_x": 0.0, "aim_y": 2.5, "charge": False}) is None
+
+
+def test_vertical_aim_above_vs_below_ball_shifts_launch_angle():
+    bat = Bat.from_ratings(_ratings(power=75.0, contact=80.0, vision=80.0))
+    delivery = _delivery(x=0.0, z=2.5)
+    high_aim = bat.resolve_swing(
+        delivery,
+        SwingInput(aim_x=0.0, aim_y=2.62, timing_offset_ms=0.0, charge=0.6),
+        actual_zone_name="heart",
+    )
+    low_aim = bat.resolve_swing(
+        delivery,
+        SwingInput(aim_x=0.0, aim_y=2.38, timing_offset_ms=0.0, charge=0.6),
+        actual_zone_name="heart",
+    )
+    assert high_aim.contacted and low_aim.contacted
+    assert high_aim.launch_angle_deg < low_aim.launch_angle_deg

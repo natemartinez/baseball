@@ -115,3 +115,18 @@ def test_parse_swing_input_sanitization_and_clamping():
         "timing_offset_ms": 0.0,
         "charge": 0.5,
     }
+
+
+def test_api_practice_resolve_rejects_non_string_batter_approach_with_400():
+    client = create_app().test_client()
+    client.post("/api/start_game", json={"seed": 2026})
+    client.post("/api/practice/start")
+    client.post(
+        "/api/practice/pitch/throw",
+        json={"pitch_name": "4-Seam Fastball", "target_zone": "heart", "target_x": 0.0, "target_z": 2.5},
+    )
+    bad = client.post(
+        "/api/practice/pitch/resolve",
+        json={"batter_decision": "TAKE", "batter_approach": 123},
+    )
+    assert bad.status_code == 400
