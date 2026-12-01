@@ -101,6 +101,48 @@ export interface SwingContactReport {
   timing_offset_ms?: number;
 }
 
+/** Tapered cylinder segment along the bat from the handle. */
+export interface BatSection {
+  offset: number;
+  length: number;
+  radiusStart: number;
+  radiusEnd: number;
+}
+
+/** Physical and timing profile of the active batter's bat from the backend. */
+export interface BatSpec {
+  batter_side: 'L' | 'R';
+  bat_length_ft: number;
+  sweet_spot_ft: number;
+  contact_angle_rad: number;
+  swing_speed_factor: number;
+  restitution_base?: number;
+  restitution_sweet?: number;
+  contact_tolerance_ft?: number;
+  sweep_s: number;
+  dwell_s: number;
+  follow_s: number;
+  sections: BatSection[];
+}
+
+/** Pre-planned CPU swing parameters returned with a thrown pitch. */
+export interface CpuSwingPlan {
+  should_swing: boolean;
+  aim_x: number;
+  aim_y: number;
+  timing_offset_ms: number;
+  charge: number;
+  batter_side: 'L' | 'R';
+}
+
+/** Player or AI swing input sent to resolve a pitch. */
+export interface SwingInputPayload {
+  aim_x: number;
+  aim_y: number;
+  timing_offset_ms: number;
+  charge: number;
+}
+
 export type PitchIntent = 'STRIKE' | 'CHASE' | 'WASTE';
 
 export type CommandQuality =
@@ -247,6 +289,12 @@ export interface ZoneOptionWeight {
   is_least_likely: boolean;
 }
 
+export interface ManagerOverrides {
+  pitch_intent?: string | null;
+  batter_approach?: string | null;
+  defense_alignment?: string | null;
+}
+
 export interface StrategyIntentDecision {
   strategy_name: string;
   situation_tag: 'BASES_LOADED' | 'DOUBLE_PLAY_SITUATION' | 'SCORING_POSITION' | 'BASES_EMPTY';
@@ -257,6 +305,52 @@ export interface StrategyIntentDecision {
   pitch_weights: PitchOptionWeight[];
   zone_weights: ZoneOptionWeight[];
   command_quality?: CommandQuality;
+  team_adjustments?: {
+    team_abbr?: string;
+    philosophy_label?: string;
+    active_triggers?: string[];
+  };
+}
+
+export interface TeamAnalyticsProfile {
+  pitch_category_multipliers: Record<string, number>;
+  zone_type_multipliers: Record<string, number>;
+  platoon_strictness: number;
+  chase_aggression: number;
+  plate_patience_logit: number;
+  shift_aggressiveness: number;
+  baserunning_aggression: number;
+}
+
+export interface TeamManagerProfile {
+  aggression_when_behind: number;
+  momentum_sensitivity: number;
+  infield_in_bias: number;
+  no_doubles_bias: number;
+}
+
+export interface TeamStrategyProfile {
+  team_id?: number | null;
+  team_abbr: string;
+  team_name: string;
+  philosophy_label: string;
+  analytics: TeamAnalyticsProfile;
+  manager: TeamManagerProfile;
+}
+
+export interface ActiveDefenseFielder {
+  position_id: string;
+  player_id: number | null;
+  player_name: string;
+  x: number;
+  y: number;
+  depth_ft: number;
+}
+
+export interface ActiveDefensePayload {
+  alignment: string;
+  alignment_reason: string;
+  fielders: Record<string, ActiveDefenseFielder>;
 }
 
 export interface GameState {
@@ -274,6 +368,8 @@ export interface GameState {
   away_team: string;
   win_probability?: number;
   strategy_intent?: StrategyIntentDecision;
+  team_strategies?: Record<string, TeamStrategyProfile>;
+  active_defense?: ActiveDefensePayload;
 }
 
 export type BattedBallSample = [number, number, number, number?];
@@ -295,6 +391,7 @@ export interface BattedBallTelemetry {
   fielding_type?: string | null;
   fielder_start?: [number, number] | null;
   intercept_point?: [number, number, number] | null;
+  chase_speed_fps?: number | null;
   model_version: string;
 }
 
@@ -341,6 +438,8 @@ export interface PitchThrowResponse {
   pitch_details: PitchDetails;
   game_state: GameState;
   gameday_packet?: Gameday2DPitchPacket;
+  bat_spec?: BatSpec;
+  cpu_swing_plan?: CpuSwingPlan | null;
   pitch?: PitchDetails;
   game?: GameState;
 }
@@ -410,12 +509,15 @@ export interface TeamDto {
   id: number;
   name: string;
   abbreviation?: string | null;
+  strategy_profile?: TeamStrategyProfile;
   position_players?: Record<string, unknown>[];
   pitchers?: {
     starters: Record<string, unknown>[];
     bullpen: Record<string, unknown>[];
   };
 }
+
+export type TeamInfo = TeamDto;
 
 export interface TeamsResponse {
   status: string;
@@ -461,6 +563,7 @@ export interface ResolvePitchRequest {
   batter_decision?: BatterDecision;
   batter_approach?: string;
   contact?: SwingContactReport;
+  swing_input?: SwingInputPayload;
 }
 
 export interface SwapLineupRequest {

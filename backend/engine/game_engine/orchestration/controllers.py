@@ -7,16 +7,23 @@ while a future user-controlled adapter can return ``None`` to pause the flow at
 ``AWAITING_REACTION``.
 """
 
+from __future__ import annotations
+
 import random
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Protocol, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Protocol, Sequence, Tuple
 
 try:
-    from ...batting_engine.batter_strategy import BatterStrategy
+    from ...batting_engine.batter_strategy import BatterStrategy, _extract_override_approach
     from ...batting_engine.batters import InGameBatterRatings
+    from ...batting_engine.contact import derive_fielding_rng
 except ImportError:  # direct script execution from backend/engine
-    from batting_engine.batter_strategy import BatterStrategy
+    from batting_engine.batter_strategy import BatterStrategy, _extract_override_approach
     from batting_engine.batters import InGameBatterRatings
+    from batting_engine.contact import derive_fielding_rng
+
+if TYPE_CHECKING:
+    from ...batting_engine.bat import SwingInput
 
 VALID_DECISIONS = ('SWING', 'TAKE')
 VALID_APPROACHES = ('AUTO', 'AGGRESSIVE', 'PATIENT', 'CONTACT')
@@ -43,6 +50,9 @@ class BatterReactionContext:
     pitcher_ratings: Dict[str, Any] = field(default_factory=dict)
     score_diff: int = 0
     inning: int = 1
+    team_strategy: Optional[Any] = None
+    flow_state: Optional[Any] = None
+    manager_override: Optional[Any] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -75,6 +85,7 @@ class BatterReaction:
     source: str = 'AI'
     swing_probability: Optional[float] = None
     decision_factors: Optional[Dict[str, Any]] = None
+    swing_input: Optional[SwingInput] = None
 
     @classmethod
     def explicit(cls, decision: str, approach: str = 'AUTO') -> 'BatterReaction':
@@ -115,27 +126,68 @@ class AIBatterController:
         score_diff: int = 0,
         inning: int = 1,
         pitcher_ratings: Optional[Dict[str, Any]] = None,
+        team_strategy: Optional[Any] = None,
+        flow_state: Optional[Any] = None,
+        manager_override: Optional[Any] = None,
     ) -> BatterReaction:
+        normalized_approach = (approach or 'AUTO').upper()
+        if normalized_approach not in VALID_APPROACHES:
+            normalized_approach = 'AUTO'
+        override_approach = _extract_override_approach(manager_override)
+        effective_approach = (
+            override_approach
+            if override_approach in VALID_APPROACHES
+            else normalized_approach
+        )
+
         strategy = BatterStrategy(ratings, rng=self.rng)
         evaluation = strategy.evaluate_swing(
             delivery,
             actual_zone_name=actual_zone_name,
             balls=balls,
             strikes=strikes,
-            approach_mode=approach,
+            approach_mode=effective_approach,
             pitch_sequence=pitch_sequence,
             outs=outs,
             runners=runners,
             score_diff=score_diff,
             inning=inning,
             pitcher_ratings=pitcher_ratings,
+            team_strategy=team_strategy,
+            flow_state=flow_state,
+            manager_override=manager_override,
         )
+        pitcher_hand = 'R'
+        if isinstance(pitcher_ratings, dict) and pitcher_ratings.get('handedness'):
+            pitcher_hand = str(pitcher_ratings['handedness'])
+
+        swing_input: Optional[SwingInput] = None
+        if evaluation.will_swing:
+            try:
+                from ...batting_engine.ai_swing import CpuSwingPlanner
+                from ...batting_engine.bat import Bat
+            except ImportError:
+                from batting_engine.ai_swing import CpuSwingPlanner
+                from batting_engine.bat import Bat
+
+            bat = Bat.from_ratings(ratings)
+            swing_rng = derive_fielding_rng(self.rng)
+            swing_input = CpuSwingPlanner(ratings, bat, rng=swing_rng).plan_swing(
+                delivery,
+                actual_zone_name=actual_zone_name,
+                balls=balls,
+                strikes=strikes,
+                approach_mode=effective_approach,
+                pitcher_hand=pitcher_hand,
+            )
+
         return BatterReaction(
             decision='SWING' if evaluation.will_swing else 'TAKE',
-            approach=approach,
+            approach=effective_approach,
             source='AI',
             swing_probability=round(evaluation.probability, 3),
             decision_factors=evaluation.to_dict(),
+            swing_input=swing_input,
         )
 
     def choose_reaction(
@@ -154,4 +206,7 @@ class AIBatterController:
             score_diff=context.score_diff,
             inning=context.inning,
             pitcher_ratings=context.pitcher_ratings,
+            team_strategy=context.team_strategy,
+            flow_state=context.flow_state,
+            manager_override=context.manager_override,
         )

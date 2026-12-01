@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { Trail } from '@react-three/drei/core/Trail';
 import { useFrame } from '@react-three/fiber';
@@ -11,6 +11,8 @@ interface PitchVisualizerProps {
   plate: [number, number, number];
   pfx: [number, number];
   flightTime: number;
+  completionDurationS?: number;
+  pitchElapsedRef?: MutableRefObject<number>;
   onComplete: () => void;
 }
 
@@ -19,7 +21,7 @@ interface PitchVisualizerProps {
  * `pfx` is the scene-space total break in feet from the virtual aim point
  * (horizontal already mirrored for the pitcher's hand). The path is a
  * quadratic break that ends exactly at `plate`. The path math is shared with
- * the Rapier batting ball via `pitchPath.ts`.
+ * the backend unified `Bat` solver via `pitchPath.ts`.
  */
 export function PitchVisualizer({
   pitchId,
@@ -27,6 +29,8 @@ export function PitchVisualizer({
   plate,
   pfx,
   flightTime,
+  completionDurationS,
+  pitchElapsedRef,
   onComplete,
 }: PitchVisualizerProps) {
   const ballRef = useRef<THREE.Mesh>(null);
@@ -41,18 +45,25 @@ export function PitchVisualizer({
   useEffect(() => {
     elapsedRef.current = 0;
     completedRef.current = false;
-  }, [pitchId]);
+    if (pitchElapsedRef) {
+      pitchElapsedRef.current = 0;
+    }
+  }, [pitchId, pitchElapsedRef]);
 
   useFrame((_state, delta) => {
     const ball = ballRef.current;
     if (!ball || completedRef.current) return;
 
     const duration = Math.max(flightTime, 0.01);
-    elapsedRef.current = Math.min(elapsedRef.current + delta, duration);
+    const completeAt = Math.max(duration, completionDurationS ?? duration);
+    elapsedRef.current = Math.min(elapsedRef.current + delta, completeAt);
+    if (pitchElapsedRef) {
+      pitchElapsedRef.current = elapsedRef.current;
+    }
     const point = pitchPointAt(elapsedRef.current, path);
     ball.position.set(point.x, point.y, point.z);
 
-    if (elapsedRef.current >= duration) {
+    if (elapsedRef.current >= completeAt) {
       completedRef.current = true;
       onComplete();
     }

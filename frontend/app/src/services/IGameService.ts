@@ -7,6 +7,7 @@ import type {
   PitchResultResponse,
   PitchThrowResponse,
   SwingContactReport,
+  SwingInputPayload,
   TeamsResponse,
   TeamRosterResponse,
   TimingTier,
@@ -32,6 +33,7 @@ export interface IGameService {
     batterDecision?: BatterDecision,
     batterApproach?: string,
     contact?: SwingContactReport,
+    swingInput?: SwingInputPayload,
   ): Promise<PitchResolveResponse>;
   simAtBat(): Promise<PitchResultResponse>;
   reset(seed?: number): Promise<InitialStateResponse>;
@@ -43,6 +45,7 @@ export interface IGameService {
     batterDecision?: BatterDecision;
     batterApproach?: string;
     contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
   }): Promise<PitchResolveResponse>;
   endPractice(): Promise<InitialStateResponse>;
 

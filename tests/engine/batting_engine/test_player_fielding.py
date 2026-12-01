@@ -29,8 +29,10 @@ def test_defensive_keys_defined():
 
 def test_get_defensive_rating_fallback():
     p = Player(name="Bare Player")
-    assert p.get_defensive_rating("range") == 65.0
-    assert p.get_defensive_rating("reaction") == 65.0
+    assert p.get_defensive_rating("arm_strength") == 65.0
+    assert p.get_defensive_rating("range") == 50.0
+    assert p.get_defensive_rating("reaction") == 50.0
+    assert p.get_defensive_rating("fielding") == 50.0
 
 
 def test_get_defensive_rating_explicit():
@@ -41,23 +43,86 @@ def test_get_defensive_rating_explicit():
 
 
 def test_kinematic_conversion_helpers():
-    # Elite defender (all 99)
-    elite = Player(name="Elite", ratings={k: 99.0 for k in DEFENSIVE_RATING_KEYS})
-    assert elite.get_reaction_time_s() == pytest.approx(0.45 - (99.0 / 100.0) * 0.25, abs=1e-3)
-    assert elite.get_sprint_speed_fps() == pytest.approx(22.0 + (99.0 / 100.0) * 8.5, abs=1e-3)
-    assert elite.get_route_efficiency() == pytest.approx(0.85 + (99.0 / 100.0) * 0.15, abs=1e-3)
+    # Elite defender (all 99 + speed 99)
+    elite = Player(name="Elite", ratings={**{k: 99.0 for k in DEFENSIVE_RATING_KEYS}, "speed": 99.0})
+    assert elite.get_reaction_time_s() == pytest.approx(0.45 - (99.0 / 100.0) * 0.27, abs=1e-3)
+    assert elite.get_sprint_speed_fps() == pytest.approx(23.0 + (99.0 / 100.0) * 7.5, abs=1e-3)
+    assert elite.get_route_efficiency() == pytest.approx(0.86 + (99.0 / 100.0) * 0.135, abs=1e-3)
+    assert elite.get_reach_radius_ft() == pytest.approx(5.5 + (99.0 / 100.0) * 4.5, abs=1e-3)
     assert elite.get_glove_radius_ft() == pytest.approx(3.2 + (99.0 / 100.0) * 2.3, abs=1e-3)
     assert elite.get_transfer_time_s() == pytest.approx(0.85 - (99.0 / 100.0) * 0.40, abs=1e-3)
     assert elite.get_throw_speed_mph() == pytest.approx(70.0 + (99.0 / 100.0) * 32.0, abs=1e-3)
 
-    # Poor defender (all 0)
-    poor = Player(name="Poor", ratings={k: 0.0 for k in DEFENSIVE_RATING_KEYS})
+    # Poor defender (all 0 + speed 0)
+    poor = Player(name="Poor", ratings={**{k: 0.0 for k in DEFENSIVE_RATING_KEYS}, "speed": 0.0})
     assert poor.get_reaction_time_s() == pytest.approx(0.45, abs=1e-3)
-    assert poor.get_sprint_speed_fps() == pytest.approx(22.0, abs=1e-3)
-    assert poor.get_route_efficiency() == pytest.approx(0.85, abs=1e-3)
+    assert poor.get_sprint_speed_fps() == pytest.approx(23.0, abs=1e-3)
+    assert poor.get_route_efficiency() == pytest.approx(0.86, abs=1e-3)
+    assert poor.get_reach_radius_ft() == pytest.approx(5.5, abs=1e-3)
     assert poor.get_glove_radius_ft() == pytest.approx(3.2, abs=1e-3)
     assert poor.get_transfer_time_s() == pytest.approx(0.85, abs=1e-3)
     assert poor.get_throw_speed_mph() == pytest.approx(70.0, abs=1e-3)
+
+
+def test_speed_and_fielding_separation_and_roster_hydration():
+    burner = Player(name="Burner", position="CF", ratings={"speed": 92.0, "fielding": 45.0})
+    crafty = Player(name="Crafty", position="LF", ratings={"speed": 35.0, "fielding": 82.0})
+    assert burner.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.92, abs=1e-3)
+    assert crafty.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.35, abs=1e-3)
+    assert crafty.get_reaction_time_s() < burner.get_reaction_time_s()
+    assert crafty.get_route_efficiency() > burner.get_route_efficiency()
+
+    # Explicit speed + explicit range must not double-count or overwrite speed
+    hybrid = Player(name="Hybrid", position="RF", ratings={"speed": 50.0, "range": 85.0, "fielding": 70.0})
+    assert hybrid.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.50, abs=1e-3)
+    assert hybrid.get_reach_radius_ft() == pytest.approx(5.5 + 4.5 * 0.85, abs=1e-3)
+
+    # Legacy fallback: range only (no speed) falls back effective_speed -> range
+    legacy = Player(name="Legacy", position="CF", ratings={"range": 95.0})
+    assert legacy.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.95, abs=1e-3)
+
+    # Pitchers get neutral cached kinematics so FielderState reads uniformly
+    pitcher = Player(name="Ace", position="SP")
+    assert pitcher.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.50, abs=1e-3)
+    assert pitcher.get_reach_radius_ft() == pytest.approx(5.5 + 4.5 * 0.50, abs=1e-3)
+
+    # Verify RosterStore real players get distinct sprint speeds & unmasked sub-ratings
+    from backend.database.roster_store import RosterStore
+
+    store = RosterStore()
+    store.warmup(force=True)
+    players_by_name = {}
+    for team in store.get_all_teams():
+        roster = store.get_roster(team["id"])
+        for p in roster.get("position_players", []):
+            players_by_name[p.name] = p
+
+    lindor = players_by_name["Francisco Lindor"]
+    alonso = players_by_name["Pete Alonso"]
+    assert lindor.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.85, abs=1e-3)
+    assert alonso.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.52, abs=1e-3)
+    assert lindor.get_sprint_speed_fps() > alonso.get_sprint_speed_fps()
+    assert lindor.get_reaction_time_s() < alonso.get_reaction_time_s()
+
+    # Supplementary position players (batting_order >= 10) must not be masked at 65.0
+    supp_players = [
+        p for p in players_by_name.values()
+        if p.ratings.get("speed") == 75.0 and p.ratings.get("fielding") == 75.0
+    ]
+    assert supp_players
+    assert supp_players[0].get_defensive_rating("range") == pytest.approx(75.0, abs=1e-3)
+    assert supp_players[0].get_defensive_rating("reaction") == pytest.approx(75.0, abs=1e-3)
+    assert supp_players[0].get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.75, abs=1e-3)
+
+
+def test_player_explicit_none_defensive_ratings_backfilled():
+    null_range = Player(name="Null Range", ratings={"range": None, "speed": 80.0, "fielding": 60.0})
+    assert null_range.get_rating("range") == pytest.approx(68.0, abs=1e-3)
+    assert null_range.get_defensive_rating("range") == pytest.approx(68.0, abs=1e-3)
+    assert null_range.get_defensive_rating("arm_strength") == pytest.approx(65.0, abs=1e-3)
+
+    null_arm = Player(name="Null Arm", ratings={"arm_strength": None, "speed": 70.0, "fielding": 70.0})
+    assert null_arm.get_defensive_rating("arm_strength") == pytest.approx(65.0, abs=1e-3)
 
 
 def test_player_glove_range_and_max_vertical_reach():

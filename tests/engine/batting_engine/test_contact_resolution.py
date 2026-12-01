@@ -5,7 +5,6 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
 from backend.engine.batting_engine.contact import (
-    ContactResolver,
     resolve_contact_outcome,
     fielder_for_landing,
     PARK_FENCE_CENTER_FT,
@@ -15,7 +14,6 @@ from backend.engine.batting_engine.contact import (
 )
 
 def test_contact_subpackage_exports():
-    assert ContactResolver is not None
     assert callable(resolve_contact_outcome)
     assert callable(fielder_for_landing)
     assert PARK_FENCE_CENTER_FT == 420.0

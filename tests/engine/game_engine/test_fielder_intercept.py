@@ -5,6 +5,18 @@ from backend.engine.game_engine.physics.fielder_intercept import (
     solve_defense_intercept,
     generate_bounded_samples,
 )
+from backend.engine.models.player import Player
+
+
+def _make_outfield_lineup(cf_ratings=None, lf_ratings=None, rf_ratings=None):
+    players = [
+        Player(name=f"Default {pos}", position=pos, ratings={"speed": 65.0, "fielding": 65.0})
+        for pos in ("P", "1B", "2B", "3B", "SS")
+    ]
+    players.append(Player(name="Test LF", position="LF", ratings=dict(lf_ratings or {"speed": 65.0, "fielding": 65.0})))
+    players.append(Player(name="Test CF", position="CF", ratings=dict(cf_ratings or {"speed": 65.0, "fielding": 65.0})))
+    players.append(Player(name="Test RF", position="RF", ratings=dict(rf_ratings or {"speed": 65.0, "fielding": 65.0})))
+    return ActiveDefense.from_lineup(players)
 
 
 def test_continuous_ball_flight_connects_air_flight_to_ground_roll():
@@ -63,10 +75,15 @@ def test_unfielded_ball_at_wall_clamps_to_fence():
     # Scorcher 112 mph line drive at 12 deg into deep corner gap
     motion = solve_continuous_ball_flight(112.0, 12.0, 38.0)
     # Slow defense that cannot reach the ball
-    defense = ActiveDefense.default()
-    for f in defense.fielders.values():
-        f.player.ratings["range"] = 10.0
-        f.player.ratings["reaction"] = 10.0
+    slow_players = [
+        Player(
+            name=f"Slow {pos}",
+            position=pos,
+            ratings={"speed": 10.0, "fielding": 10.0, "range": 10.0, "reaction": 10.0},
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    defense = ActiveDefense.from_lineup(slow_players)
 
     res = solve_defense_intercept(motion, spray_deg=38.0, defense=defense)
     assert res.fielded is False
@@ -121,13 +138,16 @@ def test_ratings_driven_gap_hit_drops_for_low_iq_outfielder():
     # Slicing line drive in right-center gap alley: 98 mph, 16 deg launch, 14 deg spray
     motion = solve_continuous_ball_flight(98.0, 16.0, 14.0)
 
-    # 1. Elite CF/RF (IQ 99, Route 99, Range 95, Reaction 95): reads slice instantly and makes running catch
-    elite_defense = ActiveDefense.default()
-    for pos in ("CF", "RF"):
-        elite_defense.fielders[pos].player.ratings["baseball_iq"] = 99.0
-        elite_defense.fielders[pos].player.ratings["reaction"] = 95.0
-        elite_defense.fielders[pos].player.ratings["route_efficiency"] = 99.0
-        elite_defense.fielders[pos].player.ratings["range"] = 95.0
+    # 1. Elite CF/RF (IQ 99, Route 99, Range 95, Reaction 95, Fielding 90): reads slice instantly and makes catch
+    elite_ratings = {
+        "speed": 65.0,
+        "fielding": 90.0,
+        "baseball_iq": 99.0,
+        "reaction": 95.0,
+        "route_efficiency": 99.0,
+        "range": 95.0,
+    }
+    elite_defense = _make_outfield_lineup(cf_ratings=elite_ratings, rf_ratings=elite_ratings)
 
     res_elite = solve_defense_intercept(motion, spray_deg=14.0, defense=elite_defense)
     assert res_elite.fielded is True
@@ -135,13 +155,16 @@ def test_ratings_driven_gap_hit_drops_for_low_iq_outfielder():
     assert res_elite.fielding_type in ("RUNNING_CATCH", "SLIDING_CATCH")
     assert res_elite.intercept_z >= 1.0
 
-    # 2. Below-average outfield (IQ 45, Reaction 45, Route 50, Range 55): hesitates on jump, ball lands on grass
-    slow_defense = ActiveDefense.default()
-    for pos in ("CF", "RF"):
-        slow_defense.fielders[pos].player.ratings["baseball_iq"] = 45.0
-        slow_defense.fielders[pos].player.ratings["reaction"] = 45.0
-        slow_defense.fielders[pos].player.ratings["route_efficiency"] = 50.0
-        slow_defense.fielders[pos].player.ratings["range"] = 55.0
+    # 2. Below-average outfield (IQ 45, Reaction 45, Route 50, Range 55, Fielding 50): hesitates on jump, ball lands on grass
+    slow_ratings = {
+        "speed": 65.0,
+        "fielding": 50.0,
+        "baseball_iq": 45.0,
+        "reaction": 45.0,
+        "route_efficiency": 50.0,
+        "range": 55.0,
+    }
+    slow_defense = _make_outfield_lineup(cf_ratings=slow_ratings, rf_ratings=slow_ratings)
 
     res_slow = solve_defense_intercept(motion, spray_deg=14.0, defense=slow_defense)
     # Ball drops untouched in the grass! Fielded on the bounce/roll
@@ -293,4 +316,132 @@ def test_build_air_to_ground_flight_connects_air_motion_and_clamps_fence():
     s_end, z_end = deep["position_at_t"](deep["t_total"])
     assert s_end <= fence + 1e-6
     assert z_end == 0.0
+
+
+def test_speed_only_difference_drives_outfield_gap_catch():
+    # Gap ball ~74 ft from CF: speed=95, fielding=70 catches it without manual range;
+    # speed=40, fielding=70 misses in the air and retrieves on the turf.
+    motion = solve_continuous_ball_flight(84.1, 25.5, -7.3)
+    fast_defense = _make_outfield_lineup(
+        cf_ratings={"speed": 95.0, "fielding": 70.0},
+        lf_ratings={"speed": 40.0, "fielding": 70.0},
+    )
+    slow_defense = _make_outfield_lineup(
+        cf_ratings={"speed": 40.0, "fielding": 70.0},
+        lf_ratings={"speed": 40.0, "fielding": 70.0},
+    )
+
+    res_fast = solve_defense_intercept(motion, spray_deg=-7.3, defense=fast_defense)
+    res_slow = solve_defense_intercept(motion, spray_deg=-7.3, defense=slow_defense)
+
+    assert res_fast.fielded is True
+    assert res_fast.fielder_id == "CF"
+    assert res_fast.fielding_type in ("RUNNING_CATCH", "SLIDING_CATCH")
+    assert res_fast.t_intercept <= motion["t_hang"] + 1e-6
+
+    assert res_slow.fielding_type in ("GROUND_SCOOP", "UNFIELDED")
+    assert res_slow.t_intercept >= motion["t_hang"]
+
+
+def test_rng_and_fielding_drive_tough_play_conversion_and_drop_lockout():
+    class _CountingRng:
+        def __init__(self, values):
+            self._values = iter(values)
+            self.calls = 0
+
+        def random(self):
+            self.calls += 1
+            return next(self._values, 0.99)
+
+    # 98 mph, 25 deg, -18 spray: negative-margin SLIDING_CATCH candidate for LF.
+    # Default fielding=65 has negative-margin dive p_catch = 0.46 (< 0.50 deterministic cutoff).
+    dive_motion = solve_continuous_ball_flight(98.0, 25.0, -18.0)
+    default_defense = ActiveDefense.default()
+
+    # Deterministic rng=None -> fails 0.46 < 0.50, locks out LF, and drops with >= 0.35s pause.
+    res_det_drop = solve_defense_intercept(dive_motion, spray_deg=-18.0, defense=default_defense, rng=None)
+    assert res_det_drop.fielding_type in ("GROUND_SCOOP", "UNFIELDED")
+    assert res_det_drop.t_intercept >= dive_motion["t_hang"] + 0.35
+
+    # Gold-glove fielding=85 (isolating fielding glove skill with neutral 65 movement/read ratings)
+    # -> negative-margin dive p_catch = 0.54 >= 0.50 converts deterministically when rng=None.
+    elite_defense = _make_outfield_lineup(
+        lf_ratings={
+            "speed": 65.0,
+            "fielding": 85.0,
+            "reaction": 65.0,
+            "route_efficiency": 65.0,
+            "range": 65.0,
+            "baseball_iq": 65.0,
+        }
+    )
+    res_elite_convert = solve_defense_intercept(dive_motion, spray_deg=-18.0, defense=elite_defense, rng=None)
+    assert res_elite_convert.fielded is True
+    assert res_elite_convert.fielder_id == "LF"
+    assert res_elite_convert.fielding_type == "SLIDING_CATCH"
+
+    # Seeded/injected rng < 0.46 converts default defense; rng >= 0.54 forces single-roll drop + lockout.
+    rng_convert = _CountingRng([0.20])
+    res_rng_convert = solve_defense_intercept(dive_motion, spray_deg=-18.0, defense=default_defense, rng=rng_convert)
+    assert res_rng_convert.fielded is True
+    assert res_rng_convert.fielding_type == "SLIDING_CATCH"
+    assert rng_convert.calls == 1
+
+    rng_miss = _CountingRng([0.90])
+    res_rng_miss = solve_defense_intercept(dive_motion, spray_deg=-18.0, defense=elite_defense, rng=rng_miss)
+    assert res_rng_miss.fielding_type in ("GROUND_SCOOP", "UNFIELDED")
+    assert res_rng_miss.t_intercept >= dive_motion["t_hang"] + 0.35
+    assert rng_miss.calls == 1  # No per-tick re-rolling after missed airborne attempt
+
+    # WALL_LEAP conversion vs miss + lockout on deep shot at CF fence (108 mph, 28 deg, 0 spray)
+    wall_motion = solve_continuous_ball_flight(108.0, 28.0, 0.0)
+    rng_wall_catch = _CountingRng([0.10])
+    res_wall_catch = solve_defense_intercept(wall_motion, spray_deg=0.0, defense=default_defense, rng=rng_wall_catch)
+    assert res_wall_catch.fielded is True
+    assert res_wall_catch.fielder_id == "CF"
+    assert res_wall_catch.fielding_type == "WALL_LEAP"
+    assert rng_wall_catch.calls == 1
+
+    rng_wall_miss = _CountingRng([0.95])
+    res_wall_miss = solve_defense_intercept(wall_motion, spray_deg=0.0, defense=default_defense, rng=rng_wall_miss)
+    assert res_wall_miss.fielding_type in ("GROUND_SCOOP", "UNFIELDED")
+    assert rng_wall_miss.calls == 1
+
+    # Positive-margin WALL_LEAP (0.0 <= eff_margin <= 0.10 at 6.5 <= z <= 10.5) must classify as WALL_LEAP,
+    # not be shadowed into a standing RUNNING_CATCH / ROUTINE_FLY_CATCH.
+    pos_wall_defense = _make_outfield_lineup(cf_ratings={"speed": 70.0, "fielding": 65.0})
+    res_pos_wall = solve_defense_intercept(wall_motion, spray_deg=0.0, defense=pos_wall_defense, rng=None)
+    assert res_pos_wall.fielded is True
+    assert res_pos_wall.fielder_id == "CF"
+    assert res_pos_wall.fielding_type == "WALL_LEAP"
+    assert 6.5 <= res_pos_wall.intercept_z <= 10.5
+
+    # Early-arriving fast outfielder (eff_margin > 0.10 at wall height) must also convert WALL_LEAP (no dead zone).
+    fast_wall_defense = _make_outfield_lineup(cf_ratings={"speed": 95.0, "fielding": 65.0})
+    res_fast_wall = solve_defense_intercept(wall_motion, spray_deg=0.0, defense=fast_wall_defense, rng=None)
+    assert res_fast_wall.fielded is True
+    assert res_fast_wall.fielder_id == "CF"
+    assert res_fast_wall.fielding_type == "WALL_LEAP"
+    assert 6.5 <= res_fast_wall.intercept_z <= 10.5
+
+
+def test_unfielded_populates_nearest_outfielder_chaser_and_chase_speed():
+    motion = solve_continuous_ball_flight(112.0, 12.0, 38.0)
+    slow_players = [
+        Player(name=f"Slow {pos}", position=pos, ratings={"speed": 10.0, "fielding": 10.0})
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF")
+    ]
+    slow_players.append(Player(name="Chaser RF", position="RF", ratings={"speed": 20.0, "fielding": 10.0}))
+    defense = ActiveDefense.from_lineup(slow_players)
+    rf_state = defense.get_fielder("RF")
+
+    res = solve_defense_intercept(motion, spray_deg=38.0, defense=defense)
+    assert res.fielded is False
+    assert res.fielding_type == "UNFIELDED"
+    assert res.fielder_id == "RF"
+    assert res.fielder_name == "Chaser RF"
+    assert res.fielder_start == (rf_state.x, rf_state.y)
+    assert res.intercept_x > 0.0
+    assert res.intercept_y > 0.0
+    assert res.chase_speed_fps == pytest.approx(rf_state.sprint_speed_fps, abs=0.05)
 

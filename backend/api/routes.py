@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional, List, Tuple
 
 from backend.database.roster_store import roster_store
 from backend.engine.game_engine import GameEngine, PitchFlowError
+from backend.engine.game_engine.game_logic import ManagerOverrides
 
 api_bp = Blueprint('api', __name__)
 
@@ -228,7 +229,13 @@ def _parse_pitch_request(data: dict) -> dict:
     pitch_intent = _normalize_pitch_intent(data.get('pitch_intent'))
     pitch_name = data.get('pitch_name') or data.get('pitch_type')
     target_zone = data.get('target_zone')
-    batter_approach = data.get('batter_approach', 'AUTO')
+    raw_approach = data.get('batter_approach', 'AUTO')
+    if raw_approach is None:
+        batter_approach = 'AUTO'
+    elif not isinstance(raw_approach, str):
+        raise ValueError('batter_approach must be a string')
+    else:
+        batter_approach = raw_approach.strip() or 'AUTO'
 
     selection_mode = data.get('selection_mode')
     if selection_mode is None or selection_mode == '':
@@ -291,6 +298,8 @@ def _parse_pitch_request(data: dict) -> dict:
         except (TypeError, ValueError):
             pitch_effectiveness = None
 
+    manager_override = _parse_manager_override(data)
+
     return {
         'selection_mode': selection_mode,
         'pitch_name': pitch_name,
@@ -301,6 +310,7 @@ def _parse_pitch_request(data: dict) -> dict:
         'timing_tier': timing_tier,
         'timing_label': timing_label,
         'pitch_effectiveness': pitch_effectiveness,
+        'manager_override': manager_override,
     }
 
 
@@ -336,6 +346,15 @@ def _parse_practice_pitch_request(data: dict) -> dict:
     }
 
 
+def _parse_manager_override(data: dict) -> Optional[ManagerOverrides]:
+    raw = data.get('manager_override')
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError('manager_override must be an object')
+    return ManagerOverrides.from_dict(raw)
+
+
 def _parse_batter_decision(data: dict):
     decision = data.get('batter_decision')
     if decision is None:
@@ -346,9 +365,18 @@ def _parse_batter_decision(data: dict):
     return normalized
 
 
+def _parse_batter_approach(data: dict):
+    approach = data.get('batter_approach')
+    if approach is None:
+        return None
+    if not isinstance(approach, str):
+        raise ValueError('batter_approach must be a string')
+    return approach
+
+
 def _parse_contact(data: dict):
     """
-    Parses a Rapier contact report.
+    Parses a legacy client contact report.
 
     Invalid or non-finite contact data degrades to a swing miss so a malformed
     client payload never loses or corrupts a pending pitch.
@@ -388,6 +416,48 @@ def _parse_contact(data: dict):
         if value is not None:
             report[key] = value
     return report
+
+
+def _parse_swing_input(data: dict) -> Optional[Dict[str, Any]]:
+    """
+    Parses a player swing_input payload.
+
+    Returns None when omitted or null, or {'invalid': True} for malformed or
+    non-finite payloads so BattingEngine degrades cleanly to SWINGING_STRIKE.
+    """
+    raw = data.get('swing_input')
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return {'invalid': True}
+
+    def finite(key: str, default: Optional[float] = None) -> Optional[float]:
+        if key not in raw or raw[key] is None:
+            return default
+        value = raw[key]
+        if isinstance(value, bool):
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(numeric):
+            return None
+        return numeric
+
+    aim_x = finite('aim_x')
+    aim_y = finite('aim_y')
+    timing_offset_ms = finite('timing_offset_ms', 0.0)
+    charge = finite('charge', 0.5)
+    if aim_x is None or aim_y is None or timing_offset_ms is None or charge is None:
+        return {'invalid': True}
+
+    return {
+        'aim_x': max(-3.5, min(3.5, aim_x)),
+        'aim_y': max(1.0, min(5.0, aim_y)),
+        'timing_offset_ms': max(-150.0, min(150.0, timing_offset_ms)),
+        'charge': max(0.0, min(1.0, charge)),
+    }
 
 
 @api_bp.route('/api/start_game', methods=['POST'])
@@ -442,6 +512,7 @@ def pitch():
         batter_approach=options['batter_approach'],
         timing_tier=options.get('timing_tier'),
         timing_label=options.get('timing_label'),
+        manager_override=options.get('manager_override'),
     )
     return _pitch_response(
         outcome,
@@ -467,6 +538,8 @@ def throw_pitch():
         timing_tier=options['timing_tier'],
         timing_label=options['timing_label'],
         pitch_effectiveness=options.get('pitch_effectiveness'),
+        manager_override=options.get('manager_override'),
+        batter_approach=options['batter_approach'],
     )
     return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
 
@@ -477,13 +550,17 @@ def resolve_pitch():
     data = request.get_json(silent=True) or {}
     try:
         batter_decision = _parse_batter_decision(data)
+        batter_approach = _parse_batter_approach(data)
+        manager_override = _parse_manager_override(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
     outcome = engine.resolve_pitch(
-        batter_approach=data.get('batter_approach', 'AUTO'),
+        batter_approach=batter_approach,
         batter_decision=batter_decision,
         contact=_parse_contact(data),
+        swing_input=_parse_swing_input(data),
+        manager_override=manager_override,
     )
     return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
 
@@ -536,13 +613,15 @@ def practice_resolve_pitch():
     data = request.get_json(silent=True) or {}
     try:
         batter_decision = _parse_batter_decision(data)
+        batter_approach = _parse_batter_approach(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
     outcome = engine.mode_controller.resolve_pitch(
-        batter_approach=data.get('batter_approach', 'AUTO'),
+        batter_approach=batter_approach,
         batter_decision=batter_decision,
         contact=_parse_contact(data),
+        swing_input=_parse_swing_input(data),
     )
     return _pitch_response(
         outcome,
@@ -713,6 +792,7 @@ def get_teams():
             'id': t['id'],
             'name': t['name'],
             'abbreviation': t.get('abbreviation'),
+            'strategy_profile': roster_store.get_team_strategy(t['id']).to_dict(),
         }
         if include_players:
             r = load_team_roster(t['id'], season=season)
@@ -744,6 +824,7 @@ def get_team_selection():
             'id': t['id'],
             'name': t['name'],
             'abbreviation': t.get('abbreviation'),
+            'strategy_profile': roster_store.get_team_strategy(t['id']).to_dict(),
             'position_players': [
                 p.to_dict() if hasattr(p, 'to_dict') else p for p in r['position_players']
             ],

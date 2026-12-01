@@ -8,7 +8,9 @@ batter reactions, count state, and telemetry serialization.
 import random
 from typing import Any, Dict, List, Optional
 
+from backend.database.roster_store import roster_store
 from backend.engine.models.player import Player
+from backend.engine.models.team_strategy import NEUTRAL_TEAM_STRATEGY, TeamStrategyProfile
 from .geometry import StrikeZone, determine_situation_category
 from backend.engine.game_modes.mode_controller import ModeController
 from .orchestration import (
@@ -28,6 +30,8 @@ from .game_logic import (
     StateDiff,
     apply_activity,
     swing_decision_telemetry_enabled,
+    ManagerOverrides,
+    TeamFlowTracker,
 )
 from .serialization import (
     build_arsenal_payload,
@@ -57,6 +61,44 @@ class GameEngine:
         """Serializes the pitcher's hydrated arsenal for client display."""
         return build_arsenal_payload(pitcher, active_state=active_state)
 
+    @staticmethod
+    def _resolve_team_strategy(
+        explicit_strategy: Optional[Any],
+        team_name: str,
+        roster: Optional[dict],
+    ) -> TeamStrategyProfile:
+        """Resolves a team's strategy profile from an explicit override or O(1) store lookup."""
+        if explicit_strategy is not None:
+            if isinstance(explicit_strategy, dict):
+                return TeamStrategyProfile.from_dict(explicit_strategy)
+            return explicit_strategy
+
+        candidates: List[Any] = [team_name]
+        if isinstance(roster, dict):
+            candidates.extend([
+                roster.get('team_id'),
+                roster.get('team_name'),
+                roster.get('name'),
+                roster.get('abbreviation'),
+            ])
+
+        for candidate in candidates:
+            if candidate is None or candidate == '':
+                continue
+            strategy = roster_store.get_team_strategy(candidate)
+            if strategy is not NEUTRAL_TEAM_STRATEGY:
+                return strategy
+        return NEUTRAL_TEAM_STRATEGY
+
+    @staticmethod
+    def _coerce_manager_override(manager_override: Optional[Any]) -> Optional[ManagerOverrides]:
+        """Normalizes an optional dict or ManagerOverrides payload."""
+        if manager_override is None:
+            return None
+        if isinstance(manager_override, dict):
+            return ManagerOverrides.from_dict(manager_override)
+        return manager_override
+
     def __init__(
         self,
         home_roster: dict,
@@ -65,6 +107,8 @@ class GameEngine:
         away_name: Optional[str] = None,
         seed: Optional[int] = None,
         batter_controller: Any = None,
+        home_strategy: Optional[Any] = None,
+        away_strategy: Optional[Any] = None,
     ):
         self.home_roster = home_roster
         self.away_roster = away_roster
@@ -80,6 +124,21 @@ class GameEngine:
         )
         self.seed = seed
         self.rng = random.Random(seed)
+
+        resolved_home_strategy = self._resolve_team_strategy(
+            home_strategy, self.home_name, home_roster
+        )
+        resolved_away_strategy = self._resolve_team_strategy(
+            away_strategy, self.away_name, away_roster
+        )
+        self._strategies_by_team: Dict[str, TeamStrategyProfile] = {
+            self.home_name: resolved_home_strategy,
+            self.away_name: resolved_away_strategy,
+        }
+        self._flow_by_team: Dict[str, TeamFlowTracker] = {
+            self.home_name: TeamFlowTracker(),
+            self.away_name: TeamFlowTracker(),
+        }
 
         self.inning = 1
         self.top_bottom = 'TOP'  # 'TOP' (away bats), 'BOT' (home bats)
@@ -116,11 +175,13 @@ class GameEngine:
         )
         if self.away_pitcher_state:
             self.away_pitcher_state.prebake_lineup_game_plan(
-                home_roster.get('position_players', [])
+                home_roster.get('position_players', []),
+                team_strategy=resolved_away_strategy,
             )
         if self.home_pitcher_state:
             self.home_pitcher_state.prebake_lineup_game_plan(
-                away_roster.get('position_players', [])
+                away_roster.get('position_players', []),
+                team_strategy=resolved_home_strategy,
             )
 
         self.pitch_count_home = 0
@@ -179,6 +240,38 @@ class GameEngine:
             self.away_pitcher = default_pitcher
         return default_pitcher
 
+    def _defending_team_name(self) -> str:
+        return self.home_name if self.top_bottom == 'TOP' else self.away_name
+
+    def _batting_team_name(self) -> str:
+        return self.away_name if self.top_bottom == 'TOP' else self.home_name
+
+    def _defending_team_strategy(self) -> TeamStrategyProfile:
+        return self._strategies_by_team.get(self._defending_team_name(), NEUTRAL_TEAM_STRATEGY)
+
+    def _batting_team_strategy(self) -> TeamStrategyProfile:
+        return self._strategies_by_team.get(self._batting_team_name(), NEUTRAL_TEAM_STRATEGY)
+
+    def _defending_flow_state(self) -> Any:
+        tracker = self._flow_by_team.get(self._defending_team_name())
+        if tracker is None:
+            return None
+        return tracker.snapshot(
+            score_diff=-self._batting_score_diff(),
+            inning=self.inning,
+            outs=self.outs,
+        )
+
+    def _batting_flow_state(self) -> Any:
+        tracker = self._flow_by_team.get(self._defending_team_name())
+        if tracker is None:
+            return None
+        return tracker.snapshot(
+            score_diff=self._batting_score_diff(),
+            inning=self.inning,
+            outs=self.outs,
+        )
+
     def current_pitcher_state(self) -> Any:
         """Returns the ActivePitcherState for the pitcher currently on the mound."""
         self.current_pitcher_obj()
@@ -192,7 +285,10 @@ class GameEngine:
                     if isinstance(getattr(self, 'away_roster', None), dict)
                     else []
                 )
-                self.home_pitcher_state.prebake_lineup_game_plan(opp_lineup)
+                self.home_pitcher_state.prebake_lineup_game_plan(
+                    opp_lineup,
+                    team_strategy=self._strategies_by_team.get(self.home_name),
+                )
             return self.home_pitcher_state
         else:
             if self.away_pitcher_state is None and self.away_pitcher is not None:
@@ -202,15 +298,35 @@ class GameEngine:
                     if isinstance(getattr(self, 'home_roster', None), dict)
                     else []
                 )
-                self.away_pitcher_state.prebake_lineup_game_plan(opp_lineup)
+                self.away_pitcher_state.prebake_lineup_game_plan(
+                    opp_lineup,
+                    team_strategy=self._strategies_by_team.get(self.away_name),
+                )
             return self.away_pitcher_state
 
-    def get_active_defense(self) -> Any:
+    def get_active_defense(self, manager_override: Optional[Any] = None) -> Any:
         """Returns the ActiveDefense spatial alignment for the currently defending team."""
         from .fielding_logic import ActiveDefense
         defending_lineup = self.home_lineup if self.top_bottom == 'TOP' else self.away_lineup
         pitcher = self.current_pitcher_obj()
-        return ActiveDefense.from_lineup(defending_lineup=defending_lineup, pitcher=pitcher)
+        override = self._coerce_manager_override(manager_override)
+        defense_override = (
+            getattr(override, 'defense_alignment', None)
+            if override is not None
+            else None
+        )
+        return ActiveDefense.from_lineup(
+            defending_lineup=defending_lineup,
+            pitcher=pitcher,
+            batter=self.current_batter_obj(),
+            outs=self.outs,
+            bases=self.bases,
+            inning=self.inning,
+            score_diff=-self._batting_score_diff(),
+            team_strategy=self._defending_team_strategy(),
+            flow_state=self._defending_flow_state(),
+            defense_override=defense_override,
+        )
 
     def build_pitcher_arsenal_payload(self) -> List[Dict[str, Any]]:
         """Builds client pitch arsenal payload using cached metrics from active pitcher state."""
@@ -288,6 +404,8 @@ class GameEngine:
         self.game_over = new_state.game_over
         self.recent_pitches_sequence = []
         self.current_at_bat_pitches = []
+        for tracker in getattr(self, '_flow_by_team', {}).values():
+            tracker.reset_inning()
 
     def _commit(self, diff: StateDiff) -> None:
         """Single authoritative write point: applies a StateDiff to engine state."""
@@ -304,8 +422,8 @@ class GameEngine:
         if diff.game_over:
             self.game_over = True
 
-    def _apply_batter_activity(self, activity: Any, batter: Any) -> None:
-        """Pure delegator: routes activity through pure mutator and commits diff."""
+    def _compute_activity_diff(self, activity: Any, batter: Any) -> StateDiff:
+        """Computes a StateDiff from current engine state without committing it."""
         snapshot = GameSnapshot(
             balls=self.balls,
             strikes=self.strikes,
@@ -324,8 +442,13 @@ class GameEngine:
             'position': getattr(batter, 'position', 'DH') if batter else 'DH',
             'team': batting_team,
         }
-        diff = apply_activity(snapshot, activity, batter_summary, batting_team, self._stats_tracker)
+        return apply_activity(snapshot, activity, batter_summary, batting_team, self._stats_tracker)
+
+    def _apply_batter_activity(self, activity: Any, batter: Any) -> StateDiff:
+        """Pure delegator: routes activity through pure mutator and commits diff."""
+        diff = self._compute_activity_diff(activity, batter)
         self._commit(diff)
+        return diff
 
     # ─── Orchestrator Properties ──────────────────────────────────────────────
 
@@ -359,6 +482,8 @@ class GameEngine:
         timing_label: Optional[str] = None,
         pitch_effectiveness: Optional[float] = None,
         delivery: Optional[Dict[str, Any]] = None,
+        manager_override: Optional[Any] = None,
+        batter_approach: str = 'AUTO',
     ) -> Dict[str, Any]:
         """
         Stage 1 — Throw the ball.
@@ -401,6 +526,8 @@ class GameEngine:
 
         from ..pitching_engine.pitch_selection import PitchSelectionError
 
+        override = self._coerce_manager_override(manager_override)
+
         try:
             started = self.orchestrator.start_pitch(
                 pitcher=pitcher,
@@ -425,6 +552,13 @@ class GameEngine:
                 timing_label=timing_label,
                 pitch_effectiveness=pitch_effectiveness,
                 delivery=delivery,
+                defending_strategy=self._defending_team_strategy(),
+                batting_strategy=self._batting_team_strategy(),
+                defending_flow=self._defending_flow_state(),
+                batting_flow=self._batting_flow_state(),
+                manager_override=override,
+                batter_approach=batter_approach,
+                await_human_input=bool(practice or self.mode_controller.is_practice_active),
             )
         except (PitchFlowError, PitchSelectionError) as error:
             return {'status': 'error', 'message': str(error)}
@@ -476,14 +610,18 @@ class GameEngine:
             'game_state': game_state,
             'pitch': pitch_details,
             'game': game_state,
+            'bat_spec': started.get('bat_spec'),
+            'cpu_swing_plan': started.get('cpu_swing_plan'),
         }
 
     def resolve_pitch(
         self,
-        batter_approach: str = 'AUTO',
+        batter_approach: Optional[str] = None,
         batter_decision: Optional[str] = None,
         contact: Optional[Dict[str, Any]] = None,
+        swing_input: Optional[Dict[str, Any]] = None,
         practice: bool = False,
+        manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Stage 2 — Batter activity.
@@ -497,13 +635,21 @@ class GameEngine:
         if not self.has_pending_pitch:
             return {'status': 'error', 'message': 'No pitch in flight to resolve'}
 
+        override = self._coerce_manager_override(manager_override)
+        pending_override = getattr(
+            getattr(self.orchestrator, 'pending', None), 'manager_override', None
+        )
+        effective_override = ManagerOverrides.merge(pending_override, override)
+
         try:
-            defense = self.get_active_defense()
+            defense = self.get_active_defense(manager_override=effective_override)
             outcome = self.orchestrator.resolve_pitch(
                 batter_decision=batter_decision,
                 batter_approach=batter_approach,
                 contact=contact,
+                swing_input=swing_input,
                 defense=defense,
+                manager_override=effective_override,
             )
         except PitchFlowError as error:
             return {'status': 'error', 'message': str(error)}
@@ -560,7 +706,20 @@ class GameEngine:
             'strikes': strikes_after,
         })
 
-        self._apply_batter_activity(activity, pending.batter)
+        diff = self._compute_activity_diff(activity, pending.batter)
+        defending_tracker = self._flow_by_team.get(self._defending_team_name())
+        if defending_tracker is not None:
+            defending_tracker.record_pitch(
+                pitch_result=activity.pitch_result,
+                exit_velocity_mph=getattr(activity, 'exit_velocity_mph', None),
+                pa_ended=bool(diff.advance_batter),
+                pitch_category=delivery_dict.get('pitch_category'),
+            )
+            runs_scored = sum((diff.score_delta or {}).values())
+            if runs_scored > 0:
+                defending_tracker.record_runs_allowed(runs_scored)
+
+        self._commit(diff)
         self.orchestrator.mark_applied()
 
         strike_check = activity.is_strike
@@ -623,22 +782,29 @@ class GameEngine:
         timing_tier: Optional[str] = None,
         timing_label: Optional[str] = None,
         pitch_effectiveness: Optional[float] = None,
+        manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Synchronous throw + resolve convenience wrapper."""
+        override = self._coerce_manager_override(manager_override)
         thrown = self.throw_pitch(
             pitch_intent=pitch_intent,
             pitch_type=pitch_type,
             target_zone=target_zone,
             custom_target=custom_target,
+            batter_approach=batter_approach,
             selection_mode=selection_mode,
             pitch_name=pitch_name,
             timing_tier=timing_tier,
             timing_label=timing_label,
             pitch_effectiveness=pitch_effectiveness,
+            manager_override=override,
         )
         if thrown.get('status') != 'success':
             return thrown
-        resolved = self.resolve_pitch(batter_approach=batter_approach)
+        resolved = self.resolve_pitch(
+            batter_approach=batter_approach,
+            manager_override=override,
+        )
         if 'execution' in thrown and 'execution' not in resolved:
             resolved['execution'] = thrown['execution']
         return resolved
@@ -655,6 +821,7 @@ class GameEngine:
         timing_tier: Optional[str] = None,
         timing_label: Optional[str] = None,
         pitch_effectiveness: Optional[float] = None,
+        manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Public alias for pitch()."""
         return self.pitch(
@@ -668,6 +835,7 @@ class GameEngine:
             timing_tier=timing_tier,
             timing_label=timing_label,
             pitch_effectiveness=pitch_effectiveness,
+            manager_override=manager_override,
         )
 
     def sim_at_bat(self) -> Dict[str, Any]:
@@ -687,12 +855,22 @@ class GameEngine:
         return last_result or self.pitch()
 
     def calculate_strategy_and_intent(
-        self, state: Optional[Dict[str, Any]] = None
+        self,
+        state: Optional[Dict[str, Any]] = None,
+        manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         from ..pitching_engine.pitch_selection import calculate_strategy_and_intent
 
-        batter = state.get('current_batter', {}) if state else {}
-        pitcher = state.get('current_pitcher', {}) if state else {}
+        batter = (
+            state.get('current_batter', {})
+            if state
+            else (self.current_batter_obj() or {})
+        )
+        pitcher = (
+            state.get('current_pitcher', {})
+            if state
+            else (self.current_pitcher_obj() or {})
+        )
         return calculate_strategy_and_intent(
             outs=self.outs,
             balls=self.balls,
@@ -702,4 +880,7 @@ class GameEngine:
             pitcher=pitcher,
             active_state=self.current_pitcher_state(),
             pitch_sequence=[dict(p) for p in self.current_at_bat_pitches],
+            team_strategy=self._defending_team_strategy(),
+            flow_state=self._defending_flow_state(),
+            manager_override=self._coerce_manager_override(manager_override),
         )

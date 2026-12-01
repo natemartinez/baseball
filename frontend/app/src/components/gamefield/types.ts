@@ -1,8 +1,10 @@
 import type { MutableRefObject } from 'react';
 import type {
   BattedBallSample,
+  BatSpec,
+  CpuSwingPlan,
   PlayerSummary,
-  SwingContactReport,
+  SwingInputPayload,
 } from '../../types/api';
 import type { ControlMode, PitchPhase } from '../../store/gameStore';
 import type { GameCameraMode, ProjectedPlatePosition } from '../camera/types';
@@ -36,6 +38,7 @@ export interface ActiveBattedBallData {
   fieldingType?: string | null;
   fielderStart?: [number, number] | null;
   interceptPoint?: [number, number, number] | null;
+  chaseSpeedFps?: number | null;
 }
 
 export interface BattingLayerProps {
@@ -43,8 +46,10 @@ export interface BattingLayerProps {
   pitchPhase: PitchPhase;
   inputEnabled: boolean;
   chargeRef: MutableRefObject<number>;
-  onContact: (contact: SwingContactReport) => void;
-  onPitchArrival: (swingAttempted: boolean) => void;
+  pitchElapsedRef?: MutableRefObject<number>;
+  batSpec?: BatSpec | null;
+  cpuSwingPlan?: CpuSwingPlan | null;
+  onSwingSubmit?: (swing: SwingInputPayload) => void;
 }
 
 export interface GameFieldProps {
@@ -60,6 +65,7 @@ export interface GameFieldProps {
   pitchPhase?: PitchPhase;
   battingInputEnabled?: boolean;
   battingChargeRef?: MutableRefObject<number>;
-  onBattingContact?: (contact: SwingContactReport) => void;
-  onBattingPitchArrival?: (swingAttempted: boolean) => void;
+  batSpec?: BatSpec | null;
+  cpuSwingPlan?: CpuSwingPlan | null;
+  onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
 }

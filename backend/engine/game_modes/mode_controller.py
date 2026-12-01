@@ -81,14 +81,16 @@ class ModeController:
 
     def resolve_pitch(
         self,
-        batter_approach: str = 'AUTO',
+        batter_approach: Optional[str] = None,
         batter_decision: Optional[str] = None,
         contact: Optional[Dict[str, Any]] = None,
+        swing_input: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Routes a drill pitch resolution to the practice controller."""
         return self.practice_controller.resolve_pitch(
             batter_approach=batter_approach,
             batter_decision=batter_decision,
             contact=contact,
+            swing_input=swing_input,
         )
 

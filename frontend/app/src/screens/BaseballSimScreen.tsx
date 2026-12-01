@@ -13,7 +13,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
-import { useGameStore } from '../store/gameStore';
+import { useGameStore, runPreloadStep } from '../store/gameStore';
 import { ErrorEnvelopeBanner } from '../components/debug/ErrorEnvelopeBanner';
 import { ScoreboardControlsWidget } from '../components/hud/ScoreboardControlsWidget';
 import {
@@ -38,7 +38,7 @@ import {
 import type {
   BattedBallTelemetry,
   PitchDetails,
-  SwingContactReport,
+  SwingInputPayload,
   TimingTier,
   ExecutionTelemetry,
   PitcherAbilityTier,
@@ -200,9 +200,32 @@ export function BaseballSimScreen() {
     })),
   );
 
+  const [isPreloading, setIsPreloading] = useState(true);
+  const [preloadStep, setPreloadStep] = useState(
+    'Pre-loading teams, rosters & strategy profiles...',
+  );
+  const [preloadError, setPreloadError] = useState<string | null>(null);
+
+  const handlePreload = useCallback(async () => {
+    setIsPreloading(true);
+    setPreloadError(null);
+    setPreloadStep('Pre-loading teams, rosters & strategy profiles...');
+    const result = await runPreloadStep(async () => {
+      await loadInitialState();
+      const state = useGameStore.getState();
+      if (state.loadingState === 'error' || (!state.gameState && state.errorMessage)) {
+        throw new Error(
+          state.errorMessage || 'Unable to connect to Flask backend on port 5050.',
+        );
+      }
+    });
+    setIsPreloading(result.isPreloading);
+    setPreloadError(result.preloadError);
+  }, [loadInitialState]);
+
   useEffect(() => {
-    loadInitialState();
-  }, []);
+    void handlePreload();
+  }, [handlePreload]);
 
   const [plateProjection, setPlateProjection] = useState<ProjectedPlatePosition | null>(null);
   const handlePlateProjected = useCallback((position: ProjectedPlatePosition) => {
@@ -218,6 +241,7 @@ export function BaseballSimScreen() {
   const revealedResolutionRef = useRef<unknown>(null);
   const animatedBattedBallTraceRef = useRef<BattedBallTelemetry | null>(null);
   const battingChargeRef = useRef(0);
+  const pendingSwingInputRef = useRef<SwingInputPayload | null>(null);
   const [resultCameraHold, setResultCameraHold] = useState(false);
   const [manualCameraMode, setManualCameraMode] = useState<GameCameraMode>('PITCH');
 
@@ -326,12 +350,14 @@ export function BaseballSimScreen() {
     setActiveBattedBall(null);
     setResultCameraHold(false);
     animatedBattedBallTraceRef.current = null;
+    pendingSwingInputRef.current = null;
   }, [controlMode, battingDrill?.active]);
 
   // Animate the ball flight from the throw response, before any reaction or
   // outcome is published. The ball ends at the packet's realized location, not
   // a zone center, so the 3D endpoint and the 2D marker always agree.
   useEffect(() => {
+    pendingSwingInputRef.current = null;
     const pitch = pendingThrow?.pitch_details;
     if (!pitch || lastAnimatedPitchRef.current === pitch) return;
     lastAnimatedPitchRef.current = pitch;
@@ -377,10 +403,20 @@ export function BaseballSimScreen() {
   // The ball reached the plate: resolve contact, but do not publish the result
   // yet. The reaction beat below controls the reveal.
   const handlePitchComplete = useCallback(() => {
-    if (pitchPhase !== 'IN_FLIGHT') return;
+    if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
     setActivePitch(null);
+    if (controlMode === 'BATTING') {
+      const swingInput = pendingSwingInputRef.current;
+      pendingSwingInputRef.current = null;
+      if (swingInput) {
+        void resolvePitch({ batterDecision: 'SWING', swingInput });
+      } else {
+        void resolvePitch({ batterDecision: 'TAKE' });
+      }
+      return;
+    }
     void resolvePitch();
-  }, [pitchPhase, resolvePitch]);
+  }, [controlMode, resolvePitch]);
 
   // Reaction beat: after the SWING/TAKE indicator has played, either start the
   // batted-ball flight or publish the result immediately when there is no trace.
@@ -440,6 +476,7 @@ export function BaseballSimScreen() {
       fieldingType: trace.fielding_type,
       fielderStart: trace.fielder_start,
       interceptPoint: trace.intercept_point,
+      chaseSpeedFps: trace.chase_speed_fps,
     });
 
     const timeoutMs = Math.min(
@@ -524,24 +561,10 @@ export function BaseballSimScreen() {
     setResultCameraHold(false);
   }, []);
 
-  const handleBattingContact = useCallback((contact: SwingContactReport) => {
+  const handleBattingSwingSubmit = useCallback((swing: SwingInputPayload) => {
     if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
-    setActivePitch(null);
-    void resolvePitch({ batterDecision: 'SWING', contact });
-  }, [resolvePitch]);
-
-  const handleBattingPitchArrival = useCallback((swingAttempted: boolean) => {
-    if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
-    setActivePitch(null);
-    if (swingAttempted) {
-      void resolvePitch({
-        batterDecision: 'SWING',
-        contact: { contacted: false },
-      });
-      return;
-    }
-    void resolvePitch({ batterDecision: 'TAKE' });
-  }, [resolvePitch]);
+    pendingSwingInputRef.current = swing;
+  }, []);
 
   const [pitchRadiusVisible, setPitchRadiusVisible] = useState(false);
 
@@ -620,27 +643,32 @@ export function BaseballSimScreen() {
     return null;
   }, [executionTelemetry]);
 
-  const isLoading = loadingState === 'loading' && !isPitching && !gameState;
+  const isLoading =
+    isPreloading || (loadingState === 'loading' && !isPitching && !gameState);
 
   if (isLoading) {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color={Colors.green} />
-        <Text style={styles.loadingText}>Initializing Simulation Engine...</Text>
+        <Text style={styles.loadingText}>
+          {isPreloading ? preloadStep : 'Initializing Simulation Engine...'}
+        </Text>
       </View>
     );
   }
 
-  if (!gameState && loadingState === 'error') {
+  if (preloadError || (!gameState && loadingState === 'error')) {
     return (
       <View style={styles.loadingContainer}>
         <Text style={styles.disconnectedTitle}>⚠️ Simulation Backend Offline</Text>
         <Text style={styles.disconnectedSubtitle}>
-          {errorMessage || 'Unable to connect to Flask backend on port 5050.'}
+          {preloadError ||
+            errorMessage ||
+            'Unable to connect to Flask backend on port 5050.'}
         </Text>
         <TouchableOpacity
           style={styles.reconnectBtn}
-          onPress={() => loadInitialState()}
+          onPress={() => void handlePreload()}
           activeOpacity={0.8}
         >
           <Text style={styles.reconnectBtnText}>🔄 RECONNECT TO BACKEND</Text>
@@ -729,8 +757,9 @@ export function BaseballSimScreen() {
         pitchPhase={pitchPhase}
         battingInputEnabled={battingInputEnabled}
         battingChargeRef={battingChargeRef}
-        onBattingContact={handleBattingContact}
-        onBattingPitchArrival={handleBattingPitchArrival}
+        batSpec={pendingThrow?.bat_spec}
+        cpuSwingPlan={pendingThrow?.cpu_swing_plan}
+        onBattingSwingSubmit={handleBattingSwingSubmit}
       />
 
       {/* Reaction beat: SWING/TAKE appears at the plate before the reveal. */}

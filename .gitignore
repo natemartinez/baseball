@@ -16,6 +16,7 @@ backend/database/*.sqlite3
 
 docs/
 .superpowers/
+.worktrees/
 
 yahoo_api.py
 yahoo_auth.py

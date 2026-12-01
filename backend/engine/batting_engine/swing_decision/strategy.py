@@ -43,6 +43,68 @@ def _number(value: Any, default: float) -> float:
     return number if math.isfinite(number) else default
 
 
+def _extract_override_approach(manager_override: Optional[Any]) -> Optional[str]:
+    """Extracts a valid batter_approach from a ManagerOverrides instance or dict."""
+    if manager_override is None:
+        return None
+    raw = (
+        manager_override.get('batter_approach')
+        if isinstance(manager_override, dict)
+        else getattr(manager_override, 'batter_approach', None)
+    )
+    if raw is None:
+        return None
+    cleaned = str(raw).strip().upper()
+    if cleaned not in ('AUTO', 'AGGRESSIVE', 'PATIENT', 'CONTACT'):
+        return None
+    return cleaned
+
+
+def _compute_team_flow_logit(
+    team_strategy: Optional[Any],
+    flow_state: Optional[Any],
+    score_diff: int = 0,
+) -> Optional[float]:
+    """Computes clamped team-strategy and game-flow swing logit offset, or None if inactive."""
+    if team_strategy is None and flow_state is None:
+        return None
+
+    logit_delta = 0.0
+    if team_strategy is not None:
+        analytics = getattr(team_strategy, 'analytics', None)
+        if analytics is not None:
+            logit_delta += _number(getattr(analytics, 'plate_patience_logit', 0.0), 0.0)
+
+    if flow_state is not None:
+        try:
+            from ...game_engine.game_logic.game_flow import FLOW_TRIGGER_EFFECTS
+        except ImportError:  # direct script execution from backend/engine
+            from game_engine.game_logic.game_flow import FLOW_TRIGGER_EFFECTS
+
+        for trigger in getattr(flow_state, 'active_triggers', ()) or ():
+            effect = FLOW_TRIGGER_EFFECTS.get(trigger, {})
+            logit_delta += _number(effect.get('batter_aggression_logit', 0.0), 0.0)
+
+    if score_diff:
+        effective_score_diff = int(score_diff)
+    elif flow_state is not None:
+        effective_score_diff = int(getattr(flow_state, 'score_diff', 0) or 0)
+    else:
+        effective_score_diff = 0
+    if effective_score_diff < 0:
+        manager = getattr(team_strategy, 'manager', None) if team_strategy is not None else None
+        aggression_when_behind = (
+            _number(getattr(manager, 'aggression_when_behind', 1.0), 1.0)
+            if manager is not None
+            else 1.0
+        )
+        is_late_close = bool(getattr(flow_state, 'is_late_close', False)) if flow_state is not None else False
+        nudge_base = 0.10 if is_late_close else 0.05
+        logit_delta += nudge_base * aggression_when_behind
+
+    return _clamp(logit_delta, -0.8, 0.8)
+
+
 @dataclass(frozen=True)
 class SwingEvaluation:
     """A single swing/take decision with its log-odds contribution breakdown."""
@@ -159,6 +221,9 @@ class BatterStrategy:
         score_diff: int = 0,
         inning: int = 1,
         pitcher_ratings: Optional[Dict[str, Any]] = None,
+        team_strategy: Optional[Any] = None,
+        flow_state: Optional[Any] = None,
+        manager_override: Optional[Any] = None,
     ) -> SwingEvaluation:
         """Evaluates a pitch and returns the probability plus its factors."""
         info = self._normalize_pitch(delivery, actual_zone_name, is_strike)
@@ -345,7 +410,8 @@ class BatterStrategy:
         )
 
         approach_cfg = config['approach']
-        mode = str(approach_mode or 'AUTO').upper()
+        effective_approach = _extract_override_approach(manager_override) or approach_mode
+        mode = str(effective_approach or 'AUTO').upper()
         entry = approach_cfg.get(mode, approach_cfg['AUTO'])
         approach_factor = float(entry['overall']) + float(
             entry['strike'] if strike else entry['ball']
@@ -357,6 +423,10 @@ class BatterStrategy:
             -float(approach_cfg['max_abs']),
             float(approach_cfg['max_abs']),
         )
+
+        team_flow = _compute_team_flow_logit(team_strategy, flow_state, score_diff)
+        if team_flow is not None:
+            factors['team_flow'] = team_flow
 
         logit = base_logit + sum(factors.values())
         probability = _clamp(

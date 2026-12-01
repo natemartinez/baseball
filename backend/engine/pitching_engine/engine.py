@@ -56,10 +56,14 @@ class PitchingEngine:
         batter: Any,
         rng: Optional[random.Random] = None,
         pitcher_state: Optional[ActivePitcherState] = None,
+        team_strategy: Optional[Any] = None,
+        flow_state: Optional[Any] = None,
     ):
         pitcher_obj = self._validate_player(pitcher, "pitcher")
         self.batter = batter = self._validate_player(batter, "batter")
         self.rng = rng or random
+        self.team_strategy = team_strategy
+        self.flow_state = flow_state
 
         if isinstance(pitcher_obj, ActivePitcherState):
             self.pitcher_state = pitcher_obj
@@ -73,7 +77,14 @@ class PitchingEngine:
 
         self.arsenal = self.pitcher_state.arsenal
         self.pitch_arsenal = self.arsenal.to_raw_list()
-        self.strategy = PitchStrategy(self.pitcher, self.batter, rng=self.rng, arsenal=self.arsenal)
+        self.strategy = PitchStrategy(
+            self.pitcher,
+            self.batter,
+            rng=self.rng,
+            arsenal=self.arsenal,
+            team_strategy=team_strategy,
+            flow_state=flow_state,
+        )
         self.pitch_arsenal_metrics: Dict[str, PitchArsenalMetrics] = self.pitcher_state.baseline_metrics
 
     def init_pitch_arsenal(
@@ -117,6 +128,9 @@ class PitchingEngine:
         timing_label: Optional[str] = None,
         pitch_effectiveness: Optional[float] = None,
         pitch_sequence: Optional[List[Dict[str, Any]]] = None,
+        team_strategy: Optional[Any] = None,
+        flow_state: Optional[Any] = None,
+        manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Main Hand-Off Method:
@@ -156,6 +170,9 @@ class PitchingEngine:
             custom_target=custom_target,
             rng=self.rng,
             pitch_sequence=pitch_sequence,
+            team_strategy=team_strategy if team_strategy is not None else self.team_strategy,
+            flow_state=flow_state if flow_state is not None else self.flow_state,
+            manager_override=manager_override,
         )
 
         strat_result = {
@@ -168,6 +185,8 @@ class PitchingEngine:
             'rationale': selection.rationale,
             'recommended_zone': selection.recommended_zone,
         }
+        if selection.team_adjustments is not None:
+            strat_result['team_adjustments'] = selection.team_adjustments
 
         selected_pitch_name = selection.pitch_name
         selected_pitch_obj = selection.pitch

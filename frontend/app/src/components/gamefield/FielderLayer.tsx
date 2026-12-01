@@ -104,6 +104,8 @@ export const FielderLayer = React.memo(function FielderLayer({
         activeTargetStatcast: activeBattedBall.interceptPoint,
         elapsedTime: elapsed,
         totalDuration: hangTime,
+        isFielded: activeBattedBall.fielded,
+        chaseSpeedFps: activeBattedBall.chaseSpeedFps,
       });
 
       for (const fielder of FIELDERS) {
@@ -133,7 +135,7 @@ export const FielderLayer = React.memo(function FielderLayer({
 
   // Calculate catch indicator scene position
   const catchPos: [number, number, number] | null =
-    showCatch && activeBattedBall?.interceptPoint
+    activeBattedBall?.fielded && showCatch && activeBattedBall?.interceptPoint
       ? statcastToScene(
           activeBattedBall.interceptPoint[0],
           activeBattedBall.interceptPoint[1],

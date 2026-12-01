@@ -356,6 +356,7 @@ def test_recommendation_payload_still_matches_the_documented_shape():
         'pitch_weights',
         'zone_weights',
         'command_quality',
+        'team_adjustments',
     }
     assert payload['pitch_weights']
     assert payload['zone_weights']

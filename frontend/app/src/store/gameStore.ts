@@ -8,11 +8,14 @@ import type {
   PitchThrowResponse,
   ResolvedPitchDetails,
   SwingContactReport,
+  SwingInputPayload,
   TeamLineup,
   TeamRotation,
   ApiErrorResponse,
   TimingTier,
   TeamDto,
+  TeamInfo,
+  TeamStrategyProfile,
 } from '../types/api';
 import { STRIKE_ZONES, INNER_ZONES, CHASE_ZONES, BaseballApiError } from '../types/api';
 import type {
@@ -47,6 +50,78 @@ function ensureStrategyIntent(game?: GameState | null): GameState | null | undef
     };
   }
   return game;
+}
+
+export interface IndexedTeamsAndStrategies {
+  teamsById: Record<number, TeamInfo>;
+  teamStrategiesByKey: Record<string, TeamStrategyProfile>;
+}
+
+/** Builds O(1) lookup maps for teams and strategy profiles in a single O(N) pass. */
+export function indexTeamsAndStrategies(teams: TeamInfo[]): IndexedTeamsAndStrategies {
+  const teamsById: Record<number, TeamInfo> = {};
+  const teamStrategiesByKey: Record<string, TeamStrategyProfile> = {};
+
+  for (const team of teams) {
+    teamsById[team.id] = team;
+    const profile = team.strategy_profile;
+    if (!profile) continue;
+
+    teamStrategiesByKey[String(team.id)] = profile;
+    const abbr = (team.abbreviation || profile.team_abbr || '').trim().toUpperCase();
+    if (abbr) {
+      teamStrategiesByKey[abbr] = profile;
+    }
+    const lowerName = (team.name || profile.team_name || '').trim().toLowerCase();
+    if (lowerName) {
+      teamStrategiesByKey[lowerName] = profile;
+    }
+  }
+
+  return { teamsById, teamStrategiesByKey };
+}
+
+function mergeGameStrategies(
+  target: Record<string, TeamStrategyProfile>,
+  strategies?: Record<string, TeamStrategyProfile> | null,
+): Record<string, TeamStrategyProfile> {
+  if (!strategies) return target;
+  for (const [key, profile] of Object.entries(strategies)) {
+    if (!profile) continue;
+    target[key] = profile;
+    const lowerKey = key.trim().toLowerCase();
+    if (lowerKey) {
+      target[lowerKey] = profile;
+    }
+    if (profile.team_id != null) {
+      target[String(profile.team_id)] = profile;
+    }
+    if (profile.team_abbr) {
+      target[profile.team_abbr.trim().toUpperCase()] = profile;
+    }
+    if (profile.team_name) {
+      target[profile.team_name.trim().toLowerCase()] = profile;
+    }
+  }
+  return target;
+}
+
+/** Runs an async pre-load step and maps success/failure into React loading state. */
+export async function runPreloadStep(
+  loader: () => Promise<void>,
+): Promise<{ isPreloading: false; preloadError: string | null }> {
+  try {
+    await loader();
+    return { isPreloading: false, preloadError: null };
+  } catch (err: unknown) {
+    let message = 'Unable to pre-load teams and rosters.';
+    if (err instanceof Error && err.message) {
+      message = err.message;
+    } else if (typeof err === 'string' && err) {
+      message = err;
+    }
+    return { isPreloading: false, preloadError: message };
+  }
 }
 
 /** Shared state reset when a seeded game is loaded from the Flask API. */
@@ -158,9 +233,11 @@ export interface GameUiState {
   // Strategy Menu
   isStrategyMenuOpen: boolean;
 
-  // Team Selection
+  // Team Selection & Pre-loaded Cache
   isTeamSelectionOpen: boolean;
   availableTeams: TeamDto[];
+  teamsById: Record<number, TeamInfo>;
+  teamStrategiesByKey: Record<string, TeamStrategyProfile>;
   selectedHomeTeamId: number | null;
   selectedAwayTeamId: number | null;
 
@@ -204,6 +281,7 @@ export interface GameActions {
     batterDecision?: BatterDecision;
     batterApproach?: string;
     contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
   }): Promise<void>;
   revealPitch(): void;
   beginBattedBall(): void;
@@ -282,6 +360,8 @@ const initialState: GameUiState = {
   isStrategyMenuOpen: false,
   isTeamSelectionOpen: false,
   availableTeams: [],
+  teamsById: {},
+  teamStrategiesByKey: {},
   selectedHomeTeamId: null,
   selectedAwayTeamId: null,
   isSettingsMenuOpen: false,
@@ -324,13 +404,24 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       if (get().battingDrill?.active) {
         await api.endPractice();
       }
-      const response = await api.getState();
+      const [response, teamsResponse] = await Promise.all([
+        api.getState(),
+        api.getTeams(true),
+      ]);
+      const teams = teamsResponse.teams ?? [];
+      const { teamsById, teamStrategiesByKey } = indexTeamsAndStrategies(teams);
+      mergeGameStrategies(teamStrategiesByKey, response.game?.team_strategies);
       const firstPitch = response.game?.current_pitcher?.arsenal?.[0]?.name;
       set((s) => ({
         initialResponse: response,
         gameState: ensureStrategyIntent(response.game) as GameState | null,
         lineups: response.lineups,
         rotations: response.rotations,
+        availableTeams: teams,
+        teamsById,
+        teamStrategiesByKey,
+        selectedHomeTeamId: s.selectedHomeTeamId ?? (teams[0]?.id ?? null),
+        selectedAwayTeamId: s.selectedAwayTeamId ?? (teams[1]?.id ?? null),
         loadingState: 'success',
         pitchFeed: [],
         currentAtBatPitches: [],
@@ -365,13 +456,26 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       const homeId = homeTeamId ?? get().selectedHomeTeamId ?? 1;
       const awayId = awayTeamId ?? get().selectedAwayTeamId ?? 2;
       const state = await api.startGame(homeId, awayId);
-      const response = await api.getState();
+      const existingTeams = get().availableTeams;
+      const [response, teamsResponse] = await Promise.all([
+        api.getState(),
+        existingTeams.length > 0
+          ? Promise.resolve({ status: 'ok', teams: existingTeams, count: existingTeams.length })
+          : api.getTeams(true),
+      ]);
+      const teams = teamsResponse.teams ?? existingTeams;
+      const hydratedGame = ensureStrategyIntent(response.game ?? state) as GameState;
+      const { teamsById, teamStrategiesByKey } = indexTeamsAndStrategies(teams);
+      mergeGameStrategies(teamStrategiesByKey, hydratedGame.team_strategies);
       const firstPitch = state.current_pitcher?.arsenal?.[0]?.name;
       set((s) => ({
         initialResponse: response,
-        gameState: ensureStrategyIntent(response.game ?? state) as GameState,
+        gameState: hydratedGame,
         lineups: response.lineups,
         rotations: response.rotations,
+        availableTeams: teams,
+        teamsById,
+        teamStrategiesByKey,
         pitchFeed: [],
         currentAtBatPitches: [],
         lastPitchEndedAtBat: false,
@@ -420,16 +524,24 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   async loadAvailableTeams() {
     try {
       const res = await api.getTeamSelection();
+      const { teamsById, teamStrategiesByKey } = indexTeamsAndStrategies(res.teams);
+      mergeGameStrategies(teamStrategiesByKey, get().gameState?.team_strategies);
       set({
         availableTeams: res.teams,
+        teamsById,
+        teamStrategiesByKey,
         selectedHomeTeamId: get().selectedHomeTeamId ?? (res.teams[0]?.id ?? 1),
         selectedAwayTeamId: get().selectedAwayTeamId ?? (res.teams[1]?.id ?? 2),
       });
     } catch {
       try {
         const fallback = await api.getTeams(true);
+        const { teamsById, teamStrategiesByKey } = indexTeamsAndStrategies(fallback.teams);
+        mergeGameStrategies(teamStrategiesByKey, get().gameState?.team_strategies);
         set({
           availableTeams: fallback.teams,
+          teamsById,
+          teamStrategiesByKey,
           selectedHomeTeamId: get().selectedHomeTeamId ?? (fallback.teams[0]?.id ?? 1),
           selectedAwayTeamId: get().selectedAwayTeamId ?? (fallback.teams[1]?.id ?? 2),
         });
@@ -761,6 +873,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
     batterDecision?: BatterDecision;
     batterApproach?: string;
     contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
   }) {
     const { pendingThrow, pitchPhase, battingDrill } = get();
     if (!pendingThrow || pitchPhase !== 'IN_FLIGHT') return;
@@ -771,11 +884,13 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
             batterDecision: options?.batterDecision,
             batterApproach: options?.batterApproach,
             contact: options?.contact,
+            swingInput: options?.swingInput,
           })
         : await api.resolvePitch(
             options?.batterDecision,
             options?.batterApproach,
             options?.contact,
+            options?.swingInput,
           );
       set({ pendingResolution: result, pitchPhase: 'REACTING' });
     } catch (err: unknown) {
