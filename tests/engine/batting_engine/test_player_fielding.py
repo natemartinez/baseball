@@ -109,10 +109,20 @@ def test_speed_and_fielding_separation_and_roster_hydration():
         p for p in players_by_name.values()
         if p.ratings.get("speed") == 75.0 and p.ratings.get("fielding") == 75.0
     ]
-    if supp_players:
-        assert supp_players[0].get_defensive_rating("range") == pytest.approx(75.0, abs=1e-3)
-        assert supp_players[0].get_defensive_rating("reaction") == pytest.approx(75.0, abs=1e-3)
-        assert supp_players[0].get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.75, abs=1e-3)
+    assert supp_players
+    assert supp_players[0].get_defensive_rating("range") == pytest.approx(75.0, abs=1e-3)
+    assert supp_players[0].get_defensive_rating("reaction") == pytest.approx(75.0, abs=1e-3)
+    assert supp_players[0].get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.75, abs=1e-3)
+
+
+def test_player_explicit_none_defensive_ratings_backfilled():
+    null_range = Player(name="Null Range", ratings={"range": None, "speed": 80.0, "fielding": 60.0})
+    assert null_range.get_rating("range") == pytest.approx(68.0, abs=1e-3)
+    assert null_range.get_defensive_rating("range") == pytest.approx(68.0, abs=1e-3)
+    assert null_range.get_defensive_rating("arm_strength") == pytest.approx(65.0, abs=1e-3)
+
+    null_arm = Player(name="Null Arm", ratings={"arm_strength": None, "speed": 70.0, "fielding": 70.0})
+    assert null_arm.get_defensive_rating("arm_strength") == pytest.approx(65.0, abs=1e-3)
 
 
 def test_player_glove_range_and_max_vertical_reach():

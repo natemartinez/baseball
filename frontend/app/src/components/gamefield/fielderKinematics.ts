@@ -33,7 +33,7 @@ export interface AllFieldersParams {
   totalDuration: number;
   reactionDelay?: number;
   isFielded?: boolean;
-  chaseSpeedFps?: number;
+  chaseSpeedFps?: number | null;
 }
 
 export interface FielderRenderState {

@@ -349,7 +349,7 @@ export interface BattedBallTelemetry {
   fielding_type?: string | null;
   fielder_start?: [number, number] | null;
   intercept_point?: [number, number, number] | null;
-  chase_speed_fps?: number;
+  chase_speed_fps?: number | null;
   model_version: string;
 }
 

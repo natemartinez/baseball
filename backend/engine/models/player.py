@@ -319,10 +319,10 @@ class Player:
                 "fielding": hydrated["fielding"],
             }
             for k, val in synthesized.items():
-                if k not in self.ratings:
+                if self.ratings.get(k) is None:
                     self.ratings[k] = float(val)
             for k in DEFENSIVE_RATING_KEYS:
-                if k not in self.ratings:
+                if self.ratings.get(k) is None:
                     self.ratings[k] = float(DEFAULT_DEFENSIVE_RATINGS[k])
 
         self._rebuild_pitch_cache()

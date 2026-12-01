@@ -228,8 +228,11 @@ def derive_fielding_rng(rng: Optional[Any]) -> Optional[Any]:
     state = rng.getstate()
     state_words = state[1] if isinstance(state, (tuple, list)) and len(state) > 1 else ()
     seed = 0x9E3779B9
-    for i, w in enumerate(state_words[:8]):
+    for i, w in enumerate(state_words):
         seed = (seed * 1315423911 + int(w) + i) & 0xFFFFFFFF
+    if isinstance(state, (tuple, list)) and len(state) > 2 and state[2] is not None:
+        for b in repr(state[2]).encode("ascii"):
+            seed = (seed * 1315423911 + b) & 0xFFFFFFFF
     return random.Random(seed)
 
 

@@ -363,7 +363,7 @@ def _evaluate_airborne_tick(
                     and eff_margin >= 0.25
                     and (f.is_infield or dist_from_start <= 85.0)
                 ):
-                    p_catch = 0.98 + 0.018 * (f.fielding_rating / 100.0)
+                    p_catch = 0.98 + 0.018 * _clamp_unit(f.fielding_rating)
                     standing.append((dist_from_start, f, "ROUTINE_FLY_CATCH", 5.0, p_catch))
                 else:
                     long_tax = 0.011 * max(0.0, dist_from_start - 85.0) if not f.is_infield else 0.0

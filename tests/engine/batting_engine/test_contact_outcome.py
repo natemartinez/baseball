@@ -558,7 +558,6 @@ def test_contact_resolver_decouples_fielding_rng_without_perturbing_parent_rng()
     # Two ContactResolvers with the same seed produce identical outcomes while leaving parent rng stream untouched
     r1 = ContactResolver(ratings, rng=random.Random(42))
     r2 = ContactResolver(ratings, rng=random.Random(42))
-    ref = random.Random(42)
 
     delivery = {
         'selected_pitch': 'Four-Seam Fastball',
@@ -595,6 +594,87 @@ def test_contact_resolver_decouples_fielding_rng_without_perturbing_parent_rng()
         r_ref.gauss(0.0, 1.0)
         r_ref.gauss(0.0, 1.0)
     assert r_probe.rng.random() == r_ref.random()
+
+
+def test_derive_fielding_rng_tracks_mt_cursor_across_consecutive_draws_and_pitches():
+    import random
+    from backend.engine.batting_engine.batters import InGameBatterRatings
+    from backend.engine.batting_engine.contact import ContactResolver, derive_fielding_rng
+    from backend.engine.game_engine import GameEngine
+    from backend.engine.models.player import Player
+
+    # 1. Single r.random() steps must yield distinct derived rolls without consuming r draws
+    r = random.Random(2026)
+    r_ref = random.Random(2026)
+    derived_rolls = []
+    for _ in range(10):
+        derived = derive_fielding_rng(r)
+        derived_rolls.append(derived.random())
+        assert r.random() == r_ref.random()
+    assert len(set(derived_rolls)) == 10
+
+    # 2. gauss() caches state[2] (gauss_next) on odd calls without advancing MT cursor on even calls;
+    #    both halves of the Box-Muller pair must still produce distinct derived rolls.
+    r_gauss = random.Random(2026)
+    gauss_rolls = []
+    for _ in range(6):
+        gauss_rolls.append(derive_fielding_rng(r_gauss).random())
+        r_gauss.gauss(0.0, 1.0)
+    assert len(set(gauss_rolls)) == 6
+
+    # 3. Consecutive ContactResolver invocations on a shared Random(2026) produce distinct derived RNGs
+    #    while keeping the parent PRNG stream identical to an unperturbed reference stream.
+    ratings = InGameBatterRatings(
+        batter_id=1,
+        batter_name='Cursor Tester',
+        handedness='R',
+        batter_side='R',
+        power=70.0,
+        contact=70.0,
+        vision=65.0,
+        speed=65.0,
+        effective_contact=70.0,
+        effective_discipline=65.0,
+        hot_zones={},
+    )
+    shared_rng = random.Random(2026)
+    ref_rng = random.Random(2026)
+    resolver_rolls = []
+    for _ in range(5):
+        cr = ContactResolver(ratings, rng=shared_rng)
+        resolver_rolls.append(cr._fielding_rng.random())
+        cr._resolve_batted_ball(
+            actual_zone_name='heart',
+            pitch_name='Four-Seam Fastball',
+            pitch_category='Fastball',
+            velocity=94.0,
+            realized_x=0.0,
+            realized_z=2.5,
+            pitch_effectiveness=80.0,
+        )
+        ref_rng.gauss(0.0, 1.0)
+        ref_rng.gauss(0.0, 1.0)
+        ref_rng.gauss(0.0, 1.0)
+    assert len(set(resolver_rolls)) == 5
+    assert shared_rng.random() == ref_rng.random()
+
+    # 4. Consecutive GameEngine pitches on seed=2026 advance game.rng so derived fielding RNGs differ
+    pitcher = Player(
+        name="Seed Pitcher",
+        position="SP",
+        pitch_arsenal=[{"id": "4SFB", "name": "4-Seam Fastball", "category": "Fastball", "velocity": 94}],
+    )
+    batter = Player(name="Seed Batter", position="CF", ratings={"contact": 70, "power": 70, "speed": 70})
+    roster = {"name": "Team", "position_players": [batter], "pitchers": {"starters": [pitcher], "bullpen": []}}
+    engine = GameEngine(roster, roster, "Home", "Away", seed=2026)
+    engine_derived = []
+    for _ in range(4):
+        state_before = engine.rng.getstate()
+        engine_derived.append(derive_fielding_rng(engine.rng).random())
+        assert engine.rng.getstate() == state_before
+        engine.throw_pitch(target_zone="heart")
+        engine.resolve_pitch()
+    assert len(set(engine_derived)) == 4
 
 
 
