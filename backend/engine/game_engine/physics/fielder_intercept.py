@@ -357,7 +357,7 @@ def _evaluate_airborne_tick(
         eff_margin = effective_catch_margin(raw_margin, dist_from_start, f.is_infield)
 
         if dist_from_start <= r_reach:
-            if z >= 2.0:
+            if z >= 2.0 and not (at_wall and 6.5 <= z <= 10.5):
                 if (
                     is_routine_trajectory
                     and eff_margin >= 0.25
@@ -378,7 +378,7 @@ def _evaluate_airborne_tick(
                     )
                     standing.append((dist_from_start, f, "RUNNING_CATCH", z, p_catch))
                 continue
-            elif eff_margin >= 0.0:
+            elif z < 2.0 and eff_margin >= 0.0:
                 p_catch = _clamp(0.45 + 0.45 * _clamp_unit(f.fielding_rating), 0.40, 0.92)
                 standing.append((dist_from_start, f, "SLIDING_CATCH", max(0.0, z), p_catch))
                 continue

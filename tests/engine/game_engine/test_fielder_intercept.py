@@ -407,6 +407,15 @@ def test_rng_and_fielding_drive_tough_play_conversion_and_drop_lockout():
     assert res_wall_miss.fielding_type in ("GROUND_SCOOP", "UNFIELDED")
     assert rng_wall_miss.calls == 1
 
+    # Positive-margin WALL_LEAP (0.0 <= eff_margin <= 0.10 at 6.5 <= z <= 10.5) must classify as WALL_LEAP,
+    # not be shadowed into a standing RUNNING_CATCH / ROUTINE_FLY_CATCH.
+    pos_wall_defense = _make_outfield_lineup(cf_ratings={"speed": 70.0, "fielding": 65.0})
+    res_pos_wall = solve_defense_intercept(wall_motion, spray_deg=0.0, defense=pos_wall_defense, rng=None)
+    assert res_pos_wall.fielded is True
+    assert res_pos_wall.fielder_id == "CF"
+    assert res_pos_wall.fielding_type == "WALL_LEAP"
+    assert 6.5 <= res_pos_wall.intercept_z <= 10.5
+
 
 def test_unfielded_populates_nearest_outfielder_chaser_and_chase_speed():
     motion = solve_continuous_ball_flight(112.0, 12.0, 38.0)
