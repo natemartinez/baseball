@@ -1,4 +1,4 @@
-import random
+from backend.api.app import create_app
 from backend.engine.game_engine.orchestration.pitch_orchestrator import PitchFlowOrchestrator, PitchPhase
 from tests.conftest import _game
 from tests.engine.game_engine.test_orchestrator import DeferredController
@@ -72,11 +72,20 @@ def test_stage2_bare_swing_and_override_mismatch_and_sim_at_bat_determinism():
     assert resolved_p["status"] == "success"
     assert resolved_p["pitch_details"]["batter_decision"] == "SWING"
 
-    # Stage 2 override mismatch re-evaluates AIBatterController
+    # Stage 2 override mismatch re-evaluates AIBatterController with the new approach
     game_o = _game(seed=2026, batter_id=4)
+    seen_approaches = []
+    orig_choose = game_o.orchestrator.batter_controller.choose_reaction
+
+    def spy_choose(ctx):
+        seen_approaches.append(ctx.approach)
+        return orig_choose(ctx)
+
+    game_o.orchestrator.batter_controller.choose_reaction = spy_choose
     game_o.throw_pitch(pitch_intent="STRIKE", target_zone="heart")
     resolved_o = game_o.resolve_pitch(batter_approach="AGGRESSIVE")
     assert resolved_o["status"] == "success"
+    assert seen_approaches == ["AUTO", "AGGRESSIVE"]
 
     # sim_at_bat() determinism for identical seeds
     g1 = _game(seed=999, batter_id=4)
@@ -85,4 +94,64 @@ def test_stage2_bare_swing_and_override_mismatch_and_sim_at_bat_determinism():
     r2 = g2.sim_at_bat()
     assert r1["gameday_packet"]["result"] == r2["gameday_packet"]["result"]
     assert r1["pitch_details"]["batter_decision"] == r2["pitch_details"]["batter_decision"]
+
+
+def test_stage1_approach_preserved_on_empty_stage2_and_forwarded_by_pitch():
+    game = _game(seed=2026, batter_id=4)
+    seen = []
+    orig_choose = game.orchestrator.batter_controller.choose_reaction
+
+    def spy_choose(ctx):
+        seen.append(ctx.approach)
+        return orig_choose(ctx)
+
+    game.orchestrator.batter_controller.choose_reaction = spy_choose
+    thrown = game.throw_pitch(
+        pitch_intent="STRIKE", target_zone="heart", batter_approach="AGGRESSIVE"
+    )
+    assert thrown["status"] == "success"
+    stage1_plan = thrown["cpu_swing_plan"]
+    resolved = game.resolve_pitch()
+    assert resolved["status"] == "success"
+    # Stage 2 with omitted batter_approach must NOT re-evaluate Stage 1's AGGRESSIVE plan.
+    assert seen == ["AGGRESSIVE"]
+    if stage1_plan["should_swing"]:
+        assert resolved["pitch_details"]["batter_decision"] == "SWING"
+    else:
+        assert resolved["pitch_details"]["batter_decision"] == "TAKE"
+
+    # GameEngine.pitch() forwards batter_approach to throw_pitch()
+    game2 = _game(seed=2026, batter_id=4)
+    seen2 = []
+    orig_choose2 = game2.orchestrator.batter_controller.choose_reaction
+
+    def spy_choose2(ctx):
+        seen2.append(ctx.approach)
+        return orig_choose2(ctx)
+
+    game2.orchestrator.batter_controller.choose_reaction = spy_choose2
+    pitched = game2.pitch(
+        pitch_intent="STRIKE", target_zone="heart", batter_approach="PATIENT"
+    )
+    assert pitched["status"] == "success"
+    assert seen2 == ["PATIENT"]
+
+
+def test_reaction_context_includes_pitcher_handedness():
+    game = _game(seed=2026, batter_id=4)
+    game.throw_pitch(pitch_intent="STRIKE", target_zone="heart")
+    pending = game.orchestrator._pending
+    assert pending is not None
+    assert pending.pitcher_ratings.get("handedness") == pending.pitcher_hand
+    ctx = game.orchestrator._reaction_context(pending, "AUTO")
+    assert ctx.pitcher_ratings.get("handedness") == pending.pitcher_hand
+
+
+def test_api_resolve_pitch_rejects_non_string_batter_approach_with_400():
+    app = create_app()
+    client = app.test_client()
+    throw_resp = client.post("/api/pitch/throw", json={"pitch_intent": "STRIKE", "target_zone": "heart"})
+    assert throw_resp.status_code == 200
+    bad_resp = client.post("/api/pitch/resolve", json={"batter_approach": 123})
+    assert bad_resp.status_code == 400
 

@@ -107,10 +107,9 @@ class CpuSwingPlanner:
         elif mode == "PATIENT":
             approach_adj = -0.01
 
-        two_strike_adj = -0.01 if strikes == 2 else 0.0
+        two_strike_adj = -0.02 if strikes == 2 else 0.0
         raw_whiff = (
             base
-            + 0.03
             + contact_adj
             + zone_adj
             + effectiveness_adj
@@ -127,30 +126,30 @@ class CpuSwingPlanner:
         power_u = _clamp(self.ratings.power, 0.0, 100.0) / 100.0
 
         zone_barrel = (
-            0.008
+            0.025
             if zone_category == "HEART"
-            else (-0.008 if zone_category in ("CHASE", "WASTE") else 0.0)
+            else (-0.030 if zone_category in ("CHASE", "WASTE") else 0.0)
         )
-        eff_barrel = (80.0 - pitch_effectiveness) * 0.00025
+        eff_barrel = (80.0 - pitch_effectiveness) * 0.0006
         approach_barrel = (
-            0.006
+            0.020
             if mode == "AGGRESSIVE"
-            else (-0.006 if mode == "CONTACT" else 0.0)
+            else (-0.020 if mode == "CONTACT" else 0.0)
         )
-        two_strike_barrel = -0.003 if strikes == 2 else 0.0
+        two_strike_barrel = -0.015 if strikes == 2 else 0.0
 
         raw_barrel = (
-            0.001
-            + 0.006 * contact_u
-            + 0.005 * vision_u
-            + 0.007 * power_u
+            0.030
+            + 0.035 * contact_u
+            + 0.025 * vision_u
+            + 0.045 * power_u
             + zone_barrel
             + eff_barrel
             + approach_barrel
             + two_strike_barrel
         )
         max_barrel = max(0.0, 1.0 - whiff_prob - 0.05)
-        barrel_prob = _clamp(raw_barrel, 0.005 if max_barrel >= 0.005 else 0.0, max_barrel)
+        barrel_prob = _clamp(raw_barrel, 0.01 if max_barrel >= 0.01 else 0.0, max_barrel)
         bad_contact_prob = max(0.0, 1.0 - whiff_prob - barrel_prob)
 
         return {
@@ -199,11 +198,13 @@ class CpuSwingPlanner:
         charge = _clamp(base_charge + self.rng.gauss(0.0, 0.05), 0.20, 1.0)
 
         if tier == "BARREL":
+            power_u = _clamp(self.ratings.power, 0.0, 100.0) / 100.0
+            barrel_charge = _clamp(max(charge, 0.85 + 0.15 * power_u), 0.78, 1.0)
             return self._sample_barrel(
                 clean,
                 realized_x=realized_x,
                 realized_z=realized_z,
-                charge=charge,
+                charge=barrel_charge,
                 approach=mode,
                 actual_zone_name=actual_zone_name,
                 pitcher_hand=pitcher_hand,
@@ -258,8 +259,8 @@ class CpuSwingPlanner:
         pitcher_hand: str,
     ) -> SwingInput:
         aim_x = realized_x + self.rng.gauss(0.0, 0.03)
-        # Span line-drive to fly-ball launch angles off the bat cylinder.
-        aim_y = realized_z + self.rng.uniform(-0.022, 0.015)
+        # Span line-drive to fly-ball launch angles (17-34 deg) off the bat cylinder.
+        aim_y = realized_z + self.rng.uniform(-0.090, -0.040)
         timing_ms = self.rng.gauss(15.0, 6.0)
         swing = self._make_swing(aim_x, aim_y, timing_ms, charge, approach, "BARREL")
 
@@ -269,15 +270,16 @@ class CpuSwingPlanner:
         if result.contacted:
             return swing
 
-        # Edge-break fallback: snap cleanly onto the pitch path.
-        snapped = self._make_swing(
-            realized_x, realized_z - 0.01, 15.0, charge, approach, "BARREL"
-        )
-        if self.bat.resolve_swing(
-            delivery, snapped, actual_zone_name=actual_zone_name, pitcher_hand=pitcher_hand
-        ).contacted:
-            return snapped
-        return self._make_swing(realized_x, realized_z, 15.0, charge, approach, "BARREL")
+        # Edge-break fallback: snap cleanly onto the pitch path and verify contact.
+        for dy_fb, t_fb in ((-0.01, 15.0), (0.0, 15.0), (0.0, 0.0)):
+            snapped = self._make_swing(
+                realized_x, realized_z + dy_fb, t_fb, charge, approach, "BARREL"
+            )
+            if self.bat.resolve_swing(
+                delivery, snapped, actual_zone_name=actual_zone_name, pitcher_hand=pitcher_hand
+            ).contacted:
+                return snapped
+        return self._make_swing(realized_x, realized_z, 0.0, charge, approach, "BARREL")
 
     def _sample_bad_contact(
         self,
@@ -300,26 +302,26 @@ class CpuSwingPlanner:
             dy = self.rng.uniform(0.01, 0.06)
             timing_ms = -52.0
             bad_charge = _clamp(0.15 + 0.25 * power_u, 0.12, 0.50)
-        elif mode_roll < 0.45:
-            # Topped grounder: split SS (-dx) and 3B (+dx) with EV < 122 so power scales.
+        elif mode_roll < 0.66:
+            # Topped grounder: spread across infield (3B/SS/2B/1B) with varied timing.
             if self.rng.random() < 0.5:
                 dx = -side_sign * self.rng.uniform(0.35, 0.55)
             else:
                 dx = side_sign * self.rng.uniform(0.65, 0.78)
             dy = self.rng.uniform(0.045, 0.095)
-            timing_ms = 52.0
+            timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
             bad_charge = _clamp(0.10 + 0.30 * power_u, 0.10, 0.45)
-        elif mode_roll < 0.90:
+        elif mode_roll < 0.80:
             # Handle line-drive contact for singles and outfield hits (below HR launch band).
             dx = side_sign * self.rng.uniform(0.65, 0.78)
             dy = self.rng.uniform(-0.048, -0.034)
-            timing_ms = 52.0
+            timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
             bad_charge = _clamp(0.10 + 0.30 * power_u, 0.10, 0.45)
         else:
-            # Under-it popup off the end of the bat -> LF/outfield flyout.
+            # Under-it popup off the end of the bat -> LF/CF/RF flyout.
             dx = -side_sign * self.rng.uniform(0.42, 0.55)
             dy = -self.rng.uniform(0.11, 0.13)
-            timing_ms = 52.0
+            timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
             bad_charge = _clamp(0.10 + 0.28 * power_u, 0.10, 0.40)
 
         fallback_swing: Optional[SwingInput] = None
@@ -343,18 +345,18 @@ class CpuSwingPlanner:
                 if not is_foul_mode and (
                     result.contact_tier == "BARREL"
                     or (
-                        mode_roll < 0.90
+                        mode_roll < 0.80
                         and result.launch_angle_deg is not None
                         and result.launch_angle_deg >= 16.5
                     )
                     or (
-                        mode_roll >= 0.90
+                        mode_roll >= 0.80
                         and result.launch_angle_deg is not None
                         and result.launch_angle_deg < 58.0
                     )
                 ):
                     # Nudge vertical aim so bad contact stays out of the HR band.
-                    dy += 0.012 if mode_roll < 0.90 else -0.015
+                    dy += 0.012 if mode_roll < 0.80 else -0.015
                     continue
                 return swing
             if is_foul_mode:

@@ -288,7 +288,10 @@ class PitchFlowOrchestrator:
             is_strike=is_strike,
             ratings=ratings,
             pitch_sequence=tuple(dict(pitch) for pitch in (pitch_sequence or [])),
-            pitcher_ratings=dict(exec_delivery.get('adjusted_ratings') or {}),
+            pitcher_ratings={
+                **dict(exec_delivery.get('adjusted_ratings') or {}),
+                'handedness': pitcher_hand,
+            },
             score_diff=int(score_diff or 0),
             inning=int(inning or 1),
             bat=bat,
@@ -392,7 +395,7 @@ class PitchFlowOrchestrator:
         self,
         *,
         batter_decision: Optional[str] = None,
-        batter_approach: str = 'AUTO',
+        batter_approach: Optional[str] = None,
         contact: Optional[Dict[str, Any]] = None,
         swing_input: Optional[Union[SwingInput, Dict[str, Any]]] = None,
         defense: Optional[Any] = None,
@@ -402,7 +405,10 @@ class PitchFlowOrchestrator:
         pending = self._pending
         assert pending is not None
 
-        approach = (batter_approach or 'AUTO').upper()
+        if batter_approach is None:
+            approach = pending.effective_approach
+        else:
+            approach = (str(batter_approach).strip() or pending.effective_approach).upper()
         if approach not in VALID_APPROACHES:
             raise PitchFlowError(
                 f"batter_approach must be one of {', '.join(VALID_APPROACHES)}"

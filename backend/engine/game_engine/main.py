@@ -616,7 +616,7 @@ class GameEngine:
 
     def resolve_pitch(
         self,
-        batter_approach: str = 'AUTO',
+        batter_approach: Optional[str] = None,
         batter_decision: Optional[str] = None,
         contact: Optional[Dict[str, Any]] = None,
         swing_input: Optional[Dict[str, Any]] = None,
@@ -791,6 +791,7 @@ class GameEngine:
             pitch_type=pitch_type,
             target_zone=target_zone,
             custom_target=custom_target,
+            batter_approach=batter_approach,
             selection_mode=selection_mode,
             pitch_name=pitch_name,
             timing_tier=timing_tier,

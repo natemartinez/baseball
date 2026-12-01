@@ -81,7 +81,7 @@ class ModeController:
 
     def resolve_pitch(
         self,
-        batter_approach: str = 'AUTO',
+        batter_approach: Optional[str] = None,
         batter_decision: Optional[str] = None,
         contact: Optional[Dict[str, Any]] = None,
         swing_input: Optional[Dict[str, Any]] = None,

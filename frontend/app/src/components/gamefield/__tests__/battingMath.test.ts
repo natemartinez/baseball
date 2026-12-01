@@ -1,11 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ARRIVAL_GRACE_MS,
   DEFAULT_BAT_SPEC,
   aimPivot,
   batAxisPoint,
   computeCpuBatPose,
   computeHumanTimingOffsetMs,
+  computePitchCompletionS,
   swingDurationMs,
   swingYawAt,
 } from '../battingMath';
@@ -53,5 +55,51 @@ describe('CPU and Human bat pose scheduling', () => {
     // Ideally timed release: swingStartMs = pitchStartMs + flightTimeMs - (50 + 40) = pitchStartMs + 310
     const offset = computeHumanTimingOffsetMs(1310, 1000, 400, spec);
     assert.equal(offset, 0);
+  });
+
+  it('respects non-default sweep_s, dwell_s, and follow_s timings', () => {
+    const customSpec = { ...DEFAULT_BAT_SPEC, sweep_s: 0.04, dwell_s: 0.12, follow_s: 0.04 };
+    // Total duration = 200ms: sweep [0, 0.2], dwell [0.2, 0.8], follow [0.8, 1.0].
+    assert.equal(swingYawAt(0.5, 0.7, customSpec), customSpec.contact_angle_rad);
+    assert.ok(swingYawAt(0.1, 0.7, customSpec) < customSpec.contact_angle_rad);
+    assert.ok(swingYawAt(0.9, 0.7, customSpec) > customSpec.contact_angle_rad);
+
+    // Mid-dwell at 40ms + 60ms = 100ms -> swingStartMs = 1000 + 400 - 100 = 1300
+    assert.equal(computeHumanTimingOffsetMs(1300, 1000, 400, customSpec), 0);
+  });
+
+  it('computes pitch completion duration with batting grace and CPU follow-through', () => {
+    const flightS = 0.41;
+    const battingComplete = computePitchCompletionS(flightS, { isBatting: true });
+    assert.ok(Math.abs(battingComplete - (flightS + ARRIVAL_GRACE_MS / 1000)) < 1e-9);
+
+    const lateCpuComplete = computePitchCompletionS(flightS, {
+      isBatting: false,
+      batSpec: { ...DEFAULT_BAT_SPEC, dwell_s: 0.08, follow_s: 0.05 },
+      cpuSwingPlan: {
+        should_swing: true,
+        aim_x: 0,
+        aim_y: 2.5,
+        timing_offset_ms: 40,
+        charge: 0.6,
+        approach: 'AUTO',
+        batter_side: 'R',
+      },
+    });
+    assert.ok(Math.abs(lateCpuComplete - (flightS + 0.04 + 0.04 + 0.05)) < 1e-9);
+
+    const cpuTakeComplete = computePitchCompletionS(flightS, {
+      isBatting: false,
+      cpuSwingPlan: {
+        should_swing: false,
+        aim_x: 0,
+        aim_y: 2.5,
+        timing_offset_ms: 0,
+        charge: 0,
+        approach: 'AUTO',
+        batter_side: 'R',
+      },
+    });
+    assert.equal(cpuTakeComplete, flightS);
   });
 });

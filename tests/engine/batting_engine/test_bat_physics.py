@@ -1,4 +1,6 @@
 import math
+import subprocess
+import sys
 from backend.engine.batting_engine.bat import Bat, BatSpec, SwingInput, build_pitch_path, pitch_point_at
 from backend.engine.batting_engine.batter_info import BatterInstanceManager
 
@@ -103,3 +105,105 @@ def test_swing_input_sanitizes_non_finite_and_out_of_range_values():
     assert clamped.aim_y == 1.0
     assert clamped.timing_offset_ms == 150.0
     assert clamped.charge == 1.0
+
+
+def test_standalone_import_of_bat_and_cpu_swing_planner_has_no_cycle():
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from backend.engine.batting_engine.bat import Bat; from backend.engine.batting_engine import CpuSwingPlanner",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_timing_sweep_smoothly_shifts_spray_pull_to_oppo_and_continues_past_plate():
+    bat = Bat.from_ratings(_ratings(power=80.0, contact=80.0, vision=80.0, hand="R"))
+    delivery = _delivery(x=0.0, z=2.5, hb=0.0, ivb=10.0)
+    timings = [-55.0, -50.0, -45.0, 0.0, 45.0, 50.0, 60.0, 65.0]
+    sprays = []
+    for t_ms in timings:
+        res = bat.resolve_swing(
+            delivery,
+            SwingInput(aim_x=0.0, aim_y=2.5, timing_offset_ms=t_ms, charge=0.7),
+            actual_zone_name="heart",
+        )
+        assert res.contacted is True, f"Expected contact at timing={t_ms}ms"
+        sprays.append(res.spray_angle_deg)
+
+    # RHH: early is pull (< 0), late is oppo (> 0), monotonically non-decreasing.
+    assert sprays[0] < -35.0
+    assert sprays[-1] > 0.0
+    for earlier, later in zip(sprays, sprays[1:]):
+        assert later >= earlier - 0.5
+
+
+def test_ev_scales_with_power_and_charge_without_122_saturation():
+    delivery = _delivery(x=0.0, z=2.5)
+    evs_by_power = []
+    for power in (30.0, 60.0, 95.0):
+        bat = Bat.from_ratings(_ratings(power=power, contact=75.0, vision=75.0))
+        evs_by_charge = []
+        for charge in (0.2, 0.6, 1.0):
+            res = bat.resolve_swing(
+                delivery,
+                SwingInput(aim_x=0.0, aim_y=2.5, timing_offset_ms=0.0, charge=charge),
+                actual_zone_name="heart",
+            )
+            assert res.contacted is True
+            assert res.exit_velocity_mph < 122.0
+            evs_by_charge.append(res.exit_velocity_mph)
+        assert evs_by_charge[0] < evs_by_charge[1] < evs_by_charge[2]
+        evs_by_power.append(evs_by_charge)
+
+    for charge_idx in range(3):
+        assert evs_by_power[0][charge_idx] < evs_by_power[1][charge_idx] < evs_by_power[2][charge_idx]
+    assert 92.0 <= evs_by_power[2][2] <= 120.0
+
+
+def test_build_pitch_path_reads_release_point_ft_and_uses_handed_fallback():
+    delivery_with_ft = {
+        **_delivery(),
+        "release_point_ft": {"x": -2.1, "y": 54.0, "z": 6.2},
+    }
+    path_ft = build_pitch_path(delivery_with_ft, pitcher_hand="R")
+    assert path_ft.release == (-2.1, 6.2, -54.0)
+
+    path_rhp = build_pitch_path(_delivery(), pitcher_hand="R")
+    path_lhp = build_pitch_path(_delivery(), pitcher_hand="L")
+    assert path_rhp.release == (-1.85, 5.9, -54.6)
+    assert path_lhp.release == (1.85, 5.9, -54.6)
+
+
+def test_bat_handles_nullable_and_zero_delivery_keys():
+    bat = Bat.from_ratings(_ratings(power=75.0, contact=75.0, vision=75.0))
+    nullable_delivery = {
+        "velocity_mph": None,
+        "release_speed_mph": None,
+        "horizontal_break_in": None,
+        "induced_vertical_break_in": None,
+        "realized_x": None,
+        "realized_z": None,
+        "pitch_effectiveness": None,
+    }
+    res_null = bat.resolve_swing(
+        nullable_delivery,
+        SwingInput(aim_x=0.0, aim_y=2.5, timing_offset_ms=0.0, charge=0.7),
+    )
+    assert res_null.contacted is True
+
+    zero_delivery = {
+        "velocity_mph": 93.0,
+        "release_speed_mph": 93.0,
+        "horizontal_break_in": 0.0,
+        "induced_vertical_break_in": 0.0,
+        "realized_x": 0.0,
+        "realized_z": 0.0,
+        "pitch_effectiveness": 0.0,
+    }
+    path_zero = build_pitch_path(zero_delivery)
+    assert path_zero.plate == (0.0, 0.0, 0.0)

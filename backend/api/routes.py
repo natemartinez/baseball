@@ -365,9 +365,18 @@ def _parse_batter_decision(data: dict):
     return normalized
 
 
+def _parse_batter_approach(data: dict):
+    approach = data.get('batter_approach')
+    if approach is None:
+        return None
+    if not isinstance(approach, str):
+        raise ValueError('batter_approach must be a string')
+    return approach
+
+
 def _parse_contact(data: dict):
     """
-    Parses a Rapier contact report.
+    Parses a legacy client contact report.
 
     Invalid or non-finite contact data degrades to a swing miss so a malformed
     client payload never loses or corrupts a pending pitch.
@@ -541,12 +550,13 @@ def resolve_pitch():
     data = request.get_json(silent=True) or {}
     try:
         batter_decision = _parse_batter_decision(data)
+        batter_approach = _parse_batter_approach(data)
         manager_override = _parse_manager_override(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
     outcome = engine.resolve_pitch(
-        batter_approach=data.get('batter_approach', 'AUTO'),
+        batter_approach=batter_approach,
         batter_decision=batter_decision,
         contact=_parse_contact(data),
         swing_input=_parse_swing_input(data),
@@ -603,11 +613,12 @@ def practice_resolve_pitch():
     data = request.get_json(silent=True) or {}
     try:
         batter_decision = _parse_batter_decision(data)
+        batter_approach = _parse_batter_approach(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
     outcome = engine.mode_controller.resolve_pitch(
-        batter_approach=data.get('batter_approach', 'AUTO'),
+        batter_approach=batter_approach,
         batter_decision=batter_decision,
         contact=_parse_contact(data),
         swing_input=_parse_swing_input(data),

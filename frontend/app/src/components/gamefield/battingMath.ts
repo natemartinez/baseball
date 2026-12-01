@@ -23,6 +23,7 @@ export const BAT_CONTACT_ANGLE_RAD = (20 * Math.PI) / 180;
 export const SWING_SWEEP_S = 0.05;
 export const SWING_DWELL_S = 0.08;
 export const SWING_FOLLOW_S = 0.05;
+export const ARRIVAL_GRACE_MS = 85;
 export const SWING_DURATION_S =
   SWING_SWEEP_S + SWING_DWELL_S + SWING_FOLLOW_S;
 export const SWING_SPAN_MIN_RAD = 2.4;
@@ -195,4 +196,32 @@ export function computeCpuBatPose(
     yaw: swingYawAt(progress, plan.charge, effectiveSpec),
     swinging: true,
   };
+}
+
+/**
+ * Compute how long `PitchVisualizer` should wait before firing `onComplete`:
+ * - In `BATTING` mode, adds `ARRIVAL_GRACE_MS` so late human swings are accepted.
+ * - In `PITCHING` mode with an active `cpuSwingPlan`, waits for the CPU swing
+ *   follow-through to complete on screen.
+ */
+export function computePitchCompletionS(
+  flightTimeS: number,
+  options: {
+    isBatting?: boolean;
+    cpuSwingPlan?: CpuSwingPlan | null;
+    batSpec?: BatSpec | null;
+  } = {},
+): number {
+  const duration = Math.max(flightTimeS, 0.01);
+  if (options.isBatting) {
+    return duration + ARRIVAL_GRACE_MS / 1000;
+  }
+  const plan = options.cpuSwingPlan;
+  if (plan?.should_swing) {
+    const spec = options.batSpec ?? DEFAULT_BAT_SPEC;
+    const timingS = (plan.timing_offset_ms ?? 0) / 1000;
+    const swingEndS = duration + timingS + spec.dwell_s / 2 + spec.follow_s;
+    return Math.max(duration, swingEndS);
+  }
+  return duration;
 }

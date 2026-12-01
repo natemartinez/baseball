@@ -17,6 +17,7 @@ import type {
 import type { ControlMode, PitchPhase } from '../../store/gameStore';
 import { BattedBallVisualizer } from './BattedBallVisualizer';
 import { BattingLayer } from './BattingLayer';
+import { computePitchCompletionS } from './battingMath';
 import { FielderLayer } from './FielderLayer';
 import { FoulPoles } from './FoulPoles';
 import { PitchVisualizer } from './PitchVisualizer';
@@ -91,7 +92,24 @@ export function FieldScene({
 }) {
   const fallbackChargeRef = useRef(0);
   const chargeRef = battingChargeRef ?? fallbackChargeRef;
+  const pitchElapsedRef = useRef(0);
   const isBatting = controlMode === 'BATTING';
+
+  useEffect(() => {
+    pitchElapsedRef.current = 0;
+  }, [activePitch?.id]);
+
+  const completionDurationS = useMemo(
+    () =>
+      activePitch
+        ? computePitchCompletionS(activePitch.flightTime, {
+            isBatting: isBatting && battingInputEnabled,
+            cpuSwingPlan,
+            batSpec,
+          })
+        : undefined,
+    [activePitch, isBatting, battingInputEnabled, cpuSwingPlan, batSpec],
+  );
 
   const [outfieldWallGeometry, outfieldWallCapGeometry] = useMemo(() => {
     const wall = createOutfieldWallGeometry();
@@ -280,6 +298,7 @@ export function FieldScene({
           pitchPhase={pitchPhase}
           inputEnabled={isBatting && battingInputEnabled}
           chargeRef={chargeRef}
+          pitchElapsedRef={pitchElapsedRef}
           batSpec={batSpec}
           cpuSwingPlan={cpuSwingPlan}
           onSwingSubmit={onBattingSwingSubmit}
@@ -294,6 +313,8 @@ export function FieldScene({
           plate={activePitch.plate}
           pfx={activePitch.pfx}
           flightTime={activePitch.flightTime}
+          completionDurationS={completionDurationS}
+          pitchElapsedRef={pitchElapsedRef}
           onComplete={onPitchComplete ?? NOOP}
         />
       )}

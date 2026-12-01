@@ -116,9 +116,8 @@ class BattingEngine:
         zone_category = str(self.delivery.get('realized_zone_cat', 'SHADOW')).upper()
         is_strike = bool(self.delivery.get('is_strike', False))
 
-        # Player-controlled contact: Rapier reports the impact, and the outcome
-        # is derived from the actual landing point. This bypasses the AI
-        # swing/contact RNG entirely.
+        # Player-controlled contact: a precomputed contact report bypasses the AI
+        # swing/contact RNG entirely and derives the outcome from landing point.
         if contact is not None:
             return self._resolve_contact_report(
                 contact,
@@ -348,7 +347,7 @@ class BattingEngine:
         is_strike: bool,
         defense: Optional[Any] = None,
     ) -> BatterActivity:
-        """Builds a player-contact activity from a Rapier contact report."""
+        """Builds a player-contact activity from a contact report."""
         base = {
             'decision': 'SWING',
             'swing_probability': 1.0,

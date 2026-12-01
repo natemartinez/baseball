@@ -34,6 +34,7 @@ export function BattingLayer({
   pitchPhase,
   inputEnabled,
   chargeRef,
+  pitchElapsedRef,
   batSpec,
   cpuSwingPlan,
   onSwingSubmit,
@@ -57,18 +58,28 @@ export function BattingLayer({
   const swingPivotRef = useRef<Vec3>(aimPivot(DEFAULT_AIM, spec));
   const swingingRef = useRef(false);
   const pitchStartMsRef = useRef(0);
+  const lastFramePerfMsRef = useRef(0);
   const pendingSwingRef = useRef<SwingInputPayload | null>(null);
 
-  // Reset swing state on every new pitch or mode change while preserving aim.
+  // Reset swing state only when a new pitch starts while preserving aim.
   useEffect(() => {
     pressingRef.current = false;
     swingingRef.current = false;
     swingChargeRef.current = 0;
     chargeRef.current = 0;
     pendingSwingRef.current = null;
-    pitchStartMsRef.current = activePitch ? performance.now() : 0;
+    const now = performance.now();
+    pitchStartMsRef.current = activePitch ? now : 0;
+    lastFramePerfMsRef.current = now;
     swingPivotRef.current = aimPivot(aimRef.current, spec);
-  }, [activePitch?.id, inputEnabled, chargeRef]);
+  }, [activePitch?.id, chargeRef]);
+
+  // Keep pivot aligned with updated BatSpec without resetting in-flight clocks.
+  useEffect(() => {
+    if (!swingingRef.current) {
+      swingPivotRef.current = aimPivot(aimRef.current, spec);
+    }
+  }, [spec]);
 
   // Attach window pointer listeners only in interactive BATTING mode.
   useEffect(() => {
@@ -135,9 +146,13 @@ export function BattingLayer({
       swingingRef.current = true;
 
       const flightTimeMs = (activePitch?.flightTime ?? 0.4) * 1000;
+      const swingStartElapsedMs = pitchElapsedRef
+        ? pitchElapsedRef.current * 1000 +
+          clamp(now - lastFramePerfMsRef.current, 0, 50)
+        : now - pitchStartMsRef.current;
       const timing_offset_ms = computeHumanTimingOffsetMs(
-        now,
-        pitchStartMsRef.current,
+        swingStartElapsedMs,
+        0,
         flightTimeMs,
         spec,
       );
@@ -177,6 +192,7 @@ export function BattingLayer({
 
   useFrame(() => {
     const now = performance.now();
+    lastFramePerfMsRef.current = now;
     let pivot = aimPivot(inputEnabled ? aimRef.current : DEFAULT_AIM, spec);
     let yaw = spec.contact_angle_rad;
 
@@ -206,7 +222,9 @@ export function BattingLayer({
         reticleRef.current.position.set(aimRef.current.x, aimRef.current.y, 0.02);
       }
     } else if (activePitch && cpuSwingPlan) {
-      const elapsedMs = now - pitchStartMsRef.current;
+      const elapsedMs = pitchElapsedRef
+        ? pitchElapsedRef.current * 1000
+        : now - pitchStartMsRef.current;
       const flightTimeMs = activePitch.flightTime * 1000;
       const cpuPose = computeCpuBatPose(
         elapsedMs,
@@ -225,7 +243,11 @@ export function BattingLayer({
     }
   });
 
-  const batVisible = pitchPhase === 'IDLE' || pitchPhase === 'IN_FLIGHT';
+  const batVisible =
+    pitchPhase === 'IDLE' ||
+    pitchPhase === 'IN_FLIGHT' ||
+    pitchPhase === 'RESOLVING' ||
+    pitchPhase === 'REACTING';
   const initialPivot = aimPivot(DEFAULT_AIM, spec);
 
   return (

@@ -46,10 +46,10 @@ export interface BattingLayerProps {
   pitchPhase: PitchPhase;
   inputEnabled: boolean;
   chargeRef: MutableRefObject<number>;
+  pitchElapsedRef?: MutableRefObject<number>;
   batSpec?: BatSpec | null;
   cpuSwingPlan?: CpuSwingPlan | null;
   onSwingSubmit?: (swing: SwingInputPayload) => void;
-  onPitchArrival?: (swingAttempted: boolean) => void;
 }
 
 export interface GameFieldProps {

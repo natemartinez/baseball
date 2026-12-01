@@ -67,3 +67,32 @@ def test_planned_swings_match_rolled_tier_in_bat_solver():
                 assert result.contacted is True
             elif swing.intended_tier == "WHIFF":
                 assert result.contacted is False
+
+
+def test_cpu_swing_planner_barrel_ev_exceeds_bad_contact_and_rates_are_realistic():
+    ratings = _ratings(power=75.0, contact=75.0, vision=75.0)
+    bat = Bat.from_ratings(ratings)
+    planner = CpuSwingPlanner(ratings, bat, rng=random.Random(101))
+    delivery = _delivery(cat="SHADOW", is_strike=True, x=0.65, z=2.1, eff=80.0)
+
+    barrel_evs = []
+    bad_evs = []
+    whiff_count = 0
+    total = 400
+    for _ in range(total):
+        swing = planner.plan_swing(delivery, actual_zone_name="shadow", balls=1, strikes=1)
+        result = bat.resolve_swing(delivery, swing, actual_zone_name="shadow")
+        if swing.intended_tier == "BARREL":
+            assert result.contacted is True and result.exit_velocity_mph is not None
+            barrel_evs.append(result.exit_velocity_mph)
+        elif swing.intended_tier == "BAD_CONTACT":
+            assert result.contacted is True and result.exit_velocity_mph is not None
+            bad_evs.append(result.exit_velocity_mph)
+        else:
+            whiff_count += 1
+
+    barrel_rate = len(barrel_evs) / total
+    whiff_rate = whiff_count / total
+    assert 0.05 <= barrel_rate <= 0.16
+    assert 0.14 <= whiff_rate <= 0.35
+    assert sum(barrel_evs) / len(barrel_evs) > sum(bad_evs) / len(bad_evs)

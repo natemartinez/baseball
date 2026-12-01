@@ -1,7 +1,7 @@
 """
 Contact-driven batted-ball outcome classification.
 
-Rapier reports where and how the bat met the ball. This module turns the
+The unified `Bat` solver (or legacy client contact report) reports where and how the bat met the ball. This module turns the
 resulting exit velocity, launch angle, and spray angle into the same
 PitchResultType taxonomy used by the legacy ratings path, but it derives the
 result from the actual landing point instead of ratings-based probabilities.

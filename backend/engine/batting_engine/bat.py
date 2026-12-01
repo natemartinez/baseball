@@ -12,9 +12,6 @@ import math
 from typing import Any, Dict, Optional, Tuple
 
 from backend.engine.batting_engine.batter_info.batters import InGameBatterRatings
-from backend.engine.pitching_engine.pitcher_info.pitch_effectiveness import (
-    apply_effectiveness_to_exit_velocity,
-)
 
 GRAVITY = 32.174
 MPH_TO_FPS = 1.46667
@@ -28,7 +25,7 @@ SWING_SWEEP_S = 0.050
 SWING_FOLLOW_S = 0.050
 SWING_SPAN_MIN_RAD = 2.4
 SWING_SPAN_MAX_RAD = 4.0
-TANGENTIAL_TRANSFER = 0.45
+TANGENTIAL_TRANSFER = 0.25
 
 BAT_SECTIONS: Tuple[Dict[str, float], ...] = (
     {"offset": 0.0, "length": 0.55, "radiusStart": 0.038, "radiusEnd": 0.038},
@@ -129,9 +126,9 @@ class BatSpec:
 
         return cls(
             batter_side=batter_side,
-            swing_speed_factor=0.85 + 0.30 * power_u,
-            restitution_base=0.28 + 0.14 * power_u,
-            restitution_sweet=0.20 + 0.12 * power_u,
+            swing_speed_factor=0.97 + 0.28 * power_u,
+            restitution_base=0.04 + 0.03 * power_u,
+            restitution_sweet=0.13 + 0.05 * power_u,
             contact_tolerance_ft=0.05 + 0.06 * contact_u,
             dwell_s=0.065 + 0.030 * vision_u,
             sweep_s=SWING_SWEEP_S,
@@ -241,15 +238,21 @@ def build_pitch_path(delivery: Dict[str, Any], pitcher_hand: str = "R") -> Pitch
     pfx_x = (-hb_in if p_hand == "L" else hb_in) / 12.0
     pfx_z = ivb_in / 12.0
 
-    rel = delivery.get("release_point") or delivery.get("release")
+    rel = (
+        delivery.get("release_point_ft")
+        or delivery.get("release_point")
+        or delivery.get("release")
+    )
     if isinstance(rel, dict) and all(k in rel for k in ("x", "y", "z")):
         release: Vec3 = (float(rel["x"]), float(rel["z"]), -float(rel["y"]))
     else:
-        release = (-1.5, 6.0, -59.5)
+        release = (1.85, 5.9, -54.6) if p_hand == "L" else (-1.85, 5.9, -54.6)
 
+    raw_x = delivery.get("realized_x")
+    raw_z = delivery.get("realized_z")
     plate: Vec3 = (
-        float(delivery.get("realized_x", 0.0)),
-        float(delivery.get("realized_z", 2.5)),
+        0.0 if raw_x is None else float(raw_x),
+        2.5 if raw_z is None else float(raw_z),
         0.0,
     )
     return PitchPath(
@@ -260,11 +263,12 @@ def build_pitch_path(delivery: Dict[str, Any], pitcher_hand: str = "R") -> Pitch
     )
 
 
-def pitch_point_at(time_s: float, path: PitchPath) -> Vec3:
+def pitch_point_at(time_s: float, path: PitchPath, clamp_time: bool = True) -> Vec3:
     """Returns the ball's 3D position (ft) at `time_s` along `path`."""
     duration = _duration_of(path)
-    u = _clamp(time_s / duration, 0.0, 1.0)
-    t = _clamp(time_s, 0.0, duration)
+    raw_u = time_s / duration
+    u = _clamp(raw_u, 0.0, 1.0) if clamp_time else max(0.0, raw_u)
+    t = _clamp(time_s, 0.0, duration) if clamp_time else max(0.0, time_s)
     target_x = path.plate[0] - path.pfx[0]
     initial_vy = _initial_vertical_velocity(path)
 
@@ -275,11 +279,12 @@ def pitch_point_at(time_s: float, path: PitchPath) -> Vec3:
     )
 
 
-def pitch_velocity_at(time_s: float, path: PitchPath) -> Vec3:
+def pitch_velocity_at(time_s: float, path: PitchPath, clamp_time: bool = True) -> Vec3:
     """Returns the ball's 3D velocity (ft/s) at `time_s` along `path`."""
     duration = _duration_of(path)
-    u = _clamp(time_s / duration, 0.0, 1.0)
-    t = _clamp(time_s, 0.0, duration)
+    raw_u = time_s / duration
+    u = _clamp(raw_u, 0.0, 1.0) if clamp_time else max(0.0, raw_u)
+    t = _clamp(time_s, 0.0, duration) if clamp_time else max(0.0, time_s)
     target_x = path.plate[0] - path.pfx[0]
     initial_vy = _initial_vertical_velocity(path)
 
@@ -347,6 +352,10 @@ class Bat:
         pitcher_hand: str = "R",
     ) -> BatContactResult:
         """Sweeps the bat cylinder through the swing window and returns contact physics."""
+        from backend.engine.pitching_engine.pitcher_info.pitch_effectiveness import (
+            apply_effectiveness_to_exit_velocity,
+        )
+
         path = build_pitch_path(delivery, pitcher_hand=pitcher_hand)
         spec = self.spec
         side_sign = 1.0 if spec.batter_side == "R" else -1.0
@@ -363,35 +372,63 @@ class Bat:
         t_start = t_center - (spec.sweep_s + spec.dwell_s / 2.0)
         angular_vel = (_swing_span(swing.charge) / (2.0 * spec.sweep_s)) * spec.swing_speed_factor
 
+        def _sample_at(elapsed_s: float) -> Tuple[float, float, Vec3, Vec3, Vec3, float]:
+            t_s = t_start + elapsed_s
+            yaw_s = _swing_yaw_at(elapsed_s, swing.charge, spec)
+            d_s = _bat_axis_direction(yaw_s, side_sign)
+            axis_end_s: Vec3 = (
+                pivot[0] + d_s[0] * spec.bat_length_ft,
+                pivot[1],
+                pivot[2] + d_s[2] * spec.bat_length_ft,
+            )
+            ball_pos_s = pitch_point_at(t_s, path, clamp_time=False)
+            closest_s, seg_t_s = _closest_point_on_segment(ball_pos_s, pivot, axis_end_s)
+            offset_s = seg_t_s * spec.bat_length_ft
+            radius_s = bat_radius_at(offset_s, spec.sections)
+            dx_s = ball_pos_s[0] - closest_s[0]
+            dy_s = ball_pos_s[1] - closest_s[1]
+            dz_s = ball_pos_s[2] - closest_s[2]
+            dist_s = math.sqrt(dx_s * dx_s + dy_s * dy_s + dz_s * dz_s)
+            clearance_s = dist_s - (BALL_RADIUS_FT + radius_s + spec.contact_tolerance_ft)
+            return clearance_s, dist_s, (dx_s, dy_s, dz_s), closest_s, ball_pos_s, offset_s
+
         dt = 1.0 / 240.0
         steps = max(1, int(math.ceil(total_s / dt)))
+        prev_valid_elapsed: Optional[float] = None
+        prev_clearance: Optional[float] = None
 
         for step in range(steps + 1):
             elapsed = min(total_s, step * dt)
             t = t_start + elapsed
-            if t < 0.0 or t > path.flight_time + 0.05:
+            if t < 0.0 or t > path.flight_time + 0.20:
+                prev_valid_elapsed = None
+                prev_clearance = None
                 continue
 
-            yaw = _swing_yaw_at(elapsed, swing.charge, spec)
-            d = _bat_axis_direction(yaw, side_sign)
-            axis_end: Vec3 = (
-                pivot[0] + d[0] * spec.bat_length_ft,
-                pivot[1],
-                pivot[2] + d[2] * spec.bat_length_ft,
-            )
-
-            ball_pos = pitch_point_at(t, path)
-            closest_pt, seg_t = _closest_point_on_segment(ball_pos, pivot, axis_end)
-            offset = seg_t * spec.bat_length_ft
-            radius = bat_radius_at(offset, spec.sections)
-
-            dx = ball_pos[0] - closest_pt[0]
-            dy = ball_pos[1] - closest_pt[1]
-            dz = ball_pos[2] - closest_pt[2]
-            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-
-            if dist > BALL_RADIUS_FT + radius + spec.contact_tolerance_ft:
+            clearance, dist, delta_vec, closest_pt, _ball_pos, offset = _sample_at(elapsed)
+            if clearance > 0.0:
+                prev_valid_elapsed = elapsed
+                prev_clearance = clearance
                 continue
+
+            # Refine first-contact boundary via bisection to eliminate step-phase aliasing
+            # and avoid degenerate dist == 0.0 centerline normals.
+            hit_elapsed = elapsed
+            if prev_valid_elapsed is not None and prev_clearance is not None and prev_clearance > 0.0:
+                lo = prev_valid_elapsed
+                hi = elapsed
+                for _ in range(16):
+                    mid = 0.5 * (lo + hi)
+                    c_mid, *_ = _sample_at(mid)
+                    if c_mid > 0.0:
+                        lo = mid
+                    else:
+                        hi = mid
+                hit_elapsed = hi
+                clearance, dist, delta_vec, closest_pt, _ball_pos, offset = _sample_at(hit_elapsed)
+
+            t_hit = t_start + hit_elapsed
+            dx, dy, dz = delta_vec
 
             if dist > 1e-6:
                 normal: Vec3 = (dx / dist, dy / dist, dz / dist)
@@ -406,12 +443,14 @@ class Bat:
                 -side_sign * angular_vel * r_x,
             )
 
-            ball_vel = pitch_velocity_at(t, path)
+            ball_vel = pitch_velocity_at(t_hit, path, clamp_time=False)
             rel_x = ball_vel[0] - bat_vel[0]
             rel_y = ball_vel[1] - bat_vel[1]
             rel_z = ball_vel[2] - bat_vel[2]
             v_normal = rel_x * normal[0] + rel_y * normal[1] + rel_z * normal[2]
             if v_normal >= 0.0:
+                prev_valid_elapsed = None
+                prev_clearance = None
                 continue
 
             sweet = sweet_spot_factor(offset)
@@ -432,7 +471,8 @@ class Bat:
             slg = self.hot_zones.get(actual_zone_name, 0.400)
             zone_mult = 1.0 + (slg - 0.400) * 0.25
             raw_ev_mph = (speed_fps / MPH_TO_FPS) * zone_mult
-            eff = float(delivery.get("pitch_effectiveness", 80.0))
+            raw_eff = delivery.get("pitch_effectiveness")
+            eff = 80.0 if raw_eff is None else float(raw_eff)
             ev_mph = _clamp(apply_effectiveness_to_exit_velocity(raw_ev_mph, eff), 45.0, 122.0)
 
             la_deg = _clamp(math.degrees(math.atan2(exit_y, horiz_fps)), -25.0, 78.0)
