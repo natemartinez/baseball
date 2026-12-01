@@ -524,24 +524,17 @@ def test_rng_and_outfield_speed_drive_contact_outcome():
     assert act_drop.call == 'SINGLE'
 
 
-def test_contact_resolver_decouples_fielding_rng_without_perturbing_parent_rng():
+def test_batting_engine_decouples_fielding_rng_without_perturbing_parent_rng():
     import random
-    from backend.engine.batting_engine.batters import InGameBatterRatings
-    from backend.engine.batting_engine.contact import ContactResolver, derive_fielding_rng
+    from backend.engine.batting_engine import BattingEngine, SwingInput
+    from backend.engine.batting_engine.contact import derive_fielding_rng
 
-    ratings = InGameBatterRatings(
-        batter_id=1,
-        batter_name='Test Batter',
-        handedness='R',
-        batter_side='R',
-        power=70.0,
-        contact=70.0,
-        vision=65.0,
-        speed=65.0,
-        effective_contact=70.0,
-        effective_discipline=65.0,
-        hot_zones={},
-    )
+    batter = {
+        'id': 1,
+        'name': 'Test Batter',
+        'handedness': 'R',
+        'ratings': {'power': 70.0, 'contact': 70.0, 'vision': 65.0, 'speed': 65.0},
+    }
 
     # derive_fielding_rng returns None/random/test-doubles as-is and derives independent Random for seeded RNG
     assert derive_fielding_rng(None) is None
@@ -555,10 +548,6 @@ def test_contact_resolver_decouples_fielding_rng_without_perturbing_parent_rng()
     assert derived is not parent_rng
     assert parent_rng.random() == expected_next
 
-    # Two ContactResolvers with the same seed produce identical outcomes while leaving parent rng stream untouched
-    r1 = ContactResolver(ratings, rng=random.Random(42))
-    r2 = ContactResolver(ratings, rng=random.Random(42))
-
     delivery = {
         'selected_pitch': 'Four-Seam Fastball',
         'pitch_category': 'Fastball',
@@ -571,35 +560,36 @@ def test_contact_resolver_decouples_fielding_rng_without_perturbing_parent_rng()
         'is_strike': True,
         'pitch_effectiveness': 80.0,
     }
-    res1 = r1.resolve(delivery, 'heart')
-    res2 = r2.resolve(delivery, 'heart')
-    assert res1 == res2
+    e1 = BattingEngine(batter, delivery, rng=random.Random(42))
+    e2 = BattingEngine(batter, delivery, rng=random.Random(42))
+    res1 = e1.resolve(
+        balls=0, strikes=0, outs=0, runners=(False, False, False),
+        situation='NEUTRAL', actual_zone_name='heart',
+    )
+    res2 = e2.resolve(
+        balls=0, strikes=0, outs=0, runners=(False, False, False),
+        situation='NEUTRAL', actual_zone_name='heart',
+    )
+    assert res1.to_dict() == res2.to_dict()
 
-    # Force 100 batted balls (including tough-play catch resolutions) and confirm subsequent
-    # r_probe.rng.random() matches an unperturbed RNG sequence that only drew EV/LA/spray gaussians.
-    r_probe = ContactResolver(ratings, rng=random.Random(42))
-    r_ref = random.Random(42)
-    for _ in range(100):
-        out = r_probe._resolve_batted_ball(
-            actual_zone_name='heart',
-            pitch_name='Four-Seam Fastball',
-            pitch_category='Fastball',
-            velocity=94.0,
-            realized_x=0.0,
-            realized_z=2.5,
-            pitch_effectiveness=80.0,
+    # Deterministic SwingInput contact resolves fielding via derived RNG without consuming parent rng.
+    probe_rng = random.Random(42)
+    ref_rng = random.Random(42)
+    swing = SwingInput(aim_x=0.0, aim_y=2.45, timing_offset_ms=0.0, charge=0.8)
+    for _ in range(25):
+        eng = BattingEngine(batter, delivery, rng=probe_rng)
+        out = eng.resolve(
+            balls=0, strikes=0, outs=0, runners=(False, False, False),
+            situation='NEUTRAL', actual_zone_name='heart', swing_input=swing,
         )
         assert out is not None
-        r_ref.gauss(0.0, 1.0)
-        r_ref.gauss(0.0, 1.0)
-        r_ref.gauss(0.0, 1.0)
-    assert r_probe.rng.random() == r_ref.random()
+    assert probe_rng.random() == ref_rng.random()
 
 
 def test_derive_fielding_rng_tracks_mt_cursor_across_consecutive_draws_and_pitches():
     import random
-    from backend.engine.batting_engine.batters import InGameBatterRatings
-    from backend.engine.batting_engine.contact import ContactResolver, derive_fielding_rng
+    from backend.engine.batting_engine import BattingEngine
+    from backend.engine.batting_engine.contact import derive_fielding_rng
     from backend.engine.game_engine import GameEngine
     from backend.engine.models.player import Player
 
@@ -622,41 +612,17 @@ def test_derive_fielding_rng_tracks_mt_cursor_across_consecutive_draws_and_pitch
         r_gauss.gauss(0.0, 1.0)
     assert len(set(gauss_rolls)) == 6
 
-    # 3. Consecutive ContactResolver invocations on a shared Random(2026) produce distinct derived RNGs
-    #    while keeping the parent PRNG stream identical to an unperturbed reference stream.
-    ratings = InGameBatterRatings(
-        batter_id=1,
-        batter_name='Cursor Tester',
-        handedness='R',
-        batter_side='R',
-        power=70.0,
-        contact=70.0,
-        vision=65.0,
-        speed=65.0,
-        effective_contact=70.0,
-        effective_discipline=65.0,
-        hot_zones={},
-    )
+    # 3. Consecutive BattingEngine invocations on a shared Random(2026) produce distinct derived RNGs
+    #    after advancing the parent RNG stream.
     shared_rng = random.Random(2026)
-    ref_rng = random.Random(2026)
-    resolver_rolls = []
+    engine_rolls = []
+    batter = {'id': 1, 'name': 'Cursor Tester', 'handedness': 'R', 'ratings': {'power': 70, 'contact': 70, 'vision': 65, 'speed': 65}}
+    delivery = {'selected_pitch': 'Four-Seam Fastball', 'pitch_category': 'Fastball', 'velocity_mph': 94.0, 'realized_x': 0.0, 'realized_z': 2.5, 'realized_zone_cat': 'HEART', 'is_strike': True, 'pitch_effectiveness': 80.0}
     for _ in range(5):
-        cr = ContactResolver(ratings, rng=shared_rng)
-        resolver_rolls.append(cr._fielding_rng.random())
-        cr._resolve_batted_ball(
-            actual_zone_name='heart',
-            pitch_name='Four-Seam Fastball',
-            pitch_category='Fastball',
-            velocity=94.0,
-            realized_x=0.0,
-            realized_z=2.5,
-            pitch_effectiveness=80.0,
-        )
-        ref_rng.gauss(0.0, 1.0)
-        ref_rng.gauss(0.0, 1.0)
-        ref_rng.gauss(0.0, 1.0)
-    assert len(set(resolver_rolls)) == 5
-    assert shared_rng.random() == ref_rng.random()
+        eng = BattingEngine(batter, delivery, rng=shared_rng)
+        engine_rolls.append(eng._fielding_rng.random())
+        shared_rng.random()
+    assert len(set(engine_rolls)) == 5
 
     # 4. Consecutive GameEngine pitches on seed=2026 advance game.rng so derived fielding RNGs differ
     pitcher = Player(

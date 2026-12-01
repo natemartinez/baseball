@@ -9,10 +9,12 @@ outcome. GameEngine remains the only mutable game-state machine.
 
 import random
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
+from .ai_swing import CpuSwingPlanner, sanitize_delivery_for_bat
+from .bat import Bat, SwingInput
 from .batter_info import BatterInstanceManager
-from .contact import ContactResolver, derive_fielding_rng, resolve_contact_outcome
+from .contact import derive_fielding_rng, resolve_contact_outcome
 
 from ..game_engine.physics.ball_flight import compute_batted_ball_trace
 
@@ -101,6 +103,7 @@ class BattingEngine:
         pitcher_hand: str = 'R',
         reaction: Optional['BatterReaction'] = None,
         contact: Optional[Dict[str, Any]] = None,
+        swing_input: Optional[Union[SwingInput, Dict[str, Any]]] = None,
         defense: Optional[Any] = None,
     ) -> BatterActivity:
         """Resolves the batter's activity for the pitch in flight."""
@@ -126,6 +129,35 @@ class BattingEngine:
                 defense=defense,
             )
 
+        # Explicit swing_input (e.g., player-controlled bat aim/timing):
+        # bypass AI swing/take decision and resolve directly via Bat.
+        if swing_input is not None:
+            parsed_swing = (
+                SwingInput.from_dict(swing_input)
+                if isinstance(swing_input, dict)
+                else swing_input
+            )
+            if parsed_swing is None:
+                return self._swinging_strike_activity(
+                    ratings=ratings,
+                    swing_probability=1.0,
+                    actual_zone_name=actual_zone_name,
+                    zone_category=zone_category,
+                    is_strike=is_strike,
+                    swing_decision=getattr(reaction, 'decision_factors', None),
+                )
+            return self._resolve_bat_swing(
+                parsed_swing,
+                ratings=ratings,
+                actual_zone_name=actual_zone_name,
+                zone_category=zone_category,
+                is_strike=is_strike,
+                pitcher_hand=pitcher_hand,
+                swing_probability=1.0,
+                swing_decision=getattr(reaction, 'decision_factors', None),
+                defense=defense,
+            )
+
         if reaction is None:
             # Direct callers keep the historical single-call behavior. The
             # adaptor is imported lazily to avoid a package import cycle.
@@ -138,6 +170,7 @@ class BattingEngine:
                 balls=balls,
                 strikes=strikes,
                 approach=batter_approach,
+                pitcher_ratings={'handedness': pitcher_hand},
             )
 
         decision = reaction.decision
@@ -172,41 +205,136 @@ class BattingEngine:
                 swing_decision=getattr(reaction, 'decision_factors', None),
             )
 
-        resolver = ContactResolver(ratings, rng=self.rng)
-        contact = resolver.resolve(
-            self.delivery,
+        planned_swing = getattr(reaction, 'swing_input', None)
+        if planned_swing is None:
+            bat = Bat.from_ratings(ratings)
+            planned_swing = CpuSwingPlanner(ratings, bat, rng=self.rng).plan_swing(
+                self.delivery,
+                actual_zone_name=actual_zone_name,
+                balls=balls,
+                strikes=strikes,
+                approach_mode=approach,
+                pitcher_hand=pitcher_hand,
+            )
+
+        return self._resolve_bat_swing(
+            planned_swing,
+            ratings=ratings,
             actual_zone_name=actual_zone_name,
-            balls=balls,
-            strikes=strikes,
-            approach_mode=approach,
+            zone_category=zone_category,
+            is_strike=is_strike,
+            pitcher_hand=pitcher_hand,
+            swing_probability=swing_probability,
+            swing_decision=getattr(reaction, 'decision_factors', None),
             defense=defense,
         )
 
-        batted_ball = contact.get('batted_ball')
-        if batted_ball is None and (contact.get('is_in_play') or contact.get('call') == 'FOUL'):
+    def _swinging_strike_activity(
+        self,
+        *,
+        ratings: Any,
+        swing_probability: float,
+        actual_zone_name: str,
+        zone_category: str,
+        is_strike: bool,
+        swing_decision: Optional[Dict[str, Any]] = None,
+    ) -> BatterActivity:
+        pitch_name = str(self.delivery.get('selected_pitch', '4-Seam Fastball'))
+        velocity = float(self.delivery.get('velocity_mph', 93.0) or 93.0)
+        return BatterActivity(
+            decision='SWING',
+            swing_probability=swing_probability,
+            pitch_result='SWINGING_STRIKE',
+            call='SWINGING_STRIKE',
+            description=f'Swinging strike on {pitch_name} ({velocity} mph)',
+            is_in_play=False,
+            is_strike=is_strike,
+            zone_name=actual_zone_name,
+            zone_category=zone_category,
+            exit_velocity_mph=None,
+            launch_angle_deg=None,
+            spray_angle_deg=None,
+            contact_quality=None,
+            batter_ratings=ratings.to_dict(),
+            batted_ball=None,
+            swing_decision=swing_decision,
+        )
+
+    def _resolve_bat_swing(
+        self,
+        swing_input: SwingInput,
+        *,
+        ratings: Any,
+        actual_zone_name: str,
+        zone_category: str,
+        is_strike: bool,
+        pitcher_hand: str,
+        swing_probability: float,
+        swing_decision: Optional[Dict[str, Any]] = None,
+        defense: Optional[Any] = None,
+    ) -> BatterActivity:
+        bat = Bat.from_ratings(ratings)
+        clean_delivery = sanitize_delivery_for_bat(self.delivery)
+        bat_result = bat.resolve_swing(
+            clean_delivery,
+            swing_input,
+            actual_zone_name=actual_zone_name,
+            pitcher_hand=pitcher_hand,
+        )
+        if not bat_result.contacted:
+            return self._swinging_strike_activity(
+                ratings=ratings,
+                swing_probability=swing_probability,
+                actual_zone_name=actual_zone_name,
+                zone_category=zone_category,
+                is_strike=is_strike,
+                swing_decision=swing_decision,
+            )
+
+        fielding_rng = self._fielding_rng if self.rng is self._rng_source else derive_fielding_rng(self.rng)
+        outcome = resolve_contact_outcome(
+            bat_result.exit_velocity_mph,
+            bat_result.launch_angle_deg,
+            bat_result.spray_angle_deg,
+            batter_speed=float(getattr(ratings, 'speed', 75.0) or 75.0),
+            defense=defense,
+            rng=fielding_rng,
+        )
+        if outcome is None:
+            return self._swinging_strike_activity(
+                ratings=ratings,
+                swing_probability=swing_probability,
+                actual_zone_name=actual_zone_name,
+                zone_category=zone_category,
+                is_strike=is_strike,
+                swing_decision=swing_decision,
+            )
+
+        batted_ball = outcome.get('batted_ball')
+        if batted_ball is None and (outcome.get('is_in_play') or outcome.get('call') == 'FOUL'):
             batted_ball = compute_batted_ball_trace(
-                contact.get('exit_velocity_mph'),
-                contact.get('launch_angle_deg'),
-                contact.get('spray_angle_deg'),
+                outcome.get('exit_velocity_mph'),
+                outcome.get('launch_angle_deg'),
+                outcome.get('spray_angle_deg'),
             )
 
         return BatterActivity(
             decision='SWING',
             swing_probability=swing_probability,
-            pitch_result=contact['call'],
-            call=contact['call'],
-            description=contact['description'],
-            is_in_play=contact['is_in_play'],
+            pitch_result=outcome['call'],
+            call=outcome['call'],
+            description=outcome['description'],
+            is_in_play=outcome['is_in_play'],
             is_strike=is_strike,
             zone_name=actual_zone_name,
             zone_category=zone_category,
-            exit_velocity_mph=contact.get('exit_velocity_mph'),
-            launch_angle_deg=contact.get('launch_angle_deg'),
-            spray_angle_deg=contact.get('spray_angle_deg'),
-            contact_quality=contact.get('contact_quality'),
+            exit_velocity_mph=outcome.get('exit_velocity_mph'),
+            launch_angle_deg=outcome.get('launch_angle_deg'),
+            spray_angle_deg=outcome.get('spray_angle_deg'),
+            contact_quality=outcome.get('contact_quality'),
             batter_ratings=ratings.to_dict(),
             batted_ball=batted_ball,
-            swing_decision=getattr(reaction, 'decision_factors', None),
+            swing_decision=swing_decision,
         )
 
     def _resolve_contact_report(
