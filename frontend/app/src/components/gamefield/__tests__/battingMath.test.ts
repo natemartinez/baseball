@@ -101,5 +101,56 @@ describe('CPU and Human bat pose scheduling', () => {
       },
     });
     assert.equal(cpuTakeComplete, flightS);
+
+    const earlyCpuComplete = computePitchCompletionS(flightS, {
+      isBatting: false,
+      batSpec: { ...DEFAULT_BAT_SPEC, dwell_s: 0.08, follow_s: 0.05 },
+      cpuSwingPlan: {
+        should_swing: true,
+        aim_x: 0,
+        aim_y: 2.5,
+        timing_offset_ms: -120,
+        charge: 0.5,
+        approach: 'AUTO',
+        batter_side: 'R',
+      },
+    });
+    assert.equal(earlyCpuComplete, flightS);
+  });
+
+  it('handles CPU take, pre-swing, sweep, and post-swing follow-through in computeCpuBatPose', () => {
+    const spec = { ...DEFAULT_BAT_SPEC, sweep_s: 0.05, dwell_s: 0.08, follow_s: 0.05 };
+    const takePlan = {
+      should_swing: false,
+      aim_x: 0.1,
+      aim_y: 2.4,
+      timing_offset_ms: 0,
+      charge: 0,
+      approach: 'AUTO',
+      batter_side: 'R' as const,
+    };
+    const takePose = computeCpuBatPose(250, 400, takePlan, spec);
+    assert.equal(takePose.swinging, false);
+    assert.equal(takePose.yaw, spec.contact_angle_rad);
+
+    // plan.batter_side overrides spec.batter_side
+    const lhhTakePose = computeCpuBatPose(250, 400, { ...takePlan, batter_side: 'L' }, spec);
+    assert.ok(lhhTakePose.pivot.x > takePlan.aim_x);
+
+    const swingPlan = { ...takePlan, should_swing: true, charge: 0.6 };
+    // Ideal swingStartMs = 400 - (50 + 40) = 310; pre-swing < 310
+    const prePose = computeCpuBatPose(240, 400, swingPlan, spec);
+    assert.equal(prePose.swinging, false);
+    assert.equal(prePose.yaw, spec.contact_angle_rad);
+
+    // During sweep (t = 325 -> progress < 0.28)
+    const sweepPose = computeCpuBatPose(325, 400, swingPlan, spec);
+    assert.equal(sweepPose.swinging, true);
+    assert.ok(sweepPose.yaw < spec.contact_angle_rad);
+
+    // After swing end (310 + 180 = 490) -> rests at follow-through yaw
+    const postPose = computeCpuBatPose(520, 400, swingPlan, spec);
+    assert.equal(postPose.swinging, false);
+    assert.equal(postPose.yaw, swingYawAt(1, swingPlan.charge, spec));
   });
 });
