@@ -169,11 +169,18 @@ class SwingInput:
         """Parses and clamps a raw swing dict; returns None on invalid/non-finite inputs."""
         if not isinstance(raw, dict):
             return None
+        raw_timing = raw.get("timing_offset_ms")
+        raw_charge = raw.get("charge")
+        if any(
+            isinstance(v, bool)
+            for v in (raw.get("aim_x"), raw.get("aim_y"), raw_timing, raw_charge)
+        ):
+            return None
         try:
             aim_x = float(raw["aim_x"])
             aim_y = float(raw["aim_y"])
-            timing_offset_ms = float(raw.get("timing_offset_ms", 0.0))
-            charge = float(raw.get("charge", 0.5))
+            timing_offset_ms = 0.0 if raw_timing is None else float(raw_timing)
+            charge = 0.5 if raw_charge is None else float(raw_charge)
         except (KeyError, TypeError, ValueError):
             return None
 

@@ -59,7 +59,6 @@ export function BattingLayer({
   const swingingRef = useRef(false);
   const pitchStartMsRef = useRef(0);
   const lastFramePerfMsRef = useRef(0);
-  const pendingSwingRef = useRef<SwingInputPayload | null>(null);
 
   // Reset swing state only when a new pitch starts while preserving aim.
   useEffect(() => {
@@ -67,12 +66,21 @@ export function BattingLayer({
     swingingRef.current = false;
     swingChargeRef.current = 0;
     chargeRef.current = 0;
-    pendingSwingRef.current = null;
     const now = performance.now();
     pitchStartMsRef.current = activePitch ? now : 0;
     lastFramePerfMsRef.current = now;
     swingPivotRef.current = aimPivot(aimRef.current, spec);
   }, [activePitch?.id, chargeRef]);
+
+  // Cancel any in-progress pointer press once the pitch is no longer in flight or input disables.
+  useEffect(() => {
+    if (!inputEnabled || pitchPhase !== 'IN_FLIGHT') {
+      pressingRef.current = false;
+      if (!swingingRef.current) {
+        chargeRef.current = 0;
+      }
+    }
+  }, [inputEnabled, pitchPhase, chargeRef]);
 
   // Keep pivot aligned with updated BatSpec without resetting in-flight clocks.
   useEffect(() => {
@@ -162,7 +170,6 @@ export function BattingLayer({
         timing_offset_ms,
         charge,
       };
-      pendingSwingRef.current = payload;
       onSwingSubmit?.(payload);
     };
 
@@ -185,6 +192,7 @@ export function BattingLayer({
     camera,
     gl,
     chargeRef,
+    pitchElapsedRef,
     activePitch,
     spec,
     onSwingSubmit,
@@ -196,22 +204,22 @@ export function BattingLayer({
     let pivot = aimPivot(inputEnabled ? aimRef.current : DEFAULT_AIM, spec);
     let yaw = spec.contact_angle_rad;
 
-    if (inputEnabled) {
-      if (swingingRef.current) {
-        const durationMs = Math.max(1, swingDurationMs(spec));
-        const progress = clamp(
-          (now - swingStartRef.current) / durationMs,
-          0,
-          1,
-        );
-        yaw = swingYawAt(progress, swingChargeRef.current, spec);
-        pivot = swingPivotRef.current;
+    if (swingingRef.current) {
+      const durationMs = Math.max(1, swingDurationMs(spec));
+      const progress = clamp(
+        (now - swingStartRef.current) / durationMs,
+        0,
+        1,
+      );
+      yaw = swingYawAt(progress, swingChargeRef.current, spec);
+      pivot = swingPivotRef.current;
 
-        if (progress >= 1) {
-          swingingRef.current = false;
-          chargeRef.current = 0;
-        }
-      } else if (pressingRef.current) {
+      if (progress >= 1) {
+        swingingRef.current = false;
+        chargeRef.current = 0;
+      }
+    } else if (inputEnabled) {
+      if (pressingRef.current) {
         const charge = clamp((now - pressStartRef.current) / CHARGE_MS, 0, 1);
         chargeRef.current = charge;
         yaw = spec.contact_angle_rad - (80 * Math.PI) / 180;
