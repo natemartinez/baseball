@@ -556,6 +556,7 @@ class GameEngine:
                 defending_flow=self._defending_flow_state(),
                 batting_flow=self._batting_flow_state(),
                 manager_override=override,
+                await_human_input=bool(practice or self.mode_controller.is_practice_active),
             )
         except (PitchFlowError, PitchSelectionError) as error:
             return {'status': 'error', 'message': str(error)}
@@ -607,6 +608,8 @@ class GameEngine:
             'game_state': game_state,
             'pitch': pitch_details,
             'game': game_state,
+            'bat_spec': started.get('bat_spec'),
+            'cpu_swing_plan': started.get('cpu_swing_plan'),
         }
 
     def resolve_pitch(
@@ -614,6 +617,7 @@ class GameEngine:
         batter_approach: str = 'AUTO',
         batter_decision: Optional[str] = None,
         contact: Optional[Dict[str, Any]] = None,
+        swing_input: Optional[Dict[str, Any]] = None,
         practice: bool = False,
         manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
@@ -641,6 +645,7 @@ class GameEngine:
                 batter_decision=batter_decision,
                 batter_approach=batter_approach,
                 contact=contact,
+                swing_input=swing_input,
                 defense=defense,
                 manager_override=effective_override,
             )

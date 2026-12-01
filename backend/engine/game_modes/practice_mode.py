@@ -314,6 +314,7 @@ class PracticeModeController:
             target_zone=target_zone,
             custom_target=custom_target,
             delivery=delivery,
+            practice=True,
         )
 
     def resolve_pitch(
@@ -321,17 +322,19 @@ class PracticeModeController:
         batter_approach: str = 'AUTO',
         batter_decision: Optional[str] = None,
         contact: Optional[Dict[str, Any]] = None,
+        swing_input: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Resolves the drill pitch and immediately resets count to 0-0."""
         if not self.is_active:
             return {'status': 'error', 'message': 'Batting practice is not active'}
-        if batter_decision is None and contact is None:
+        if batter_decision is None and contact is None and swing_input is None:
             batter_decision = 'TAKE'
 
         outcome = self.game.resolve_pitch(
             batter_approach=batter_approach,
             batter_decision=batter_decision,
             contact=contact,
+            swing_input=swing_input,
             practice=True,
         )
         if outcome.get('status') != 'success':

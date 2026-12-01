@@ -9,11 +9,13 @@ state commit. It never mutates count, bases, outs, or score and never imports
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from ...batting_engine.engine import BatterActivity
+from ...batting_engine.bat import Bat, SwingInput
 from ...batting_engine.batters import BatterInstanceManager, InGameBatterRatings
+from ...batting_engine.contact import derive_fielding_rng
 from ..geometry import nearest_zone_name
 from ..game_logic.game_flow import ManagerOverrides
 from .pitch_context import PitchContext, CountSnapshot, PitchInput
@@ -66,9 +68,14 @@ class PendingPitch:
     pitcher_ratings: Dict[str, Any]
     score_diff: int
     inning: int
+    bat: Bat
     team_strategy: Optional[Any] = None
     flow_state: Optional[Any] = None
     manager_override: Optional[Any] = None
+    effective_approach: str = 'AUTO'
+    effective_override: Optional[Any] = None
+    cpu_reaction: Optional[BatterReaction] = None
+    cpu_swing_input: Optional[SwingInput] = None
 
 
 class PitchFlowOrchestrator:
@@ -141,6 +148,8 @@ class PitchFlowOrchestrator:
         defending_flow: Optional[Any] = None,
         batting_flow: Optional[Any] = None,
         manager_override: Optional[Any] = None,
+        batter_approach: str = 'AUTO',
+        await_human_input: bool = False,
     ) -> Dict[str, Any]:
         if self.has_pending:
             raise PitchFlowError(
@@ -148,6 +157,12 @@ class PitchFlowOrchestrator:
             )
         if self._phase is not PitchPhase.IDLE:
             self.reset()
+
+        effective_approach = (batter_approach or 'AUTO').upper()
+        if effective_approach not in VALID_APPROACHES:
+            raise PitchFlowError(
+                f"batter_approach must be one of {', '.join(VALID_APPROACHES)}"
+            )
 
         pitcher_hand = (
             'L'
@@ -253,6 +268,8 @@ class PitchFlowOrchestrator:
         )
 
         ratings = self._context.batter.ratings
+        bat = Bat.from_ratings(ratings)
+        bat_spec = bat.spec.to_dict()
 
         self._pending = PendingPitch(
             delivery=exec_delivery,
@@ -274,10 +291,43 @@ class PitchFlowOrchestrator:
             pitcher_ratings=dict(exec_delivery.get('adjusted_ratings') or {}),
             score_diff=int(score_diff or 0),
             inning=int(inning or 1),
+            bat=bat,
             team_strategy=batting_strategy,
             flow_state=batting_flow,
             manager_override=manager_override,
+            effective_approach=effective_approach,
+            effective_override=manager_override,
         )
+
+        cpu_swing_plan: Optional[Dict[str, Any]] = None
+        if isinstance(self.batter_controller, AIBatterController) and not await_human_input:
+            reaction_ctx = self._reaction_context(
+                self._pending, effective_approach, manager_override=manager_override
+            )
+            cpu_reaction = self.batter_controller.choose_reaction(reaction_ctx)
+            self._pending.cpu_reaction = cpu_reaction
+            cpu_swing_input = cpu_reaction.swing_input if cpu_reaction is not None else None
+            self._pending.cpu_swing_input = cpu_swing_input
+            if cpu_reaction is not None:
+                if cpu_swing_input is not None:
+                    cpu_swing_plan = {
+                        'should_swing': cpu_reaction.decision == 'SWING',
+                        'aim_x': cpu_swing_input.aim_x,
+                        'aim_y': cpu_swing_input.aim_y,
+                        'timing_offset_ms': cpu_swing_input.timing_offset_ms,
+                        'charge': cpu_swing_input.charge,
+                        'batter_side': bat.spec.batter_side,
+                    }
+                else:
+                    cpu_swing_plan = {
+                        'should_swing': cpu_reaction.decision == 'SWING',
+                        'aim_x': 0.0,
+                        'aim_y': 2.5,
+                        'timing_offset_ms': 0.0,
+                        'charge': 0.5,
+                        'batter_side': bat.spec.batter_side,
+                    }
+
         self._reaction = None
         self._activity = None
         self._phase = PitchPhase.THROWN
@@ -289,6 +339,8 @@ class PitchFlowOrchestrator:
             'context': self._context,
             'gameday_packet': self._context.gameday_packet,
             'pitch_details': self._context.pitch_details,
+            'bat_spec': bat_spec,
+            'cpu_swing_plan': cpu_swing_plan,
         }
 
     def _reaction_context(
@@ -342,6 +394,7 @@ class PitchFlowOrchestrator:
         batter_decision: Optional[str] = None,
         batter_approach: str = 'AUTO',
         contact: Optional[Dict[str, Any]] = None,
+        swing_input: Optional[Union[SwingInput, Dict[str, Any]]] = None,
         defense: Optional[Any] = None,
         manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
@@ -357,7 +410,14 @@ class PitchFlowOrchestrator:
 
         reaction: Optional[BatterReaction]
         context = None
-        if contact is not None:
+        resolved_swing_input: Optional[Union[SwingInput, Dict[str, Any]]] = None
+        if swing_input is not None:
+            # Explicit human swing_input always represents a swing.
+            decision = 'SWING'
+            self._validate(decision, approach)
+            reaction = BatterReaction.explicit(decision, approach)
+            resolved_swing_input = swing_input
+        elif contact is not None:
             # A physical contact report is always a player swing.
             decision = 'SWING'
             self._validate(decision, approach)
@@ -366,16 +426,43 @@ class PitchFlowOrchestrator:
             decision = str(batter_decision).upper()
             self._validate(decision, approach)
             reaction = BatterReaction.explicit(decision, approach)
+            if decision == 'SWING':
+                if pending.cpu_swing_input is not None:
+                    resolved_swing_input = pending.cpu_swing_input
+                else:
+                    from ...batting_engine.ai_swing import CpuSwingPlanner
+
+                    swing_rng = derive_fielding_rng(self.rng)
+                    resolved_swing_input = CpuSwingPlanner(
+                        pending.ratings, pending.bat, rng=swing_rng
+                    ).plan_swing(
+                        pending.delivery,
+                        actual_zone_name=pending.actual_zone_name,
+                        balls=pending.balls,
+                        strikes=pending.strikes,
+                        approach_mode=approach,
+                        pitcher_hand=pending.pitcher_hand,
+                    )
         else:
             reaction = None
 
         self._phase = PitchPhase.PLATE_CROSSED
 
         if reaction is None:
-            context = self._reaction_context(
-                pending, approach, manager_override=manager_override
+            effective_override = ManagerOverrides.merge(
+                pending.manager_override, manager_override
             )
-            reaction = self.batter_controller.choose_reaction(context)
+            override_mismatch = (
+                approach != pending.effective_approach
+                or effective_override != pending.effective_override
+            )
+            if pending.cpu_reaction is not None and not override_mismatch:
+                reaction = pending.cpu_reaction
+            else:
+                context = self._reaction_context(
+                    pending, approach, manager_override=manager_override
+                )
+                reaction = self.batter_controller.choose_reaction(context)
         if reaction is None:
             self._phase = PitchPhase.AWAITING_REACTION
             return {
@@ -392,7 +479,13 @@ class PitchFlowOrchestrator:
             self._phase = PitchPhase.THROWN
             raise
         self._phase = PitchPhase.REACTION_LOCKED
-        return self._resolve_contact(pending, reaction, contact=contact, defense=defense)
+        return self._resolve_contact(
+            pending,
+            reaction,
+            contact=contact,
+            swing_input=resolved_swing_input,
+            defense=defense,
+        )
 
     def submit_reaction(
         self, decision: str, approach: str = 'AUTO'
@@ -414,6 +507,7 @@ class PitchFlowOrchestrator:
         pending: PendingPitch,
         reaction: BatterReaction,
         contact: Optional[Dict[str, Any]] = None,
+        swing_input: Optional[Union[SwingInput, Dict[str, Any]]] = None,
         defense: Optional[Any] = None,
     ) -> Dict[str, Any]:
         try:
@@ -432,6 +526,7 @@ class PitchFlowOrchestrator:
                 pitcher_hand=pending.pitcher_hand,
                 reaction=reaction,
                 contact=contact,
+                swing_input=swing_input,
                 defense=defense,
             )
         except Exception:
