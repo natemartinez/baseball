@@ -13,6 +13,7 @@ import type {
   SwapLineupRequest,
   SwapRotationRequest,
   SwingContactReport,
+  SwingInputPayload,
   ApiErrorResponse,
   TeamsResponse,
   TeamRosterResponse,
@@ -225,11 +226,13 @@ export class HttpGameService implements IGameService {
     batterDecision?: BatterDecision;
     batterApproach?: string;
     contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
   }): Promise<PitchResolveResponse> {
     const body: ResolvePitchRequest = {};
     if (options?.batterDecision) body.batter_decision = options.batterDecision;
     if (options?.batterApproach) body.batter_approach = options.batterApproach;
     if (options?.contact) body.contact = options.contact;
+    if (options?.swingInput) body.swing_input = options.swingInput;
     const res = await this.post<PitchResolveResponse>(
       'api/practice/pitch/resolve',
       body,
@@ -254,11 +257,13 @@ export class HttpGameService implements IGameService {
     batterDecision?: BatterDecision,
     batterApproach?: string,
     contact?: SwingContactReport,
+    swingInput?: SwingInputPayload,
   ): Promise<PitchResolveResponse> {
     const body: ResolvePitchRequest = {};
     if (batterDecision) body.batter_decision = batterDecision;
     if (batterApproach) body.batter_approach = batterApproach;
     if (contact) body.contact = contact;
+    if (swingInput) body.swing_input = swingInput;
     const res = await this.post<PitchResolveResponse>('api/pitch/resolve', body);
     this.ensureStrategyIntent(res.game_state);
     if (res.pitch_details) {

@@ -11,12 +11,10 @@
     "test": "node --experimental-transform-types --loader ./scripts/test-loader.mjs --test"
   },
   "dependencies": {
-    "@dimforge/rapier3d-compat": "^0.19.2",
     "@react-navigation/native": "^7.0.0",
     "@react-navigation/native-stack": "^7.0.0",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
-    "@react-three/rapier": "^2.2.0",
     "expo": "^58.0.0",
     "expo-asset": "~58.0.20",
     "expo-constants": "~58.0.15",

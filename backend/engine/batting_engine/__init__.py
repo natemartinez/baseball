@@ -14,18 +14,23 @@ from .batter_info import (
     normalize_hot_zones,
     normalize_traits,
 )
-from .engine import BattingEngine, BatterActivity
 from .swing_decision import BatterStrategy, SwingEvaluation
-from .contact import ContactResolver
+from .bat import Bat, BatContactResult, BatSpec, SwingInput
+from .ai_swing import CpuSwingPlanner
+from .engine import BattingEngine, BatterActivity
 
 __all__ = [
+    'Bat',
+    'BatContactResult',
+    'BatSpec',
     'BattingEngine',
     'BatterActivity',
     'BatterStrategy',
+    'CpuSwingPlanner',
     'SwingEvaluation',
+    'SwingInput',
     'BatterInstanceManager',
     'InGameBatterRatings',
-    'ContactResolver',
     'DEFAULT_BATTER_ZONES',
     'DEFAULT_BATTER_RATINGS',
     'LEAGUE_AVG_SLG',

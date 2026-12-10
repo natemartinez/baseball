@@ -1,11 +1,11 @@
 /**
- * Shared pitch-flight path used by the visual pitch ball and the Rapier ball.
+ * Shared pitch-flight path used by the visual pitch ball and backend Bat solver.
  *
  * The formula is the existing PitchVisualizer quadratic break model:
  * horizontal position is linear-to-target plus pfx·t², vertical is gravity
  * plus IVB·t², and depth is linear to the plate. `pfx[0]` is already resolved
  * into scene-space X for the pitcher's hand. Keeping one implementation
- * ensures the physics ball and the existing renderer cannot diverge.
+ * ensures the backend Bat solver and the existing renderer cannot diverge.
  */
 const GRAVITY = 32.174;
 

@@ -101,6 +101,48 @@ export interface SwingContactReport {
   timing_offset_ms?: number;
 }
 
+/** Tapered cylinder segment along the bat from the handle. */
+export interface BatSection {
+  offset: number;
+  length: number;
+  radiusStart: number;
+  radiusEnd: number;
+}
+
+/** Physical and timing profile of the active batter's bat from the backend. */
+export interface BatSpec {
+  batter_side: 'L' | 'R';
+  bat_length_ft: number;
+  sweet_spot_ft: number;
+  contact_angle_rad: number;
+  swing_speed_factor: number;
+  restitution_base?: number;
+  restitution_sweet?: number;
+  contact_tolerance_ft?: number;
+  sweep_s: number;
+  dwell_s: number;
+  follow_s: number;
+  sections: BatSection[];
+}
+
+/** Pre-planned CPU swing parameters returned with a thrown pitch. */
+export interface CpuSwingPlan {
+  should_swing: boolean;
+  aim_x: number;
+  aim_y: number;
+  timing_offset_ms: number;
+  charge: number;
+  batter_side: 'L' | 'R';
+}
+
+/** Player or AI swing input sent to resolve a pitch. */
+export interface SwingInputPayload {
+  aim_x: number;
+  aim_y: number;
+  timing_offset_ms: number;
+  charge: number;
+}
+
 export type PitchIntent = 'STRIKE' | 'CHASE' | 'WASTE';
 
 export type CommandQuality =
@@ -396,6 +438,8 @@ export interface PitchThrowResponse {
   pitch_details: PitchDetails;
   game_state: GameState;
   gameday_packet?: Gameday2DPitchPacket;
+  bat_spec?: BatSpec;
+  cpu_swing_plan?: CpuSwingPlan | null;
   pitch?: PitchDetails;
   game?: GameState;
 }
@@ -519,6 +563,7 @@ export interface ResolvePitchRequest {
   batter_decision?: BatterDecision;
   batter_approach?: string;
   contact?: SwingContactReport;
+  swing_input?: SwingInputPayload;
 }
 
 export interface SwapLineupRequest {

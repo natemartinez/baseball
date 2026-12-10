@@ -1,4 +1,3 @@
-from .contact import ContactResolver
 from .contact_outcome import (
     FIELDERS,
     FOUL_LINE_DEG,
@@ -11,7 +10,6 @@ from .contact_outcome import (
 )
 
 __all__ = [
-    'ContactResolver',
     'FIELDERS',
     'FOUL_LINE_DEG',
     'PARK_FENCE_CENTER_FT',
@@ -21,4 +19,3 @@ __all__ = [
     'fielder_for_ground_path',
     'resolve_contact_outcome',
 ]
-

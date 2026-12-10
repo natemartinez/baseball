@@ -8,6 +8,7 @@ import type {
   PitchThrowResponse,
   ResolvedPitchDetails,
   SwingContactReport,
+  SwingInputPayload,
   TeamLineup,
   TeamRotation,
   ApiErrorResponse,
@@ -280,6 +281,7 @@ export interface GameActions {
     batterDecision?: BatterDecision;
     batterApproach?: string;
     contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
   }): Promise<void>;
   revealPitch(): void;
   beginBattedBall(): void;
@@ -871,6 +873,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
     batterDecision?: BatterDecision;
     batterApproach?: string;
     contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
   }) {
     const { pendingThrow, pitchPhase, battingDrill } = get();
     if (!pendingThrow || pitchPhase !== 'IN_FLIGHT') return;
@@ -881,11 +884,13 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
             batterDecision: options?.batterDecision,
             batterApproach: options?.batterApproach,
             contact: options?.contact,
+            swingInput: options?.swingInput,
           })
         : await api.resolvePitch(
             options?.batterDecision,
             options?.batterApproach,
             options?.contact,
+            options?.swingInput,
           );
       set({ pendingResolution: result, pitchPhase: 'REACTING' });
     } catch (err: unknown) {

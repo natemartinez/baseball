@@ -68,9 +68,13 @@ def test_canonical_imports_resolve():
     import backend.engine.batting_engine.batter_info as be_info
     import backend.engine.batting_engine.swing_decision as be_swing
     import backend.engine.batting_engine.contact as be_contact
+    import backend.engine.batting_engine.bat as be_bat
+    import backend.engine.batting_engine.ai_swing as be_ai
     assert be_info.BatterInstanceManager is not None
     assert be_swing.BatterStrategy is not None
-    assert be_contact.ContactResolver is not None
+    assert be_contact.resolve_contact_outcome is not None
+    assert be_bat.Bat is not None
+    assert be_ai.CpuSwingPlanner is not None
 
     # Game engine subpackages are regular packages
     import backend.engine.game_engine.physics as ge_phys

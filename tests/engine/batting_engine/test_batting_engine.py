@@ -20,13 +20,15 @@ if str(ROOT_DIR) not in sys.path:
 from backend.api.app import create_app
 from backend.database.db import get_player
 from backend.engine.batting_engine import (
+    Bat,
     BattingEngine,
     BatterActivity,
     BatterInstanceManager,
     BatterStrategy,
-    ContactResolver,
+    CpuSwingPlanner,
     DEFAULT_BATTER_ZONES,
     InGameBatterRatings,
+    SwingInput,
     normalize_hot_zones,
 )
 from backend.engine.game_engine import GameEngine
@@ -156,39 +158,43 @@ def test_vision_and_count_change_swing_probability():
 
 
 def test_whiff_and_exit_velocity_follow_ratings_and_pitch_quality():
-    weak_batter = ContactResolver(_ratings(contact=40), rng=random.Random(3))
-    strong_batter = ContactResolver(_ratings(contact=95), rng=random.Random(3))
-    weak_whiff = weak_batter._whiff_probability(
-        zone_category='SHADOW', is_strike=True, pitch_category='Fastball',
-        velocity=95.0, movement=12.0, pitch_effectiveness=45.0,
-        balls=0, strikes=0, approach_mode='AUTO',
+    weak_ratings = _ratings(contact=40)
+    strong_ratings = _ratings(contact=95)
+    weak_planner = CpuSwingPlanner(weak_ratings, Bat.from_ratings(weak_ratings), rng=random.Random(3))
+    strong_planner = CpuSwingPlanner(strong_ratings, Bat.from_ratings(strong_ratings), rng=random.Random(3))
+
+    fastball = _delivery(
+        category='SHADOW', is_strike=True, pitch_category='Fastball',
+        velocity=95.0, effectiveness=45.0,
     )
-    strong_whiff = strong_batter._whiff_probability(
-        zone_category='SHADOW', is_strike=True, pitch_category='Fastball',
-        velocity=95.0, movement=12.0, pitch_effectiveness=45.0,
-        balls=0, strikes=0, approach_mode='AUTO',
+    breaking = _delivery(
+        category='SHADOW', is_strike=True, pitch_category='Breaking',
+        velocity=84.0, effectiveness=75.0,
     )
-    breaking_whiff = strong_batter._whiff_probability(
-        zone_category='SHADOW', is_strike=True, pitch_category='Breaking',
-        velocity=84.0, movement=25.0, pitch_effectiveness=75.0,
-        balls=0, strikes=0, approach_mode='AUTO',
-    )
+    breaking['horizontal_break_in'] = 14.0
+    breaking['induced_vertical_break_in'] = -8.0
+
+    weak_whiff = weak_planner.compute_tier_probabilities(fastball)['WHIFF']
+    strong_whiff = strong_planner.compute_tier_probabilities(fastball)['WHIFF']
+    breaking_whiff = strong_planner.compute_tier_probabilities(breaking)['WHIFF']
     assert strong_whiff < weak_whiff
     assert breaking_whiff > strong_whiff
 
     def average_ev(power):
-        resolver = ContactResolver(_ratings(power=power), rng=random.Random(11))
+        ratings = _ratings(power=power)
+        bat = Bat.from_ratings(ratings)
+        planner = CpuSwingPlanner(ratings, bat, rng=random.Random(11))
+        heart_fb = _delivery(category='HEART', is_strike=True, velocity=95.0, effectiveness=80.0)
         values = []
-        for _ in range(250):
-            result = resolver._resolve_batted_ball(
-                actual_zone_name='heart',
-                pitch_name='4-Seam Fastball',
-                pitch_category='Fastball',
-                velocity=95.0,
-                realized_x=0.0,
-                realized_z=2.5,
-            )
-            values.append(result['exit_velocity_mph'])
+        for _ in range(150):
+            swing = planner.plan_swing(heart_fb, actual_zone_name='heart')
+            result = bat.resolve_swing(heart_fb, swing, actual_zone_name='heart')
+            if (
+                result.contacted
+                and result.exit_velocity_mph is not None
+                and abs(result.spray_angle_deg or 0.0) <= 45.0
+            ):
+                values.append(result.exit_velocity_mph)
         return sum(values) / len(values)
 
     assert average_ev(99) > average_ev(45) + 3.0
@@ -386,9 +392,13 @@ def test_two_phase_api_ordering_and_conflicts():
     assert missing.status_code == 409
 
 
-def test_contact_resolver_ground_ball_produces_realistic_infield_out():
-    ratings = _ratings(contact=80.0, power=70.0, vision=75.0, speed=70.0)
-    resolver = ContactResolver(ratings, rng=random.Random(42))
+def test_bat_ground_ball_produces_realistic_infield_out():
+    batter = Player(
+        name='Grounder Tester',
+        id=98,
+        ratings={'power': 70, 'contact': 80, 'vision': 75, 'speed': 70},
+        zones={},
+    )
     delivery = {
         'selected_pitch': 'Sinker',
         'pitch_category': 'Fastball',
@@ -401,10 +411,77 @@ def test_contact_resolver_ground_ball_produces_realistic_infield_out():
         'is_strike': True,
         'pitch_effectiveness': 85.0,
     }
-    result = resolver.resolve(delivery, actual_zone_name='ZONE_8')
-    assert result['is_in_play'] is True
-    if result['launch_angle_deg'] is not None and result['launch_angle_deg'] < 10.0:
-        assert result['batted_ball'] is not None
-        assert result['batted_ball']['distance_ft'] >= 60.0
-        assert result['call'] in ('IN_PLAY_OUT', 'SINGLE')
+    # Aim slightly above the ball center to drive it downward as a ground ball.
+    swing = SwingInput(aim_x=0.1, aim_y=1.90, timing_offset_ms=0.0, charge=0.75)
+    activity = BattingEngine(batter, delivery, rng=random.Random(42)).resolve(
+        balls=0,
+        strikes=0,
+        outs=0,
+        runners=(False, False, False),
+        situation='NEUTRAL',
+        actual_zone_name='heart',
+        swing_input=swing,
+    )
+    assert activity.is_in_play is True
+    assert activity.launch_angle_deg is not None and activity.launch_angle_deg < 10.0
+    assert activity.batted_ball is not None
+    assert activity.batted_ball['distance_ft'] >= 60.0
+    assert activity.call in ('IN_PLAY_OUT', 'SINGLE')
+
+
+def test_batting_engine_accepts_swing_input_dict_and_rejects_invalid():
+    batter = Player(
+        name='Interactive Tester',
+        id=97,
+        ratings={'power': 80, 'contact': 80, 'vision': 80, 'speed': 65},
+        zones={},
+    )
+    delivery = _delivery(category='HEART', is_strike=True)
+    kwargs = dict(
+        balls=0,
+        strikes=0,
+        outs=0,
+        runners=(False, False, False),
+        situation='NEUTRAL',
+        actual_zone_name='heart',
+    )
+    hit_act = BattingEngine(batter, delivery, rng=random.Random(1)).resolve(
+        **kwargs,
+        swing_input={'aim_x': 0.0, 'aim_y': 2.45, 'timing_offset_ms': 0.0, 'charge': 0.8},
+    )
+    assert hit_act.decision == 'SWING'
+    assert hit_act.call != 'SWINGING_STRIKE'
+
+    bad_act = BattingEngine(batter, delivery, rng=random.Random(1)).resolve(
+        **kwargs,
+        swing_input={'aim_x': float('nan'), 'aim_y': 2.5},
+    )
+    assert bad_act.decision == 'SWING'
+    assert bad_act.call == 'SWINGING_STRIKE'
+
+
+def test_batting_engine_explicit_swing_reaction_preserves_caller_rng_stream():
+    from backend.engine.game_engine.orchestration.controllers import BatterReaction
+
+    batter = Player(
+        name='Explicit Swing Tester',
+        id=96,
+        ratings={'power': 75, 'contact': 75, 'vision': 75, 'speed': 65},
+        zones={},
+    )
+    delivery = _delivery(category='HEART', is_strike=True)
+    caller_rng = random.Random(2026)
+    ref_rng = random.Random(2026)
+
+    act = BattingEngine(batter, delivery, rng=caller_rng).resolve(
+        balls=0,
+        strikes=0,
+        outs=0,
+        runners=(False, False, False),
+        situation='NEUTRAL',
+        actual_zone_name='heart',
+        reaction=BatterReaction.explicit('SWING'),
+    )
+    assert act.decision == 'SWING'
+    assert caller_rng.random() == ref_rng.random()
 

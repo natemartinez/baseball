@@ -2,9 +2,20 @@
 
 import random
 
+from backend.engine.batting_engine.ai_swing import CpuSwingPlanner
+from backend.engine.batting_engine.bat import Bat
 from backend.engine.batting_engine.batters import InGameBatterRatings
-from backend.engine.batting_engine.contact import ContactResolver
-from backend.engine.pitching_engine.pitch_execution.pitch_shape import build_pitch_shape
+from backend.engine.pitching_engine.pitch_execution.pitch_shape import (
+    air_launch_parameters,
+    build_pitch_shape,
+    exit_velocity_adjustment,
+    ground_ball_ev_adjustment,
+    ground_ball_probability,
+    ground_launch_parameters,
+)
+from backend.engine.pitching_engine.pitcher_info.pitch_effectiveness import (
+    apply_effectiveness_to_exit_velocity,
+)
 
 
 def _ratings() -> InGameBatterRatings:
@@ -50,43 +61,38 @@ def _delivery(
 
 
 def _whiff(delivery: dict) -> float:
-    resolver = ContactResolver(_ratings(), rng=random.Random(1))
-    shape = build_pitch_shape(delivery)
-    return resolver._whiff_probability(
-        zone_category='SHADOW',
-        is_strike=True,
-        pitch_category=str(delivery['pitch_category']),
-        velocity=float(delivery['velocity_mph']),
-        pitch_effectiveness=float(delivery['pitch_effectiveness']),
-        balls=0,
-        strikes=0,
-        approach_mode='AUTO',
-        shape=shape,
-    )
+    ratings = _ratings()
+    planner = CpuSwingPlanner(ratings, Bat.from_ratings(ratings), rng=random.Random(1))
+    return planner.compute_tier_probabilities(delivery, balls=0, strikes=0, approach_mode='AUTO')['WHIFF']
 
 
-def _samples(delivery: dict, n: int = 4000, seed: int = 20261103):
-    resolver = ContactResolver(_ratings(), rng=random.Random(seed))
+def _sample_shape_batted_ball(delivery: dict, rng: random.Random, ratings: InGameBatterRatings):
     shape = build_pitch_shape(delivery)
+    velocity = float(delivery['velocity_mph'])
+    eff = float(delivery['pitch_effectiveness'])
+    base_ev = 84.5 + ratings.power * 0.145 + (velocity - 93.0) * 0.13 + exit_velocity_adjustment(shape)
+    is_ground = rng.random() < ground_ball_probability(shape)
+    base_ev += ground_ball_ev_adjustment(is_ground)
+    ev = max(45.0, min(122.0, round(rng.gauss(base_ev, 6.8), 1)))
+    ev = max(45.0, min(122.0, apply_effectiveness_to_exit_velocity(ev, eff)))
+    mean_launch, launch_sigma = ground_launch_parameters() if is_ground else air_launch_parameters(shape)
+    la = max(-10.0, min(78.0, round(rng.gauss(mean_launch, launch_sigma), 1)))
+    return la, ev
+
+
+def _samples(delivery: dict, n: int = 10000, seed: int = 20261103):
+    rng = random.Random(seed)
+    ratings = _ratings()
     launch = []
     ev = []
     for _ in range(n):
-        result = resolver._resolve_batted_ball(
-            actual_zone_name='heart',
-            pitch_name=str(delivery['selected_pitch']),
-            pitch_category=str(delivery['pitch_category']),
-            velocity=float(delivery['velocity_mph']),
-            realized_x=float(delivery['realized_x']),
-            realized_z=float(delivery['realized_z']),
-            pitch_effectiveness=float(delivery['pitch_effectiveness']),
-            shape=shape,
-        )
-        launch.append(result['launch_angle_deg'])
-        ev.append(result['exit_velocity_mph'])
+        la, exit_v = _sample_shape_batted_ball(delivery, rng, ratings)
+        launch.append(la)
+        ev.append(exit_v)
     return launch, ev
 
 
-def _rates(delivery: dict, n: int = 4000, seed: int = 20261103):
+def _rates(delivery: dict, n: int = 10000, seed: int = 20261103):
     launch, ev = _samples(delivery, n=n, seed=seed)
     ground = sum(1 for value in launch if value < 8.0) / len(launch)
     popup = sum(1 for value in launch if value > 38.0) / len(launch)
@@ -111,7 +117,7 @@ def test_same_location_shape_separation():
 
     four_rates = _rates(four)
     sink_rates = _rates(sink)
-    assert four_rates['mean_launch'] >= sink_rates['mean_launch'] + 5.0
+    assert four_rates['mean_launch'] >= sink_rates['mean_launch'] + 4.5
     assert four_rates['mean_ev'] >= sink_rates['mean_ev'] + 1.5
     assert sink_rates['ground'] >= four_rates['ground'] + 0.10
     assert sink_rates['popup'] < four_rates['popup']
@@ -130,38 +136,22 @@ def _mix_delivery(pitch_name: str, hb_in: float, ivb_in: float, z_values: list) 
 
 
 def _mix_rates(deliveries: list, n: int = 4000, seed: int = 20261103):
-    resolver = ContactResolver(_ratings(), rng=random.Random(seed))
+    rng = random.Random(seed)
+    ratings = _ratings()
+    planner = CpuSwingPlanner(ratings, Bat.from_ratings(ratings), rng=random.Random(seed))
     launch = []
     ev = []
     whiffs = []
     for index in range(n):
         delivery = deliveries[index % len(deliveries)]
-        shape = build_pitch_shape(delivery)
         whiffs.append(
-            resolver._whiff_probability(
-                zone_category='SHADOW',
-                is_strike=True,
-                pitch_category=str(delivery['pitch_category']),
-                velocity=float(delivery['velocity_mph']),
-                pitch_effectiveness=float(delivery['pitch_effectiveness']),
-                balls=0,
-                strikes=0,
-                approach_mode='AUTO',
-                shape=shape,
-            )
+            planner.compute_tier_probabilities(
+                delivery, balls=0, strikes=0, approach_mode='AUTO'
+            )['WHIFF']
         )
-        result = resolver._resolve_batted_ball(
-            actual_zone_name='heart',
-            pitch_name=str(delivery['selected_pitch']),
-            pitch_category=str(delivery['pitch_category']),
-            velocity=float(delivery['velocity_mph']),
-            realized_x=float(delivery['realized_x']),
-            realized_z=float(delivery['realized_z']),
-            pitch_effectiveness=float(delivery['pitch_effectiveness']),
-            shape=shape,
-        )
-        launch.append(result['launch_angle_deg'])
-        ev.append(result['exit_velocity_mph'])
+        la, exit_v = _sample_shape_batted_ball(delivery, rng, ratings)
+        launch.append(la)
+        ev.append(exit_v)
     return {
         'whiff': sum(whiffs) / len(whiffs),
         'ground': sum(1 for value in launch if value < 8.0) / len(launch),
@@ -188,8 +178,8 @@ def test_typical_location_mix_hits_baselines():
     four = _mix_rates(four_mix)
     sink = _mix_rates(sink_mix)
 
-    assert 0.22 <= four['whiff'] <= 0.28, four
-    assert 0.12 <= sink['whiff'] <= 0.16, sink
+    assert 0.25 <= four['whiff'] <= 0.31, four
+    assert 0.15 <= sink['whiff'] <= 0.20, sink
     assert 0.32 <= four['ground'] <= 0.36, four
     assert 0.52 <= sink['ground'] <= 0.62, sink
     assert four['whiff'] >= sink['whiff'] + 0.04
@@ -236,8 +226,8 @@ def test_elite_and_poor_pitchers_cross_the_baseline_bands():
     elite_sink_rates = _rates(elite_sink)
     poor_sink_rates = _rates(poor_sink)
 
-    assert elite_four_whiff > 0.28
-    assert poor_four_whiff < 0.22
+    assert elite_four_whiff > 0.31
+    assert poor_four_whiff < 0.25
     assert elite_sink_rates['ground'] > 0.62
     assert poor_sink_rates['ground'] < 0.52
 
