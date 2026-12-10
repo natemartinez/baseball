@@ -104,7 +104,11 @@ class ActivePitcherState:
             return batter.get('id') or batter.get('name') or 'unknown'
         return getattr(batter, 'id', None) or getattr(batter, 'name', None) or str(batter)
 
-    def prebake_lineup_game_plan(self, lineup: List[Any]) -> None:
+    def prebake_lineup_game_plan(
+        self,
+        lineup: List[Any],
+        team_strategy: Optional[Any] = None,
+    ) -> None:
         """
         Pre-computes and caches matchup plans for all batters in the opposing lineup.
         """
@@ -114,10 +118,14 @@ class ActivePitcherState:
             if b:
                 key = self._batter_key(b)
                 self.game_plan[key] = evaluate_platoon_and_arsenal(
-                    self.pitcher, b, self.arsenal
+                    self.pitcher, b, self.arsenal, team_strategy=team_strategy
                 )
 
-    def get_matchup_plan(self, batter: Any) -> Any:
+    def get_matchup_plan(
+        self,
+        batter: Any,
+        team_strategy: Optional[Any] = None,
+    ) -> Any:
         """
         Retrieves cached matchup plan or evaluates on demand.
         """
@@ -126,7 +134,7 @@ class ActivePitcherState:
             from ..pitch_selection.matchup import evaluate_platoon_and_arsenal
 
             self.game_plan[key] = evaluate_platoon_and_arsenal(
-                self.pitcher, batter, self.arsenal
+                self.pitcher, batter, self.arsenal, team_strategy=team_strategy
             )
         return self.game_plan[key]
 

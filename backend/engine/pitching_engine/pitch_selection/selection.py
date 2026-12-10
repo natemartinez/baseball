@@ -41,6 +41,7 @@ class PitchSelection:
     recommended_zone: str
     target_intent: TargetIntent
     pitch_intent: Optional[str] = None
+    team_adjustments: Optional[Dict[str, Any]] = None
 
 
 def _value_from_player(player: Any, *keys: str) -> Any:
@@ -113,6 +114,9 @@ def select_pitch(
     double_play_situation: bool = False,
     rng=None,
     pitch_sequence: Optional[List[Dict[str, Any]]] = None,
+    team_strategy: Optional[Any] = None,
+    flow_state: Optional[Any] = None,
+    manager_override: Optional[Any] = None,
 ) -> PitchSelection:
     """
     Resolves who selects the pitch, the concrete pitch, and the target intent.
@@ -134,7 +138,13 @@ def select_pitch(
             "selection_mode 'user' requires a pitch_name"
         )
 
-    normalized_intent = normalize_pitch_intent(pitch_intent)
+    effective_pitch_intent = pitch_intent
+    if effective_pitch_intent is None and manager_override is not None:
+        override_intent = getattr(manager_override, 'pitch_intent', None)
+        if override_intent:
+            effective_pitch_intent = override_intent
+
+    normalized_intent = normalize_pitch_intent(effective_pitch_intent)
 
     # Resolve recent pitches and prior pitch target details from pitch_sequence if available
     effective_recent = recent_pitches
@@ -161,6 +171,9 @@ def select_pitch(
             situation=situation,
             recent_pitches=effective_recent,
             double_play_situation=double_play_situation,
+            team_strategy=team_strategy,
+            flow_state=flow_state,
+            manager_override=manager_override,
         )
         selected_pitch_name = strat_result['selected_pitch']
         selected_pitch = arsenal.get(selected_pitch_name)
@@ -176,6 +189,9 @@ def select_pitch(
             situation=situation,
             recent_pitches=effective_recent,
             double_play_situation=double_play_situation,
+            team_strategy=team_strategy,
+            flow_state=flow_state,
+            manager_override=manager_override,
         )
         selected_pitch_name = selected_pitch.name
         velocity_mph = float(selected_pitch.velocity_mph)
@@ -218,4 +234,5 @@ def select_pitch(
         recommended_zone=strat_result['recommended_zone'],
         target_intent=target,
         pitch_intent=normalized_intent,
+        team_adjustments=strat_result.get('team_adjustments'),
     )

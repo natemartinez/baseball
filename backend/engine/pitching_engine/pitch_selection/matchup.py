@@ -9,6 +9,7 @@ to establish an authoritative, pre-baked game plan.
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from ...game_engine.game_logic.game_flow import _normalize_pitch_category
 from ..pitcher_info.pitch_objects import PITCH_CATEGORIES, PitchArsenal
 
 
@@ -49,12 +50,15 @@ class BatterMatchupPlan:
     cold_zones: List[str]
     hot_zones: List[str]
     recommended_attack_zone: str
+    baked_team_abbr: Optional[str] = None
 
 
 def evaluate_platoon_and_arsenal(
     pitcher: Any,
     batter: Any,
     arsenal: Optional[PitchArsenal] = None,
+    *,
+    team_strategy: Optional[Any] = None,
 ) -> BatterMatchupPlan:
     """
     Evaluates the platoon splits, repertoire multipliers, and target attack zones
@@ -92,6 +96,18 @@ def evaluate_platoon_and_arsenal(
     putaway_scores: Dict[str, float] = {}
     grounder_scores: Dict[str, float] = {}
 
+    analytics = getattr(team_strategy, 'analytics', None) if team_strategy is not None else None
+    platoon_strictness = (
+        float(getattr(analytics, 'platoon_strictness', 1.0))
+        if analytics is not None
+        else 1.0
+    )
+    cat_multipliers = (
+        getattr(analytics, 'pitch_category_multipliers', None) or {}
+        if analytics is not None
+        else {}
+    )
+
     for p in raw_pitches:
         p_name = p.get('pitch') or p.get('name') or '4-Seam Fastball'
         category = p.get('category') or PITCH_CATEGORIES.get(p_name, 'Fastball')
@@ -105,21 +121,27 @@ def evaluate_platoon_and_arsenal(
         else:
             w = float(p.get('usage_pct') or 0.25)
             # Apply tactical platoon modifiers
+            platoon_mult = 1.0
             if is_same_hand:
                 # Same-handed: breaking pitches moving away have high whiff/chase
                 if 'BREAKING' in cat_upper or 'SLIDER' in p_name.upper() or 'SWEEPER' in p_name.upper():
-                    w *= 1.25
+                    platoon_mult = 1.25
                 elif 'OFFSPEED' in cat_upper or 'CHANGEUP' in p_name.upper():
-                    w *= 0.85
+                    platoon_mult = 0.85
             else:
                 # Opposite-handed: offspeed fading away or backfoot cutters dominate
                 if 'OFFSPEED' in cat_upper or 'CHANGEUP' in p_name.upper() or 'SPLITTER' in p_name.upper():
-                    w *= 1.30
+                    platoon_mult = 1.30
                 elif 'SWEEPER' in p_name.upper():
                     # Sweeper running into opposite-hand bat path carries higher home run risk
-                    w *= 0.75
+                    platoon_mult = 0.75
                 elif 'CUTTER' in p_name.upper() or 'FASTBALL' in cat_upper:
-                    w *= 1.10
+                    platoon_mult = 1.10
+
+            if platoon_mult != 1.0:
+                if team_strategy is not None:
+                    platoon_mult = max(0.1, 1.0 + (platoon_mult - 1.0) * platoon_strictness)
+                w *= platoon_mult
 
         # Incorporate Statcast metrics if present
         statcast = p.get('statcast') or {}
@@ -129,6 +151,10 @@ def evaluate_platoon_and_arsenal(
 
         if stuff > 120:
             w *= 1.10
+
+        if cat_multipliers:
+            cat_title = _normalize_pitch_category(category)
+            w *= float(cat_multipliers.get(cat_title, 1.0))
 
         pitch_weights[p_name] = max(0.05, round(w, 3))
         putaway_scores[p_name] = whiff * (1.2 if is_same_hand and 'BREAKING' in cat_upper else 1.0)
@@ -174,6 +200,12 @@ def evaluate_platoon_and_arsenal(
                 attack_zone = cz
                 break
 
+    baked_team_abbr = (
+        (getattr(team_strategy, 'team_abbr', None) or '__BAKED__')
+        if team_strategy is not None
+        else None
+    )
+
     return BatterMatchupPlan(
         batter_id=b_id,
         batter_name=b_name,
@@ -187,4 +219,5 @@ def evaluate_platoon_and_arsenal(
         cold_zones=cold_zones,
         hot_zones=hot_zones,
         recommended_attack_zone=attack_zone,
+        baked_team_abbr=baked_team_abbr,
     )

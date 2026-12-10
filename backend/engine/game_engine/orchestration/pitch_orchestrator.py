@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ...batting_engine.engine import BatterActivity
 from ...batting_engine.batters import BatterInstanceManager, InGameBatterRatings
 from ..geometry import nearest_zone_name
+from ..game_logic.game_flow import ManagerOverrides
 from .pitch_context import PitchContext, CountSnapshot, PitchInput
 from .packet_builder import build_gameday_packet, build_pitch_details
 
@@ -65,6 +66,9 @@ class PendingPitch:
     pitcher_ratings: Dict[str, Any]
     score_diff: int
     inning: int
+    team_strategy: Optional[Any] = None
+    flow_state: Optional[Any] = None
+    manager_override: Optional[Any] = None
 
 
 class PitchFlowOrchestrator:
@@ -132,6 +136,11 @@ class PitchFlowOrchestrator:
         pitch_effectiveness: Optional[float] = None,
         delivery: Optional[Dict[str, Any]] = None,
         context: Optional[PitchContext] = None,
+        defending_strategy: Optional[Any] = None,
+        batting_strategy: Optional[Any] = None,
+        defending_flow: Optional[Any] = None,
+        batting_flow: Optional[Any] = None,
+        manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         if self.has_pending:
             raise PitchFlowError(
@@ -188,7 +197,9 @@ class PitchFlowOrchestrator:
             # initializer is still running.
             from ...pitching_engine import PitchingEngine
 
-            pitching_engine = PitchingEngine(pitcher, batter, rng=self.rng)
+            pitching_engine = PitchingEngine(
+                pitcher, batter, rng=self.rng, team_strategy=defending_strategy
+            )
             exec_delivery = pitching_engine.execute_pitch(
                 balls=balls,
                 strikes=strikes,
@@ -207,6 +218,9 @@ class PitchFlowOrchestrator:
                 timing_label=timing_label,
                 pitch_effectiveness=pitch_effectiveness,
                 pitch_sequence=pitch_sequence,
+                team_strategy=defending_strategy,
+                flow_state=defending_flow,
+                manager_override=manager_override,
             )
 
         self._context.delivery = exec_delivery
@@ -260,6 +274,9 @@ class PitchFlowOrchestrator:
             pitcher_ratings=dict(exec_delivery.get('adjusted_ratings') or {}),
             score_diff=int(score_diff or 0),
             inning=int(inning or 1),
+            team_strategy=batting_strategy,
+            flow_state=batting_flow,
+            manager_override=manager_override,
         )
         self._reaction = None
         self._activity = None
@@ -275,8 +292,14 @@ class PitchFlowOrchestrator:
         }
 
     def _reaction_context(
-        self, pending: PendingPitch, approach: str
+        self,
+        pending: PendingPitch,
+        approach: str,
+        manager_override: Optional[Any] = None,
     ) -> BatterReactionContext:
+        effective_override = ManagerOverrides.merge(
+            pending.manager_override, manager_override
+        )
         return BatterReactionContext(
             batter_id=getattr(pending.batter, 'id', None)
             if not isinstance(pending.batter, dict)
@@ -299,6 +322,9 @@ class PitchFlowOrchestrator:
             pitcher_ratings=pending.pitcher_ratings,
             score_diff=pending.score_diff,
             inning=pending.inning,
+            team_strategy=pending.team_strategy,
+            flow_state=pending.flow_state,
+            manager_override=effective_override,
         )
 
     @staticmethod
@@ -317,6 +343,7 @@ class PitchFlowOrchestrator:
         batter_approach: str = 'AUTO',
         contact: Optional[Dict[str, Any]] = None,
         defense: Optional[Any] = None,
+        manager_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         self._require(PitchPhase.THROWN)
         pending = self._pending
@@ -345,7 +372,9 @@ class PitchFlowOrchestrator:
         self._phase = PitchPhase.PLATE_CROSSED
 
         if reaction is None:
-            context = self._reaction_context(pending, approach)
+            context = self._reaction_context(
+                pending, approach, manager_override=manager_override
+            )
             reaction = self.batter_controller.choose_reaction(context)
         if reaction is None:
             self._phase = PitchPhase.AWAITING_REACTION

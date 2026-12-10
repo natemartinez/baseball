@@ -1,0 +1,62 @@
+{
+  "teams": {
+    "NYY": {
+      "team_abbr": "NYY",
+      "team_name": "New York Yankees",
+      "philosophy_label": "Power, Chase & Plate Discipline",
+      "analytics": {
+        "pitch_category_multipliers": {
+          "Fastball": 1.15,
+          "Breaking": 1.05,
+          "OffSpeed": 0.85
+        },
+        "zone_type_multipliers": {
+          "HOT_ZONE": 0.9,
+          "COLD_ZONE": 1.15,
+          "CHASE_ZONE": 1.25,
+          "NEUTRAL_ZONE": 1.0
+        },
+        "platoon_strictness": 1.1,
+        "chase_aggression": 1.2,
+        "plate_patience_logit": -0.25,
+        "shift_aggressiveness": 0.8,
+        "baserunning_aggression": 0.95
+      },
+      "manager": {
+        "aggression_when_behind": 1.15,
+        "momentum_sensitivity": 0.55,
+        "infield_in_bias": 0.45,
+        "no_doubles_bias": 0.5
+      }
+    },
+    "NYM": {
+      "team_abbr": "NYM",
+      "team_name": "New York Mets",
+      "philosophy_label": "Platoon Sequencing & Situational Defense",
+      "analytics": {
+        "pitch_category_multipliers": {
+          "Fastball": 0.85,
+          "Breaking": 1.2,
+          "OffSpeed": 1.25
+        },
+        "zone_type_multipliers": {
+          "HOT_ZONE": 0.92,
+          "COLD_ZONE": 1.12,
+          "CHASE_ZONE": 1.15,
+          "NEUTRAL_ZONE": 1.0
+        },
+        "platoon_strictness": 1.3,
+        "chase_aggression": 1.1,
+        "plate_patience_logit": -0.1,
+        "shift_aggressiveness": 0.6,
+        "baserunning_aggression": 1.1
+      },
+      "manager": {
+        "aggression_when_behind": 1.05,
+        "momentum_sensitivity": 0.85,
+        "infield_in_bias": 0.8,
+        "no_doubles_bias": 0.75
+      }
+    }
+  }
+}

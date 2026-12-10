@@ -13,7 +13,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
-import { useGameStore } from '../store/gameStore';
+import { useGameStore, runPreloadStep } from '../store/gameStore';
 import { ErrorEnvelopeBanner } from '../components/debug/ErrorEnvelopeBanner';
 import { ScoreboardControlsWidget } from '../components/hud/ScoreboardControlsWidget';
 import {
@@ -200,9 +200,32 @@ export function BaseballSimScreen() {
     })),
   );
 
+  const [isPreloading, setIsPreloading] = useState(true);
+  const [preloadStep, setPreloadStep] = useState(
+    'Pre-loading teams, rosters & strategy profiles...',
+  );
+  const [preloadError, setPreloadError] = useState<string | null>(null);
+
+  const handlePreload = useCallback(async () => {
+    setIsPreloading(true);
+    setPreloadError(null);
+    setPreloadStep('Pre-loading teams, rosters & strategy profiles...');
+    const result = await runPreloadStep(async () => {
+      await loadInitialState();
+      const state = useGameStore.getState();
+      if (state.loadingState === 'error' || (!state.gameState && state.errorMessage)) {
+        throw new Error(
+          state.errorMessage || 'Unable to connect to Flask backend on port 5050.',
+        );
+      }
+    });
+    setIsPreloading(result.isPreloading);
+    setPreloadError(result.preloadError);
+  }, [loadInitialState]);
+
   useEffect(() => {
-    loadInitialState();
-  }, []);
+    void handlePreload();
+  }, [handlePreload]);
 
   const [plateProjection, setPlateProjection] = useState<ProjectedPlatePosition | null>(null);
   const handlePlateProjected = useCallback((position: ProjectedPlatePosition) => {
@@ -620,27 +643,32 @@ export function BaseballSimScreen() {
     return null;
   }, [executionTelemetry]);
 
-  const isLoading = loadingState === 'loading' && !isPitching && !gameState;
+  const isLoading =
+    isPreloading || (loadingState === 'loading' && !isPitching && !gameState);
 
   if (isLoading) {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color={Colors.green} />
-        <Text style={styles.loadingText}>Initializing Simulation Engine...</Text>
+        <Text style={styles.loadingText}>
+          {isPreloading ? preloadStep : 'Initializing Simulation Engine...'}
+        </Text>
       </View>
     );
   }
 
-  if (!gameState && loadingState === 'error') {
+  if (preloadError || (!gameState && loadingState === 'error')) {
     return (
       <View style={styles.loadingContainer}>
         <Text style={styles.disconnectedTitle}>⚠️ Simulation Backend Offline</Text>
         <Text style={styles.disconnectedSubtitle}>
-          {errorMessage || 'Unable to connect to Flask backend on port 5050.'}
+          {preloadError ||
+            errorMessage ||
+            'Unable to connect to Flask backend on port 5050.'}
         </Text>
         <TouchableOpacity
           style={styles.reconnectBtn}
-          onPress={() => loadInitialState()}
+          onPress={() => void handlePreload()}
           activeOpacity={0.8}
         >
           <Text style={styles.reconnectBtnText}>🔄 RECONNECT TO BACKEND</Text>
