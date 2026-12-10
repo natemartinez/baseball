@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 import pytest
 
-from tests.conftest import ROOT_DIR
+ROOT_DIR = Path(__file__).resolve().parents[2]
 
 from backend.database.db import get_player, get_team_roster, init_db
 from backend.engine.models.player import Player

@@ -33,5 +33,11 @@ def _game(seed: int = 42, batter_id: int = 4) -> GameEngine:
 
 
 @pytest.fixture
+def make_game():
+    """Factory fixture returning a fresh GameEngine for a given seed/batter_id."""
+    return _game
+
+
+@pytest.fixture
 def standard_game() -> GameEngine:
     return _game(seed=42)
