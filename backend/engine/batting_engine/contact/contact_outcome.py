@@ -17,6 +17,7 @@ grounders in front of the plate are infield hits rather than automatic outs.
 """
 
 import math
+import random
 from typing import Any, Dict, Optional, Tuple
 
 from ...game_engine.fielding_logic import ActiveDefense
@@ -217,12 +218,31 @@ def _describe(
     return f'Out in {field} ({exit_velocity} MPH, {launch_angle}°).'
 
 
+def derive_fielding_rng(rng: Optional[Any]) -> Optional[Any]:
+    """
+    Derives an independent deterministic Random instance from a seeded Random's
+    internal state without consuming draws from the parent PRNG.
+    """
+    if rng is None or rng is random or not hasattr(rng, "getstate"):
+        return rng
+    state = rng.getstate()
+    state_words = state[1] if isinstance(state, (tuple, list)) and len(state) > 1 else ()
+    seed = 0x9E3779B9
+    for i, w in enumerate(state_words):
+        seed = (seed * 1315423911 + int(w) + i) & 0xFFFFFFFF
+    if isinstance(state, (tuple, list)) and len(state) > 2 and state[2] is not None:
+        for b in repr(state[2]).encode("ascii"):
+            seed = (seed * 1315423911 + b) & 0xFFFFFFFF
+    return random.Random(seed)
+
+
 def resolve_contact_outcome(
     exit_velocity_mph: Any,
     launch_angle_deg: Any,
     spray_angle_deg: Any,
     batter_speed: float = 75.0,
     defense: Optional[ActiveDefense] = None,
+    rng: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Classify a player-contact batted ball from its actual landing point.
@@ -278,6 +298,7 @@ def resolve_contact_outcome(
                 'fielding_type': 'FOUL',
                 'fielder_start': None,
                 'intercept_point': None,
+                'chase_speed_fps': None,
                 'throw': None,
                 'is_clean_hit': False,
                 'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),
@@ -307,6 +328,9 @@ def resolve_contact_outcome(
         hr_trace = None
         if trace is not None:
             hr_samples = generate_bounded_samples(motion, spray, motion['t_hang'], 20)
+            wall_x = fence * math.sin(math.radians(spray))
+            wall_y = fence * math.cos(math.radians(spray))
+            chaser = active_defense.nearest_fielder_to(wall_x, wall_y, outfield_only=True, by_eta=True)
             hr_trace = {
                 'exit_velocity_mph': round(ev, 1),
                 'launch_angle_deg': round(launch, 1),
@@ -319,11 +343,12 @@ def resolve_contact_outcome(
                 'sample_count': len(hr_samples),
                 'samples': hr_samples,
                 'fielded': False,
-                'fielder_id': None,
-                'fielder_name': None,
+                'fielder_id': chaser.position_id,
+                'fielder_name': chaser.player.name,
                 'fielding_type': 'HOME_RUN',
-                'fielder_start': None,
-                'intercept_point': None,
+                'fielder_start': [round(chaser.x, 2), round(chaser.y, 2)],
+                'intercept_point': [round(wall_x, 2), round(wall_y, 2), 0.0],
+                'chase_speed_fps': round(chaser.sprint_speed_fps, 2),
                 'throw': None,
                 'is_clean_hit': True,
                 'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),
@@ -344,7 +369,7 @@ def resolve_contact_outcome(
         }
 
     # 2. In-play defensive pursuit & intercept resolution
-    intercept = solve_defense_intercept(motion, spray, active_defense)
+    intercept = solve_defense_intercept(motion, spray, active_defense, rng=rng)
 
     is_airborne_catch = (
         launch >= 10.0
@@ -450,12 +475,13 @@ def resolve_contact_outcome(
             'fielder_id': intercept.fielder_id,
             'fielder_name': intercept.fielder_name,
             'fielding_type': intercept.fielding_type,
-            'fielder_start': list(intercept.fielder_start) if intercept.fielder_start else None,
+            'fielder_start': [round(intercept.fielder_start[0], 2), round(intercept.fielder_start[1], 2)] if intercept.fielder_start else None,
             'intercept_point': [
                 round(intercept.intercept_x, 2),
                 round(intercept.intercept_y, 2),
                 round(intercept.intercept_z, 2),
-            ] if intercept.fielded else None,
+            ],
+            'chase_speed_fps': intercept.chase_speed_fps,
             'throw': throw_data,
             'is_clean_hit': is_clean_hit,
             'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),

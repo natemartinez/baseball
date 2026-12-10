@@ -406,3 +406,275 @@ def test_foul_ball_trace_duration_and_landing_match_samples():
             math.hypot(last_sample[0], last_sample[1]), abs=0.5
         )
 
+
+def test_every_fair_in_play_call_emits_always_chase_telemetry():
+    from backend.engine.game_engine.fielding_logic import ActiveDefense
+    from backend.engine.models.player import Player
+
+    # 1. HOME_RUN: non-null chaser + wall intercept_point + chase_speed_fps, fielded=False, fielder_name=None
+    hr = resolve_contact_outcome(110.0, 30.0, 0.0)
+    assert hr is not None
+    assert hr['call'] == 'HOME_RUN'
+    assert hr['fielder_name'] is None
+    hr_trace = hr['batted_ball']
+    assert hr_trace['fielded'] is False
+    assert hr_trace['is_clean_hit'] is True
+    assert hr_trace['fielding_type'] == 'HOME_RUN'
+    assert hr_trace['fielder_id'] == 'CF'
+    assert hr_trace['fielder_name'] is not None
+    assert hr_trace['fielder_start'] is not None and len(hr_trace['fielder_start']) == 2
+    assert hr_trace['intercept_point'] == [0.0, 420.0, 0.0]
+    assert hr_trace['chase_speed_fps'] is not None and hr_trace['chase_speed_fps'] > 20.0
+
+    # 2. UNFIELDED wall/gap shot: non-null chaser + intercept_point + chase_speed_fps, fielded=False
+    slow_players = [
+        Player(name=f"Slow {pos}", position=pos, ratings={"speed": 10.0, "fielding": 10.0})
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF")
+    ]
+    slow_players.append(Player(name="Chaser RF", position="RF", ratings={"speed": 20.0, "fielding": 10.0}))
+    slow_defense = ActiveDefense.from_lineup(slow_players)
+    rf_state = slow_defense.get_fielder("RF")
+
+    unfielded = resolve_contact_outcome(112.0, 12.0, 38.0, defense=slow_defense)
+    assert unfielded is not None
+    assert unfielded['call'] == 'SINGLE'
+    assert unfielded['fielder_name'] is None
+    u_trace = unfielded['batted_ball']
+    assert u_trace['fielded'] is False
+    assert u_trace['is_clean_hit'] is True
+    assert u_trace['fielding_type'] == 'UNFIELDED'
+    assert u_trace['fielder_id'] == 'RF'
+    assert u_trace['fielder_name'] == 'Chaser RF'
+    assert u_trace['fielder_start'] == [rf_state.x, rf_state.y]
+    assert u_trace['intercept_point'] is not None and len(u_trace['intercept_point']) == 3
+    assert u_trace['chase_speed_fps'] == pytest.approx(rf_state.sprint_speed_fps, abs=0.05)
+
+    # 3. IN_PLAY_OUT and fielded SINGLE also carry chase_speed_fps and intercept_point
+    out = resolve_contact_outcome(95.0, 30.0, 0.0)
+    assert out['call'] == 'IN_PLAY_OUT'
+    assert out['fielder_name'] == 'CF'
+    assert out['batted_ball']['chase_speed_fps'] is not None
+    assert out['batted_ball']['intercept_point'] is not None
+
+    scoop_hit = resolve_contact_outcome(92.0, 16.0, -15.0)
+    assert scoop_hit['call'] == 'SINGLE'
+    assert scoop_hit['fielder_name'] is None
+    assert scoop_hit['batted_ball']['chase_speed_fps'] is not None
+    assert scoop_hit['batted_ball']['intercept_point'] is not None
+
+
+def test_rng_and_outfield_speed_drive_contact_outcome():
+    import random
+    from backend.engine.batting_engine import BattingEngine
+    from backend.engine.game_engine.fielding_logic import ActiveDefense
+    from backend.engine.models.player import Player
+
+    # Tough-play negative-margin dive (98 mph, 25 deg, -18 spray): default defense p_catch ~ 0.46
+    # Deterministic rng=None -> SINGLE; injected rng returning < 0.46 -> IN_PLAY_OUT; >= 0.46 -> SINGLE.
+    class _FixedRng:
+        def __init__(self, val):
+            self._val = val
+
+        def random(self):
+            return self._val
+
+    default_det = resolve_contact_outcome(98.0, 25.0, -18.0)
+    assert default_det['call'] == 'SINGLE'
+
+    caught = resolve_contact_outcome(98.0, 25.0, -18.0, rng=_FixedRng(0.10))
+    assert caught['call'] == 'IN_PLAY_OUT'
+    assert caught['batted_ball']['fielding_type'] == 'SLIDING_CATCH'
+
+    dropped = resolve_contact_outcome(98.0, 25.0, -18.0, rng=_FixedRng(0.90))
+    assert dropped['call'] == 'SINGLE'
+    assert dropped['batted_ball']['is_clean_hit'] is True
+
+    # Seeded stdlib random.Random produces deterministic identical results
+    r1 = resolve_contact_outcome(98.0, 25.0, -18.0, rng=random.Random(42))
+    r2 = resolve_contact_outcome(98.0, 25.0, -18.0, rng=random.Random(42))
+    assert r1 == r2
+
+    # Speed=95 outfielder converts a gap flyball (84.1, 25.5, -7.3) that a speed=40 outfielder misses
+    def _cf_defense(cf_speed: float) -> ActiveDefense:
+        players = [
+            Player(name=f"Default {pos}", position=pos, ratings={"speed": 65.0, "fielding": 65.0})
+            for pos in ("P", "1B", "2B", "3B", "SS", "RF")
+        ]
+        players.append(Player(name="Slow LF", position="LF", ratings={"speed": 40.0, "fielding": 70.0}))
+        players.append(Player(name="Test CF", position="CF", ratings={"speed": cf_speed, "fielding": 70.0}))
+        return ActiveDefense.from_lineup(players)
+
+    fast_res = resolve_contact_outcome(84.1, 25.5, -7.3, defense=_cf_defense(95.0))
+    slow_res = resolve_contact_outcome(84.1, 25.5, -7.3, defense=_cf_defense(40.0))
+    assert fast_res['call'] == 'IN_PLAY_OUT'
+    assert fast_res['fielder_name'] == 'CF'
+    assert slow_res['call'] == 'SINGLE'
+    assert slow_res['fielder_name'] is None
+    assert slow_res['batted_ball']['is_clean_hit'] is True
+
+    # Verify BattingEngine forwards self.rng to resolve_contact_outcome
+    batter = Player(name="Test Batter", position="DH", ratings={"contact": 70, "power": 70, "speed": 65})
+    contact_payload = {'contacted': True, 'exit_velocity_mph': 98.0, 'launch_angle_deg': 25.0, 'spray_angle_deg': -18.0}
+    resolve_kwargs = dict(balls=0, strikes=0, outs=0, runners=(False, False, False), situation='EMPTY', actual_zone_name='heart', contact=contact_payload)
+
+    act_catch = BattingEngine(batter=batter, delivery={}, rng=_FixedRng(0.10)).resolve(**resolve_kwargs)
+    assert act_catch.call == 'IN_PLAY_OUT'
+
+    act_drop = BattingEngine(batter=batter, delivery={}, rng=_FixedRng(0.90)).resolve(**resolve_kwargs)
+    assert act_drop.call == 'SINGLE'
+
+
+def test_contact_resolver_decouples_fielding_rng_without_perturbing_parent_rng():
+    import random
+    from backend.engine.batting_engine.batters import InGameBatterRatings
+    from backend.engine.batting_engine.contact import ContactResolver, derive_fielding_rng
+
+    ratings = InGameBatterRatings(
+        batter_id=1,
+        batter_name='Test Batter',
+        handedness='R',
+        batter_side='R',
+        power=70.0,
+        contact=70.0,
+        vision=65.0,
+        speed=65.0,
+        effective_contact=70.0,
+        effective_discipline=65.0,
+        hot_zones={},
+    )
+
+    # derive_fielding_rng returns None/random/test-doubles as-is and derives independent Random for seeded RNG
+    assert derive_fielding_rng(None) is None
+    assert derive_fielding_rng(random) is random
+    sentinel = object()
+    assert derive_fielding_rng(sentinel) is sentinel
+
+    parent_rng = random.Random(42)
+    expected_next = random.Random(42).random()
+    derived = derive_fielding_rng(parent_rng)
+    assert derived is not parent_rng
+    assert parent_rng.random() == expected_next
+
+    # Two ContactResolvers with the same seed produce identical outcomes while leaving parent rng stream untouched
+    r1 = ContactResolver(ratings, rng=random.Random(42))
+    r2 = ContactResolver(ratings, rng=random.Random(42))
+
+    delivery = {
+        'selected_pitch': 'Four-Seam Fastball',
+        'pitch_category': 'Fastball',
+        'velocity_mph': 94.0,
+        'horizontal_break_in': -7.0,
+        'induced_vertical_break_in': 16.0,
+        'realized_x': 0.0,
+        'realized_z': 2.5,
+        'realized_zone_cat': 'HEART',
+        'is_strike': True,
+        'pitch_effectiveness': 80.0,
+    }
+    res1 = r1.resolve(delivery, 'heart')
+    res2 = r2.resolve(delivery, 'heart')
+    assert res1 == res2
+
+    # Force 100 batted balls (including tough-play catch resolutions) and confirm subsequent
+    # r_probe.rng.random() matches an unperturbed RNG sequence that only drew EV/LA/spray gaussians.
+    r_probe = ContactResolver(ratings, rng=random.Random(42))
+    r_ref = random.Random(42)
+    for _ in range(100):
+        out = r_probe._resolve_batted_ball(
+            actual_zone_name='heart',
+            pitch_name='Four-Seam Fastball',
+            pitch_category='Fastball',
+            velocity=94.0,
+            realized_x=0.0,
+            realized_z=2.5,
+            pitch_effectiveness=80.0,
+        )
+        assert out is not None
+        r_ref.gauss(0.0, 1.0)
+        r_ref.gauss(0.0, 1.0)
+        r_ref.gauss(0.0, 1.0)
+    assert r_probe.rng.random() == r_ref.random()
+
+
+def test_derive_fielding_rng_tracks_mt_cursor_across_consecutive_draws_and_pitches():
+    import random
+    from backend.engine.batting_engine.batters import InGameBatterRatings
+    from backend.engine.batting_engine.contact import ContactResolver, derive_fielding_rng
+    from backend.engine.game_engine import GameEngine
+    from backend.engine.models.player import Player
+
+    # 1. Single r.random() steps must yield distinct derived rolls without consuming r draws
+    r = random.Random(2026)
+    r_ref = random.Random(2026)
+    derived_rolls = []
+    for _ in range(10):
+        derived = derive_fielding_rng(r)
+        derived_rolls.append(derived.random())
+        assert r.random() == r_ref.random()
+    assert len(set(derived_rolls)) == 10
+
+    # 2. gauss() caches state[2] (gauss_next) on odd calls without advancing MT cursor on even calls;
+    #    both halves of the Box-Muller pair must still produce distinct derived rolls.
+    r_gauss = random.Random(2026)
+    gauss_rolls = []
+    for _ in range(6):
+        gauss_rolls.append(derive_fielding_rng(r_gauss).random())
+        r_gauss.gauss(0.0, 1.0)
+    assert len(set(gauss_rolls)) == 6
+
+    # 3. Consecutive ContactResolver invocations on a shared Random(2026) produce distinct derived RNGs
+    #    while keeping the parent PRNG stream identical to an unperturbed reference stream.
+    ratings = InGameBatterRatings(
+        batter_id=1,
+        batter_name='Cursor Tester',
+        handedness='R',
+        batter_side='R',
+        power=70.0,
+        contact=70.0,
+        vision=65.0,
+        speed=65.0,
+        effective_contact=70.0,
+        effective_discipline=65.0,
+        hot_zones={},
+    )
+    shared_rng = random.Random(2026)
+    ref_rng = random.Random(2026)
+    resolver_rolls = []
+    for _ in range(5):
+        cr = ContactResolver(ratings, rng=shared_rng)
+        resolver_rolls.append(cr._fielding_rng.random())
+        cr._resolve_batted_ball(
+            actual_zone_name='heart',
+            pitch_name='Four-Seam Fastball',
+            pitch_category='Fastball',
+            velocity=94.0,
+            realized_x=0.0,
+            realized_z=2.5,
+            pitch_effectiveness=80.0,
+        )
+        ref_rng.gauss(0.0, 1.0)
+        ref_rng.gauss(0.0, 1.0)
+        ref_rng.gauss(0.0, 1.0)
+    assert len(set(resolver_rolls)) == 5
+    assert shared_rng.random() == ref_rng.random()
+
+    # 4. Consecutive GameEngine pitches on seed=2026 advance game.rng so derived fielding RNGs differ
+    pitcher = Player(
+        name="Seed Pitcher",
+        position="SP",
+        pitch_arsenal=[{"id": "4SFB", "name": "4-Seam Fastball", "category": "Fastball", "velocity": 94}],
+    )
+    batter = Player(name="Seed Batter", position="CF", ratings={"contact": 70, "power": 70, "speed": 70})
+    roster = {"name": "Team", "position_players": [batter], "pitchers": {"starters": [pitcher], "bullpen": []}}
+    engine = GameEngine(roster, roster, "Home", "Away", seed=2026)
+    engine_derived = []
+    for _ in range(4):
+        state_before = engine.rng.getstate()
+        engine_derived.append(derive_fielding_rng(engine.rng).random())
+        assert engine.rng.getstate() == state_before
+        engine.throw_pitch(target_zone="heart")
+        engine.resolve_pitch()
+    assert len(set(engine_derived)) == 4
+
+
+

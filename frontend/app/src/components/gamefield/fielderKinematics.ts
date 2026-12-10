@@ -32,6 +32,8 @@ export interface AllFieldersParams {
   elapsedTime: number;
   totalDuration: number;
   reactionDelay?: number;
+  isFielded?: boolean;
+  chaseSpeedFps?: number | null;
 }
 
 export interface FielderRenderState {
@@ -222,6 +224,8 @@ export function computeAllFielderPositions(
     elapsedTime,
     totalDuration,
     reactionDelay = 0.25,
+    isFielded,
+    chaseSpeedFps,
   } = params;
 
   const result = new Map<string, FielderRenderState>();
@@ -236,55 +240,97 @@ export function computeAllFielderPositions(
         ? [activeStartStatcast[0], activeStartStatcast[1]]
         : [fielder.x, fielder.y];
 
-      const pursuit = computeFielderPursuit({
-        startStatcast: start,
-        targetStatcast: activeTargetStatcast,
-        elapsedTime,
-        totalDuration,
-        reactionDelay,
-      });
+      if (isFielded === false) {
+        const startX = start[0];
+        const startY = start[1];
+        const dx = activeTargetStatcast[0] - startX;
+        const dy = activeTargetStatcast[1] - startY;
+        const totalDist = Math.hypot(dx, dy);
 
-      result.set(fielder.id, {
-        id: fielder.id,
-        scenePos: pursuit.currentScenePos,
-        glovePos: pursuit.gloveScenePos,
-        headingAngle: pursuit.headingAngle,
-        isPursuing: true,
-        isArrived: pursuit.isArrived,
-      });
+        const speed = Math.max(15.0, chaseSpeedFps ?? 27.0);
+        const effReaction = Math.min(reactionDelay, Math.max(0.05, totalDuration) * 0.5);
+        const dist = Math.min(totalDist, speed * Math.max(0.0, elapsedTime - effReaction));
+        const ratio = totalDist >= 1e-6 ? dist / totalDist : 0.0;
+        const curX = startX + dx * ratio;
+        const curY = startY + dy * ratio;
+
+        const distScene = Math.hypot(dx, -dy);
+        const headingAngle = distScene >= 0.1 ? Math.atan2(dx, -dy) : 0.0;
+        const scenePos = statcastToScene(curX, curY, 0.0);
+
+        result.set(fielder.id, {
+          id: fielder.id,
+          scenePos,
+          glovePos: scenePos,
+          headingAngle,
+          isPursuing: true,
+          isArrived: false,
+        });
+      } else {
+        const pursuit = computeFielderPursuit({
+          startStatcast: start,
+          targetStatcast: activeTargetStatcast,
+          elapsedTime,
+          totalDuration,
+          reactionDelay,
+        });
+
+        result.set(fielder.id, {
+          id: fielder.id,
+          scenePos: pursuit.currentScenePos,
+          glovePos: pursuit.gloveScenePos,
+          headingAngle: pursuit.headingAngle,
+          isPursuing: true,
+          isArrived: pursuit.isArrived,
+        });
+      }
     } else {
-      // Off-ball fielder shading toward play
+      // Off-ball fielder shading / backup toward play
       if (activeTargetStatcast) {
         const targetX = activeTargetStatcast[0];
         const targetY = activeTargetStatcast[1];
-        const dx = targetX - fielder.x;
-        const dy = targetY - fielder.y;
+        const isOutfielder = fielder.id === 'LF' || fielder.id === 'CF' || fielder.id === 'RF';
+
+        let destX = targetX;
+        let destY = targetY;
+        let maxTravel: number;
+        let moveSpeed: number;
+
+        if (isOutfielder && targetY > 175) {
+          // Non-chasing outfielders sprint at ~60% speed toward a backup spot 25 ft behind target
+          const targetR = Math.hypot(targetX, targetY);
+          if (targetR >= 1.0) {
+            destX = targetX + (targetX / targetR) * 25.0;
+            destY = targetY + (targetY / targetR) * 25.0;
+          }
+          maxTravel = 40.0;
+          moveSpeed = 0.60 * (chaseSpeedFps ?? 27.0);
+        } else {
+          // Subtle, realistic anticipation steps (max 1.0 - 3.5 ft) at walking pace
+          maxTravel = isOutfielder ? 3.5 : (fielder.id === 'P' ? 1.0 : 2.0);
+          moveSpeed = 3.5;
+        }
+
+        const dx = destX - fielder.x;
+        const dy = destY - fielder.y;
         const dist = Math.hypot(dx, dy);
 
         if (dist >= 1.0) {
           const unitX = dx / dist;
           const unitY = dy / dist;
 
-          const isOutfielder = fielder.id === 'LF' || fielder.id === 'CF' || fielder.id === 'RF';
-          // Subtle, realistic anticipation steps (max 1.5 - 3.5 ft), not a 12-ft sprint!
-          const maxShade = isOutfielder ? 3.5 : (fielder.id === 'P' ? 1.0 : 2.0);
-
           const effDuration = Math.max(0.05, totalDuration);
           const effReaction = Math.min(reactionDelay, effDuration * 0.4);
-          // Rate-limit shading speed to natural walking/anticipating pace (<= 3.5 ft/s)
-          const dtShade = Math.max(0.0, elapsedTime - effReaction);
-          const currentShade = Math.min(maxShade, 3.5 * dtShade);
+          const dtMove = Math.max(0.0, elapsedTime - effReaction);
+          const currentTravel = Math.min(dist, maxTravel, moveSpeed * dtMove);
 
-          const shadedX = fielder.x + currentShade * unitX;
-          const shadedY = fielder.y + currentShade * unitY;
-
-          const deltaSceneX = unitX;
-          const deltaSceneZ = -unitY;
-          const heading = Math.atan2(deltaSceneX, deltaSceneZ);
+          const movedX = fielder.x + currentTravel * unitX;
+          const movedY = fielder.y + currentTravel * unitY;
+          const heading = Math.atan2(unitX, -unitY);
 
           result.set(fielder.id, {
             id: fielder.id,
-            scenePos: statcastToScene(shadedX, shadedY, 0.0),
+            scenePos: statcastToScene(movedX, movedY, 0.0),
             headingAngle: heading,
             isPursuing: false,
             isArrived: false,

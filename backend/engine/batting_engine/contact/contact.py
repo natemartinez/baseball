@@ -11,7 +11,7 @@ import random
 from typing import Any, Dict, Optional
 
 from ..batter_info import InGameBatterRatings
-from .contact_outcome import resolve_contact_outcome
+from .contact_outcome import derive_fielding_rng, resolve_contact_outcome
 from ...pitching_engine.pitch_execution.pitch_shape import (
     PitchShape,
     air_launch_parameters,
@@ -34,6 +34,8 @@ class ContactResolver:
     def __init__(self, ratings: InGameBatterRatings, rng: Optional[random.Random] = None):
         self.ratings = ratings
         self.rng = rng or random
+        self._rng_source = self.rng
+        self._fielding_rng = derive_fielding_rng(self.rng)
 
     def resolve(
         self,
@@ -246,12 +248,14 @@ class ContactResolver:
         # A ball inside any fielder's baseline reach is an out; a ball outside
         # every radius is a hit. This keeps the visual landing and the call
         # consistent for both AI and player-controlled contact.
+        fielding_rng = self._fielding_rng if self.rng is self._rng_source else derive_fielding_rng(self.rng)
         outcome = resolve_contact_outcome(
             exit_velocity,
             launch_angle,
             spray_angle,
             batter_speed=self.ratings.speed,
             defense=defense,
+            rng=fielding_rng,
         )
         if outcome is None:
             # Defensive fallback: valid clamped inputs should always resolve.

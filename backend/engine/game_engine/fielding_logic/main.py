@@ -5,13 +5,14 @@ Maintains 3D field coordinates, starting depths, and positioning adjustments
 for the 8 active defensive fielders (P, 1B, 2B, 3B, SS, LF, CF, RF).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.engine.models.player import (
     DEFAULT_DEFENSIVE_RATINGS,
     Player,
+    hydrate_fielder_ratings,
 )
 
 STANDARD_FIELDER_COORDINATES: Dict[str, Tuple[float, float]] = {
@@ -186,6 +187,18 @@ def _resolve_alignment(
     return "STANDARD", "Standard defensive alignment"
 
 
+_INFIELD_POSITIONS = frozenset({"P", "C", "1B", "2B", "3B", "SS"})
+
+
+def _make_default_fielder(pos: str) -> Player:
+    """Creates an MLB-average (65.0) fallback Player for an unpopulated position."""
+    return Player(
+        name=f"Default {pos}",
+        position=pos,
+        ratings={"speed": 65.0, "fielding": 65.0, **DEFAULT_DEFENSIVE_RATINGS},
+    )
+
+
 @dataclass
 class FielderState:
     player: Player
@@ -193,6 +206,49 @@ class FielderState:
     x: float
     y: float
     depth_ft: float
+    is_infield: bool = field(init=False)
+    sprint_speed_fps: float = field(init=False)
+    reaction_delay_s: float = field(init=False)
+    route_efficiency: float = field(init=False)
+    reach_radius_ft: float = field(init=False)
+    glove_radius_ft: float = field(init=False)
+    max_vertical_reach_ft: float = field(init=False)
+    effective_speed: float = field(init=False)
+    fielding_rating: float = field(init=False)
+    range_rating: float = field(init=False)
+    reaction_rating: float = field(init=False)
+    route_rating: float = field(init=False)
+    baseball_iq: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.is_infield = (self.position_id or "").upper().strip() in _INFIELD_POSITIONS
+        self.sprint_speed_fps = float(self.player.get_sprint_speed_fps())
+        self.reaction_delay_s = float(self.player.get_reaction_time_s())
+        self.route_efficiency = float(self.player.get_route_efficiency())
+        self.reach_radius_ft = float(self.player.get_reach_radius_ft())
+        self.glove_radius_ft = float(self.player.get_glove_radius_ft())
+        self.max_vertical_reach_ft = float(self.player.get_max_vertical_reach_ft())
+
+        hydrated = hydrate_fielder_ratings(self.player.ratings or {}, self.player.position)
+        self.effective_speed = float(hydrated["effective_speed"])
+        self.fielding_rating = float(self.player.get_defensive_rating("fielding"))
+        self.range_rating = float(self.player.get_defensive_rating("range"))
+        self.reaction_rating = float(self.player.get_defensive_rating("reaction"))
+        self.route_rating = float(self.player.get_defensive_rating("route_efficiency"))
+        self.baseball_iq = float(self.player.get_defensive_rating("baseball_iq"))
+
+    def distance_to(self, x: float, y: float) -> float:
+        """Returns 2D Euclidean distance (ft) from this fielder's start position to (x, y)."""
+        return math.hypot(x - self.x, y - self.y)
+
+    def estimated_arrival_time(self, x: float, y: float) -> float:
+        """Estimates arrival time (s) from reaction delay and effective sprint speed."""
+        eff_speed = max(1e-6, self.sprint_speed_fps * self.route_efficiency)
+        return self.reaction_delay_s + self.distance_to(x, y) / eff_speed
+
+    def can_slide(self) -> bool:
+        """Returns True if speed (>= 45) or range (>= 55) meets the sliding catch threshold."""
+        return self.effective_speed >= 45.0 or self.range_rating >= 55.0
 
 
 @dataclass
@@ -204,6 +260,33 @@ class ActiveDefense:
     def get_fielder(self, position_id: str) -> Optional[FielderState]:
         """Safely fetch a fielder state by standard position code."""
         return self.fielders.get(position_id.upper() if position_id else "")
+
+    def infielders(self) -> List[FielderState]:
+        """Returns all active infielders (P, C, 1B, 2B, 3B, SS)."""
+        return [f for f in self.fielders.values() if f.is_infield]
+
+    def outfielders(self) -> List[FielderState]:
+        """Returns all active outfielders (LF, CF, RF)."""
+        return [f for f in self.fielders.values() if not f.is_infield]
+
+    def nearest_fielder_to(
+        self,
+        x: float,
+        y: float,
+        *,
+        outfield_only: bool = False,
+        by_eta: bool = False,
+    ) -> FielderState:
+        """
+        Finds the closest fielder to (x, y) by Euclidean distance, or by
+        estimated arrival time (reaction delay + effective sprint ETA) when by_eta=True.
+        """
+        pool = self.outfielders() if outfield_only else list(self.fielders.values())
+        if not pool:
+            raise ValueError("No fielders available in ActiveDefense pool")
+        if by_eta:
+            return min(pool, key=lambda f: (f.estimated_arrival_time(x, y), f.distance_to(x, y)))
+        return min(pool, key=lambda f: f.distance_to(x, y))
 
     def to_dict(self) -> Dict[str, Any]:
         """Serializes alignment metadata and O(1) position-keyed fielder states."""
@@ -228,11 +311,7 @@ class ActiveDefense:
         """Instantiates default 8-man defense positioned at standard coordinates."""
         fielders: Dict[str, FielderState] = {}
         for pos, (std_x, std_y) in STANDARD_FIELDER_COORDINATES.items():
-            p = Player(
-                name=f"Default {pos}",
-                position=pos,
-                ratings=dict(DEFAULT_DEFENSIVE_RATINGS),
-            )
+            p = _make_default_fielder(pos)
             fielders[pos] = FielderState(
                 player=p,
                 position_id=pos,
@@ -286,11 +365,11 @@ class ActiveDefense:
             if pos == "P":
                 player = pitcher or lineup_by_pos.get("P")
                 if player is None:
-                    player = Player(name="Default P", position="P", ratings=dict(DEFAULT_DEFENSIVE_RATINGS))
+                    player = _make_default_fielder("P")
             else:
                 player = lineup_by_pos.get(pos)
                 if player is None:
-                    player = Player(name=f"Default {pos}", position=pos, ratings=dict(DEFAULT_DEFENSIVE_RATINGS))
+                    player = _make_default_fielder(pos)
 
             pos_rating = player.get_defensive_rating("positioning")
 
