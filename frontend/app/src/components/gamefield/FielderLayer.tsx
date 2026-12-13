@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 
 import { FIELDERS, type Fielder } from '../../services/fielders';
-import type { ActiveBattedBallData } from './types';
+import type { ActiveBattedBallData, GameCameraMode } from './types';
 import {
   computeAllFielderPositions,
   statcastToScene,
@@ -49,8 +49,16 @@ export function shouldRenderResponsibilityRing(
   return Boolean(showResponsibilityRings);
 }
 
+export function shouldRenderCatcherMesh(
+  activeBattedBall?: ActiveBattedBallData | null,
+  cameraMode?: GameCameraMode | null,
+): boolean {
+  return Boolean(activeBattedBall) && cameraMode !== 'PITCH';
+}
+
 export interface FielderLayerProps {
   activeBattedBall?: ActiveBattedBallData | null;
+  cameraMode?: GameCameraMode | null;
   showResponsibilityRings?: boolean;
 }
 
@@ -64,6 +72,7 @@ export interface FielderLayerProps {
  */
 export const FielderLayer = React.memo(function FielderLayer({
   activeBattedBall,
+  cameraMode = null,
   showResponsibilityRings = DEFAULT_SHOW_RESPONSIBILITY_RINGS,
 }: FielderLayerProps = {}) {
   const elapsedRef = useRef(0);
@@ -102,9 +111,11 @@ export const FielderLayer = React.memo(function FielderLayer({
         activeFielderId: activeBattedBall.fielderId,
         activeStartStatcast: activeBattedBall.fielderStart,
         activeTargetStatcast: activeBattedBall.interceptPoint,
+        samples: activeBattedBall.samples,
         elapsedTime: elapsed,
         totalDuration: hangTime,
         isFielded: activeBattedBall.fielded,
+        isGrounder: activeBattedBall.isGrounder,
         chaseSpeedFps: activeBattedBall.chaseSpeedFps,
       });
 
@@ -156,6 +167,7 @@ export const FielderLayer = React.memo(function FielderLayer({
             }
           }}
           position={[fielder.x, 0, -fielder.y]}
+          visible={fielder.id !== 'C' || shouldRenderCatcherMesh(activeBattedBall, cameraMode)}
         >
           <group scale={FIELDER_MODEL_SCALE}>
             {/* Fielder body torso */}

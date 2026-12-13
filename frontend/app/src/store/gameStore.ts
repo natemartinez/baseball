@@ -248,6 +248,7 @@ export interface GameUiState {
   isTrajectoryOpen: boolean;
   isPlayerCardModalOpen: boolean;
   isBattedBallPaused: boolean;
+  showDebugZones: boolean;
 
   // Loading / error
   loadingState: LoadingState;
@@ -325,6 +326,7 @@ export interface GameActions {
   togglePlayerCardModal(open?: boolean): void
   setBattedBallPaused(paused: boolean): void;
   toggleBattedBallPaused(): void;
+  toggleDebugZones(): void;
 
   // UI mutations
   setSelectedPitchName(pitchName: string): void;
@@ -370,6 +372,7 @@ const initialState: GameUiState = {
   isTrajectoryOpen: false,
   isPlayerCardModalOpen: false,
   isBattedBallPaused: false,
+  showDebugZones: false,
   activeDevTab: 'gameday',
   countFilter: 'ALL',
   situationFilter: 'ALL',
@@ -1245,6 +1248,9 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
 
   toggleBattedBallPaused() {
     set((s) => ({ isBattedBallPaused: !s.isBattedBallPaused }));
+  },
+  toggleDebugZones() {
+    set((s) => ({ showDebugZones: !s.showDebugZones }));
   },
 
   setCustomTarget(coords: { x: number; z: number } | null) {

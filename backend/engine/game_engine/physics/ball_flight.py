@@ -401,7 +401,7 @@ def compute_batted_ball_geometry(
 
     ev = _clamp(ev, 30.0, 125.0)
     launch = _clamp(launch, -30.0, 85.0)
-    spray = _clamp(spray, -80.0, 80.0)
+    spray = _clamp(spray, -180.0, 180.0)
     contact_value = _as_float(contact_height_ft)
     if contact_value is None:
         contact_value = CONTACT_HEIGHT_FT

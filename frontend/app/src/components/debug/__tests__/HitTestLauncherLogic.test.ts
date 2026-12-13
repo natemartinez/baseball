@@ -2,9 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   HIT_PRESETS,
+  FIELD_PICKER_TRAJECTORY_PRESETS,
   buildActiveBattedBallFromPreset,
   calculateRemainingLifecycleMs,
+  statcastToSvgPoint,
   stepAnimationElapsed,
+  svgPointToStatcast,
 } from '../hitPresets';
 import { DEFAULT_BATTED_BALL_RADIUS } from '../../gamefield/types';
 import { useGameStore } from '../../../store/gameStore';
@@ -132,6 +135,31 @@ describe('HitTestLauncher Component Logic & Choreography', () => {
 
     handleResetSimulation();
     assert.equal(useGameStore.getState().isBattedBallPaused, false);
+  });
+
+  it('roundtrips Mini-Field Picker SVG coordinates to Statcast (xFt, yFt)', () => {
+    const size = 220;
+    const cfSvg = statcastToSvgPoint(0, 335, size);
+    const cfBack = svgPointToStatcast(cfSvg.x, cfSvg.y, size);
+    assert.ok(Math.abs(cfBack.xFt - 0) < 0.5);
+    assert.ok(Math.abs(cfBack.yFt - 335) < 0.5);
+
+    const rfSvg = statcastToSvgPoint(122, 268, size);
+    const rfBack = svgPointToStatcast(rfSvg.x, rfSvg.y, size);
+    assert.ok(Math.abs(rfBack.xFt - 122) < 0.5);
+    assert.ok(Math.abs(rfBack.yFt - 268) < 0.5);
+
+    const backstopSvg = statcastToSvgPoint(0, -20, size);
+    const backstopBack = svgPointToStatcast(backstopSvg.x, backstopSvg.y, size);
+    assert.ok(Math.abs(backstopBack.xFt - 0) < 0.5);
+    assert.ok(Math.abs(backstopBack.yFt - (-20)) < 0.5);
+
+    const foul3bSvg = statcastToSvgPoint(-100, 60, size);
+    const foul3bBack = svgPointToStatcast(foul3bSvg.x, foul3bSvg.y, size);
+    assert.ok(Math.abs(foul3bBack.xFt - (-100)) < 0.5);
+    assert.ok(Math.abs(foul3bBack.yFt - 60) < 0.5);
+
+    assert.equal(FIELD_PICKER_TRAJECTORY_PRESETS.length, 4);
   });
 });
 

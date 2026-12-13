@@ -125,3 +125,78 @@ def test_cpu_swing_planner_handles_breaking_offspeed_and_approaches():
                 assert res.contacted is True
             else:
                 assert res.contacted is False
+
+
+def test_topped_grounder_commits_realistic_charge_and_horizontal_contact():
+    delivery = _delivery(cat="HEART", is_strike=True, x=0.0, z=2.5, velo=93.0, eff=80.0)
+    for power in (40.0, 65.0, 90.0):
+        ratings = _ratings(power=power, contact=70.0, vision=70.0)
+        bat = Bat.from_ratings(ratings)
+        planner = CpuSwingPlanner(ratings, bat, rng=random.Random(303 + int(power)))
+
+        charges = []
+        dx_offsets = []
+        sprays = []
+        for _ in range(120):
+            swing = planner._sample_bad_contact(
+                delivery,
+                realized_x=0.0,
+                realized_z=2.5,
+                charge=0.75,
+                approach="AUTO",
+                actual_zone_name="heart",
+                pitcher_hand="R",
+            )
+            res = bat.resolve_swing(delivery, swing, actual_zone_name="heart")
+            if (
+                res.contacted
+                and res.launch_angle_deg is not None
+                and res.launch_angle_deg < 10.0
+                and res.spray_angle_deg is not None
+                and abs(res.spray_angle_deg) <= 45.0
+            ):
+                charges.append(swing.charge)
+                dx_offsets.append(abs(swing.aim_x - delivery["realized_x"]))
+                sprays.append(res.spray_angle_deg)
+
+        assert len(charges) >= 15
+        median_charge = sorted(charges)[len(charges) // 2]
+        assert median_charge >= 0.50, f"power={power}: expected committed median charge >= 0.50, got {median_charge}"
+        median_dx = sorted(dx_offsets)[len(dx_offsets) // 2]
+        assert median_dx <= 0.35
+        assert any(s < 0.0 for s in sprays) and any(s > 0.0 for s in sprays)
+
+
+def test_cpu_groundball_ev_distribution_matches_mlb_bands():
+    ratings = _ratings(power=65.0, contact=65.0, vision=65.0)
+    bat = Bat.from_ratings(ratings)
+    planner = CpuSwingPlanner(ratings, bat, rng=random.Random(2026))
+    deliveries = [
+        _delivery(cat="HEART", is_strike=True, x=0.0, z=2.5, velo=93.0, eff=80.0),
+        _delivery(cat="SHADOW", is_strike=True, x=0.55, z=2.0, velo=91.0, eff=80.0),
+    ]
+
+    gb_evs = []
+    idx = 0
+    while len(gb_evs) < 250 and idx < 4000:
+        d = deliveries[idx % len(deliveries)]
+        idx += 1
+        swing = planner.plan_swing(d, actual_zone_name="heart", balls=1, strikes=1)
+        res = bat.resolve_swing(d, swing, actual_zone_name="heart")
+        if (
+            res.contacted
+            and res.exit_velocity_mph is not None
+            and res.launch_angle_deg is not None
+            and res.launch_angle_deg < 10.0
+            and res.spray_angle_deg is not None
+            and abs(res.spray_angle_deg) <= 45.0
+        ):
+            gb_evs.append(res.exit_velocity_mph)
+
+    assert len(gb_evs) == 250
+    mean_ev = sum(gb_evs) / len(gb_evs)
+    soft_frac = sum(1 for e in gb_evs if e < 80.0) / len(gb_evs)
+    hard_frac = sum(1 for e in gb_evs if e >= 95.0) / len(gb_evs)
+    assert 82.0 <= mean_ev <= 91.0, f"Mean GB EV {mean_ev:.1f} outside [82.0, 91.0]"
+    assert soft_frac < 0.45, f"Soft GB fraction {soft_frac:.3f} too high (>= 0.45)"
+    assert hard_frac >= 0.15, f"Hard GB fraction {hard_frac:.3f} too low (< 0.15)"

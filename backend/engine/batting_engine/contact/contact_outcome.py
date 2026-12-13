@@ -256,9 +256,9 @@ def resolve_contact_outcome(
     if ev is None or launch is None or spray is None:
         return None
 
-    ev = _clamp(ev, 45.0, 122.0)
-    launch = _clamp(launch, -25.0, 78.0)
-    spray = _clamp(spray, -75.0, 75.0)
+    launch = _clamp(launch, -25.0, 88.5)
+    ev = _clamp(ev, 20.0 if launch >= 70.0 else 45.0, 122.0)
+    spray = _clamp(spray, -180.0, 180.0)
     speed = _clamp(_finite(batter_speed) or 75.0, 0.0, 100.0)
 
     geometry = compute_batted_ball_geometry(ev, launch, spray)
@@ -275,6 +275,56 @@ def resolve_contact_outcome(
     motion = solve_continuous_ball_flight(ev, launch, spray)
 
     if not fair:
+        if launch >= 10.0:
+            foul_intercept = solve_defense_intercept(motion, spray, active_defense, rng=rng)
+            if (
+                foul_intercept.fielded
+                and foul_intercept.t_intercept <= float(motion["t_hang"]) + 0.05
+                and foul_intercept.fielding_type in ("ROUTINE_FLY_CATCH", "RUNNING_CATCH", "SLIDING_CATCH", "WALL_LEAP")
+            ):
+                foul_out_trace = None
+                if trace is not None:
+                    foul_out_trace = {
+                        'exit_velocity_mph': round(ev, 1),
+                        'launch_angle_deg': round(launch, 1),
+                        'spray_angle_deg': round(spray, 1),
+                        'hang_time_s': round(foul_intercept.t_intercept, 3),
+                        'apex_height_ft': geometry.get('apex_height_ft', 3.0),
+                        'distance_ft': round(foul_intercept.s_intercept, 1),
+                        'landing_x_ft': round(foul_intercept.intercept_x, 1),
+                        'landing_y_ft': round(foul_intercept.intercept_y, 1),
+                        'sample_count': len(foul_intercept.samples),
+                        'samples': foul_intercept.samples,
+                        'fielded': True,
+                        'fielder_id': foul_intercept.fielder_id,
+                        'fielder_name': foul_intercept.fielder_name,
+                        'fielding_type': foul_intercept.fielding_type,
+                        'fielder_start': [round(foul_intercept.fielder_start[0], 2), round(foul_intercept.fielder_start[1], 2)] if foul_intercept.fielder_start else None,
+                        'intercept_point': [
+                            round(foul_intercept.intercept_x, 2),
+                            round(foul_intercept.intercept_y, 2),
+                            round(foul_intercept.intercept_z, 2),
+                        ],
+                        'chase_speed_fps': foul_intercept.chase_speed_fps,
+                        'throw': None,
+                        'is_clean_hit': False,
+                        'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),
+                    }
+                return {
+                    'call': 'IN_PLAY_OUT',
+                    'is_in_play': True,
+                    'description': f"Foul fly out to {foul_intercept.fielder_id}.",
+                    'contact_quality': _contact_quality(ev, launch),
+                    'batted_ball': foul_out_trace,
+                    'exit_velocity_mph': round(ev, 1),
+                    'launch_angle_deg': round(launch, 1),
+                    'spray_angle_deg': round(spray, 1),
+                    'fielder_name': foul_intercept.fielder_id,
+                    'fielder_distance_ft': None,
+                    'fielder_radius_ft': None,
+                    'fielder_responsibility_radius_ft': None,
+                }
+
         foul_trace = None
         if trace is not None:
             t_stop = max(0.01, float(motion["t_total"]))

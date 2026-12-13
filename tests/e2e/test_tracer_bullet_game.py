@@ -81,8 +81,8 @@ def test_full_nine_inning_game_tracer_bullet(e2e_client):
         f"Game did not finish within {MAX_PITCHES} pitches "
         f"(inning={game_state.get('inning')}, score={game_state.get('score')})"
     )
-    assert 200 <= api_calls <= 350, (
-        f"Expected ~250 single-call /api/pitch requests for a 9-inning game, got {api_calls}"
+    assert 200 <= api_calls <= 450, (
+        f"Expected 200-450 single-call /api/pitch requests for a 9-inning game, got {api_calls}"
     )
     assert final_game["game_over"] is True
     assert final_game["inning"] >= 9

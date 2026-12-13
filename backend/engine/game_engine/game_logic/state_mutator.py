@@ -91,6 +91,19 @@ def apply_activity(
         balls = 0
         strikes = 0
         advance_batter = True
+        batted = getattr(activity, 'batted_ball', None)
+        if (
+            outs < 3
+            and bases.get('third') is not None
+            and isinstance(batted, dict)
+            and batted.get('fielder_id') in ('LF', 'CF', 'RF')
+            and float(batted.get('launch_angle_deg', 0.0) or 0.0) >= 10.0
+            and float(batted.get('distance_ft', 0.0) or 0.0) >= 180.0
+        ):
+            bases['third'] = None
+            score_delta[batting_team] = score_delta.get(batting_team, 0) + 1
+            stats['rbis'] += 1
+            stats['at_bats'] -= 1
 
     elif result in ('SINGLE', 'DOUBLE', 'TRIPLE', 'HOME_RUN'):
         stats['at_bats'] += 1

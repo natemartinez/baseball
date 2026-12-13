@@ -7,6 +7,7 @@ export interface HitPreset {
   description: string;
   launchAngle: number;
   exitVelocity: number;
+  sprayAngle: number;
   hangTime: number;
   isGrounder: boolean;
   landingPos: [number, number, number];
@@ -358,7 +359,7 @@ export function computeBattedBallTrajectory(
   sampleCount: number = TRACE_SAMPLE_COUNT,
 ): BattedBallTrajectory {
   const ev = clamp(exitVelocityMph, 30.0, 125.0);
-  const launch = clamp(launchAngleDeg, -30.0, 85.0);
+  const launch = clamp(launchAngleDeg, -30.0, 88.5);
   const spray = clamp(sprayAngleDeg, -80.0, 80.0);
   const contactHeight = clamp(contactHeightFt, 0.0, 6.0);
   const count = clamp(Math.round(sampleCount), 2, 64);
@@ -578,6 +579,7 @@ export const HIT_PRESETS: HitPreset[] = [
     description: 'Bouncing chopper toward shortstop. Tests 1B soft look-at weighting & turf bounce filtering.',
     launchAngle: -5.0,
     exitVelocity: 88.0,
+    sprayAngle: -19.4,
     hangTime: ssChopperTraj.hangTime,
     isGrounder: true,
     landingPos: ssChopperTraj.landingPos,
@@ -597,6 +599,7 @@ export const HIT_PRESETS: HitPreset[] = [
     description: 'Hard-hit ground ball hugging the first-base line.',
     launchAngle: 2.0,
     exitVelocity: 95.0,
+    sprayAngle: 44.2,
     hangTime: oneBGrounderTraj.hangTime,
     isGrounder: true,
     landingPos: oneBGrounderTraj.landingPos,
@@ -616,6 +619,7 @@ export const HIT_PRESETS: HitPreset[] = [
     description: 'Searing line drive into the left-center alley. Tests rapid translation pan.',
     launchAngle: 16.0,
     exitVelocity: 104.0,
+    sprayAngle: -16.0,
     hangTime: lineDriveGapTraj.hangTime,
     isGrounder: false,
     landingPos: lineDriveGapTraj.landingPos,
@@ -635,6 +639,7 @@ export const HIT_PRESETS: HitPreset[] = [
     description: 'Towering fly ball to RF. Tests elevation coupling, dynamic FOV zoom, and catch framing.',
     launchAngle: 32.0,
     exitVelocity: 90.0,
+    sprayAngle: 24.0,
     hangTime: flyBallRfTraj.hangTime,
     isGrounder: false,
     landingPos: flyBallRfTraj.landingPos,
@@ -654,6 +659,7 @@ export const HIT_PRESETS: HitPreset[] = [
     description: '424-ft blast over dead center. Tests max elevation and expansive stadium tracking.',
     launchAngle: 32.0,
     exitVelocity: 106.0,
+    sprayAngle: 0.0,
     hangTime: moonshotTraj.hangTime,
     isGrounder: false,
     landingPos: moonshotTraj.landingPos,
@@ -713,5 +719,114 @@ export function buildActiveBattedBallFromPreset(
     fieldingType: preset.fieldingType,
     fielderStart: preset.fielderStart,
     interceptPoint: preset.interceptPoint,
+  };
+}
+
+export interface BackendDebugBattedBall {
+  hang_time_s: number;
+  samples: [number, number, number, number][];
+  launch_angle_deg: number;
+  apex_height_ft: number;
+  distance_ft: number;
+  landing_x_ft: number;
+  landing_y_ft: number;
+  fielded?: boolean;
+  fielder_id?: string | null;
+  fielder_name?: string | null;
+  fielding_type?: string | null;
+  fielder_start?: [number, number] | null;
+  intercept_point?: [number, number, number] | null;
+  chase_speed_fps?: number | null;
+}
+
+/**
+ * Builds an ActiveBattedBallData object from the authoritative backend /api/debug/hit trace.
+ */
+export function buildActiveBattedBallFromBackendTrace(
+  preset: HitPreset,
+  trace: BackendDebugBattedBall,
+  sequence: number,
+): ActiveBattedBallData {
+  const isGrounder =
+    Number.isFinite(trace.launch_angle_deg) &&
+    (trace.launch_angle_deg <= 10.0 ||
+      (Number.isFinite(trace.apex_height_ft) && trace.apex_height_ft < 8.0));
+  const landingPos: [number, number, number] = [
+    Number.isFinite(trace.landing_x_ft) ? trace.landing_x_ft : 0,
+    0,
+    Number.isFinite(trace.landing_y_ft) ? -trace.landing_y_ft : -50,
+  ];
+  return {
+    id: `debug-hit-${preset.id}-${sequence}`,
+    hangTime: trace.hang_time_s,
+    samples: trace.samples,
+    isGrounder,
+    landingPos,
+    launchAngle: trace.launch_angle_deg,
+    apexHeight: trace.apex_height_ft,
+    distance: trace.distance_ft,
+    fielded: trace.fielded,
+    fielderId: trace.fielder_id,
+    fielderName: trace.fielder_name,
+    fieldingType: trace.fielding_type,
+    fielderStart: trace.fielder_start,
+    interceptPoint: trace.intercept_point,
+    chaseSpeedFps: trace.chase_speed_fps,
+  };
+}
+
+export interface TrajectoryTypePreset {
+  id: 'grounder' | 'line_drive' | 'fly_ball' | 'high_pop';
+  label: string;
+  launchAngle: number;
+}
+
+export const FIELD_PICKER_TRAJECTORY_PRESETS: TrajectoryTypePreset[] = [
+  { id: 'grounder', label: 'Grounder', launchAngle: -4 },
+  { id: 'line_drive', label: 'Line Drive', launchAngle: 16 },
+  { id: 'fly_ball', label: 'Fly Ball', launchAngle: 30 },
+  { id: 'high_pop', label: 'High Pop', launchAngle: 72 },
+];
+
+const PICKER_HOME_BOTTOM_PAD = 34;
+const PICKER_TOP_PAD = 12;
+const PICKER_MIN_Y_FT = -40;
+const PICKER_MAX_RANGE_FT = 420;
+
+/**
+ * Converts Statcast field coordinates (xFt, yFt) into Mini-Field SVG coordinates.
+ */
+export function statcastToSvgPoint(
+  xFt: number,
+  yFt: number,
+  size: number = 220,
+): { x: number; y: number } {
+  const usableH = Math.max(40, size - PICKER_HOME_BOTTOM_PAD - PICKER_TOP_PAD);
+  const scale = usableH / PICKER_MAX_RANGE_FT;
+  const cx = size / 2;
+  const homeY = size - PICKER_HOME_BOTTOM_PAD;
+  return {
+    x: roundTo(cx + xFt * scale, 1),
+    y: roundTo(homeY - yFt * scale, 1),
+  };
+}
+
+/**
+ * Converts a tap/click inside the Mini-Field SVG back into Statcast (xFt, yFt).
+ */
+export function svgPointToStatcast(
+  px: number,
+  py: number,
+  size: number = 220,
+): { xFt: number; yFt: number } {
+  const usableH = Math.max(40, size - PICKER_HOME_BOTTOM_PAD - PICKER_TOP_PAD);
+  const scale = usableH / PICKER_MAX_RANGE_FT;
+  const cx = size / 2;
+  const homeY = size - PICKER_HOME_BOTTOM_PAD;
+  const xFt = clamp((px - cx) / scale, -280, 280);
+  const yFt = clamp((homeY - py) / scale, PICKER_MIN_Y_FT, PICKER_MAX_RANGE_FT);
+  return {
+    xFt: roundTo(xFt, 1),
+    yFt: roundTo(yFt, 1),
   };
 }

@@ -40,7 +40,7 @@ homePlateCircleShape.absarc(0, 0, HOME_PLATE_CIRCLE_RADIUS, 0, Math.PI * 2, fals
 
 /** 
  * 90x90 ft infield grass diamond with base sliding pit cutouts (1B, 2B, 3B),
- * 3.5-ft running lane dirt setbacks along the baselines, a 9-ft pitcher's-mound
+ * 3.5-ft running lane dirt setbacks along the baselines, a 6-ft pitcher's-mound
  * cutout, and a 13-ft home plate circle cutout.
  */
 export const BASE_SLIDING_PIT_RADIUS: number = 10.0;
@@ -119,7 +119,7 @@ infieldGrassShape.absarc(
 infieldGrassShape.closePath();
 
 const moundHole: THREE.Path = new THREE.Path();
-moundHole.absarc(0, shapeY(-59.0), 9, 0, Math.PI * 2, false);
+moundHole.absarc(0, shapeY(-59.0), 6.0, 0, Math.PI * 2, false);
 infieldGrassShape.holes.push(moundHole);
 
 /** 17 in x 17 in home plate: rear apex at origin, forward = +shape Y. */
@@ -139,8 +139,8 @@ export const HOME_PLATE_HALF_WIDTH: number = halfWidth;
 export const HOME_PLATE_DEPTH: number = depth;
 
 /** Scene placement constants (feet). */
-export const MOUND_POS: [number, number, number] = [0, 0.415, -59.0];
-export const RUBBER_POS: [number, number, number] = [0, 0.84, -60.5];
+export const MOUND_POS: [number, number, number] = [0, 0.278, -59.0];
+export const RUBBER_POS: [number, number, number] = [0, 0.56, -60.5];
 export const BASE_1B_POS: [number, number, number] = [63.64, 0.1, -63.64];
 export const BASE_2B_POS: [number, number, number] = [0, 0.1, -127.28];
 export const BASE_3B_POS: [number, number, number] = [-63.64, 0.1, -63.64];

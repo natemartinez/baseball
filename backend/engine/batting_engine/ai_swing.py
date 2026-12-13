@@ -303,14 +303,14 @@ class CpuSwingPlanner:
             timing_ms = -52.0
             bad_charge = _clamp(0.15 + 0.25 * power_u, 0.12, 0.50)
         elif mode_roll < 0.66:
-            # Topped grounder: spread across infield (3B/SS/2B/1B) with varied timing.
+            # Topped grounder: committed swing that tops the ball (dy > 0) across infield lanes.
             if self.rng.random() < 0.5:
-                dx = -side_sign * self.rng.uniform(0.35, 0.55)
+                dx = -side_sign * self.rng.uniform(0.08, 0.28)
             else:
-                dx = side_sign * self.rng.uniform(0.65, 0.78)
-            dy = self.rng.uniform(0.045, 0.095)
+                dx = side_sign * self.rng.uniform(0.08, 0.32)
+            dy = self.rng.uniform(0.025, 0.055)
             timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
-            bad_charge = _clamp(0.10 + 0.30 * power_u, 0.10, 0.45)
+            bad_charge = _clamp(0.58 + 0.30 * power_u, 0.56, 0.89)
         elif mode_roll < 0.80:
             # Handle line-drive contact for singles and outfield hits (below HR launch band).
             dx = side_sign * self.rng.uniform(0.65, 0.78)
@@ -318,10 +318,15 @@ class CpuSwingPlanner:
             timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
             bad_charge = _clamp(0.10 + 0.30 * power_u, 0.10, 0.45)
         else:
-            # Under-it popup off the end of the bat -> LF/CF/RF flyout.
-            dx = -side_sign * self.rng.uniform(0.42, 0.55)
-            dy = -self.rng.uniform(0.11, 0.13)
-            timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
+            # Under-it popup: mix steep catcher/infield pop-ups with shallow bloopers.
+            if self.rng.random() < 0.35:
+                dx = -side_sign * self.rng.uniform(0.05, 0.25)
+                dy = -self.rng.uniform(0.16, 0.20)
+                timing_ms = self.rng.choice((-10.0, 5.0, 20.0, 35.0, 48.0))
+            else:
+                dx = -side_sign * self.rng.uniform(0.42, 0.55)
+                dy = -self.rng.uniform(0.11, 0.13)
+                timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
             bad_charge = _clamp(0.10 + 0.28 * power_u, 0.10, 0.40)
 
         fallback_swing: Optional[SwingInput] = None

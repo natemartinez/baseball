@@ -11,6 +11,7 @@ import math
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.engine.game_engine.fielding_logic import ActiveDefense, FielderState
+from backend.engine.game_engine.fielding_logic.zones import is_in_responsibility_zone
 from backend.engine.game_engine.physics.ball_flight import (
     CONTACT_HEIGHT_FT,
     GROUND_LAUNCH_ANGLE,
@@ -200,7 +201,7 @@ def compute_pursuit_envelope(position_id: str, range_rating: float) -> float:
         return 120.0 + 25.0 * u_range
     if pos in ("1B", "2B", "3B", "SS"):
         return 60.0 + 25.0 * u_range
-    return 35.0 + 15.0 * u_range
+    return 52.0 + 15.0 * u_range
 
 
 def effective_catch_margin(
@@ -262,7 +263,10 @@ def _compute_airborne_pursuit_reach(
     t_delay = f.reaction_delay_s + dt_read + dt_turn + dt_track
     eff_speed = f.sprint_speed_fps * f.route_efficiency * route_mult * speed_mult
     if t <= t_delay:
-        return f.glove_radius_ft, eff_speed, t_delay
+        reflex_radius = min(1.5, f.glove_radius_ft)
+        u_react = max(0.0, min(1.0, t / t_delay)) if t_delay > 0.0 else 1.0
+        pre_reach = reflex_radius + (f.glove_radius_ft - reflex_radius) * u_react
+        return pre_reach, eff_speed, t_delay
 
     dt_sprint = t - t_delay
     tau = 0.75 - (f.range_rating / 100.0) * 0.20
@@ -302,6 +306,18 @@ def _build_fielded_intercept(
     )
 
 
+def _synthesized_catcher() -> FielderState:
+    """Synthesizes Catcher (C) behind home plate for foul/home-plate pop-up pursuit."""
+    from backend.engine.models.player import Player
+
+    catcher = Player(
+        name="Catcher",
+        position="C",
+        ratings={"speed": 45.0, "fielding": 75.0, "range": 60.0, "reaction": 75.0},
+    )
+    return FielderState(player=catcher, position_id="C", x=0.0, y=-2.5, depth_ft=2.5)
+
+
 def _evaluate_airborne_tick(
     defense: ActiveDefense,
     missed_fielders: set,
@@ -325,12 +341,18 @@ def _evaluate_airborne_tick(
     fallbacks: List[Tuple[float, FielderState, str, float, float]] = []
     at_wall = s >= fence_dist - 6.0
 
-    for f in defense.fielders.values():
+    fielders_to_check = list(defense.fielders.values())
+    if "C" not in defense.fielders:
+        fielders_to_check.append(_synthesized_catcher())
+
+    for f in fielders_to_check:
         if f.position_id in missed_fielders:
             continue
-        if f.is_infield and y > 185.0:
+        in_c_zone = is_in_responsibility_zone("C", x, y) and f.position_id in ("C", "P", "1B", "3B")
+        if not in_c_zone and not is_in_responsibility_zone(f.position_id, x, y, margin_ft=15.0):
             continue
-        if not f.is_infield and y < 125.0:
+
+        if not is_descending and t < f.reaction_delay_s:
             continue
 
         dist_from_start = f.distance_to(x, y)
@@ -343,23 +365,25 @@ def _evaluate_airborne_tick(
         elif is_descending:
             max_catch_z = 5.5
         else:
-            if dist_from_start > f.glove_radius_ft:
+            if dist_from_start > f.glove_radius_ft or t < f.reaction_delay_s:
                 continue
             max_catch_z = f.max_vertical_reach_ft
 
         if z > max_catch_z:
             continue
 
-        r_reach, eff_speed, _ = _compute_airborne_pursuit_reach(
+        r_reach, eff_speed, t_delay = _compute_airborne_pursuit_reach(
             f, t, y, spray_deg, launch, d_total, s=s, fence_dist=fence_dist
         )
         raw_margin = (r_reach - dist_from_start) / eff_speed if eff_speed > 0 else 0.0
         eff_margin = effective_catch_margin(raw_margin, dist_from_start, f.is_infield)
+        react_scale = max(0.25, min(1.0, t / t_delay)) if (t < t_delay and t_delay > 0.0) else 1.0
 
         if dist_from_start <= r_reach:
             if z >= 2.0 and not (at_wall and 6.5 <= z <= 10.5):
                 if (
-                    is_routine_trajectory
+                    t >= t_delay
+                    and is_routine_trajectory
                     and eff_margin >= 0.25
                     and (f.is_infield or dist_from_start <= 85.0)
                 ):
@@ -368,12 +392,15 @@ def _evaluate_airborne_tick(
                 else:
                     long_tax = 0.011 * max(0.0, dist_from_start - 85.0) if not f.is_infield else 0.0
                     p_catch = _clamp(
-                        0.55
-                        + 0.25 * _clamp_unit(f.fielding_rating)
-                        + 0.15 * _clamp_unit(f.route_rating)
-                        + _clamp(0.35 * eff_margin, -0.45, 0.20)
-                        - long_tax,
-                        0.30,
+                        (
+                            0.55
+                            + 0.25 * _clamp_unit(f.fielding_rating)
+                            + 0.15 * _clamp_unit(f.route_rating)
+                            + _clamp(0.35 * eff_margin, -0.45, 0.20)
+                            - long_tax
+                        )
+                        * react_scale,
+                        0.20,
                         0.98,
                     )
                     standing.append((dist_from_start, f, "RUNNING_CATCH", z, p_catch))
@@ -421,80 +448,71 @@ def solve_defense_intercept(
     t_hang = float(ball_flight["t_hang"])
     d_landing = float(ball_flight["landing_distance_ft"])
     d_total = float(ball_flight["total_distance_ft"])
-    fence_dist = fence_distance_for_spray(spray_deg)
+    fence_dist = 60.0 if abs(spray_deg) > 90.0 else fence_distance_for_spray(spray_deg)
 
     launch = ball_flight.get("launch_angle_deg", 15.0)
     is_ground_ball = launch < 10.0
 
-    # 1. Infield Ground Ball Interception
+    # 1. Infield Ground Ball Interception (chronological angled pursuit)
+    dt = 0.02
     if is_ground_ball:
         ev = ball_flight.get("exit_velocity_mph", 90.0)
-        candidates: List[Tuple[float, float, FielderState, float]] = []
-        for f in defense.infielders():
-            pos_id = f.position_id
-            if pos_id not in ("P", "1B", "2B", "3B", "SS"):
+        steps_infield = int(math.ceil(t_total / dt))
+        for step in range(steps_infield + 1):
+            t = min(t_total, step * dt)
+            s, z = pos_fn(t)
+            if s > 165.0 or s > d_total + 5.0:
+                break
+            if s < 10.0 or z > 4.5:
                 continue
-            s_closest = f.x * sin_phi + f.y * cos_phi
-            # Pitcher follow-through recovery
-            if pos_id == "P" and s_closest < 50.0:
-                continue
-            if s_closest < 10.0 or s_closest > d_total + 5.0 or s_closest > 165.0:
-                continue
-            d_perp = abs(f.x * cos_phi - f.y * sin_phi)
-
-            if pos_id == "P":
-                if ev >= 82.0:
-                    r_ground = 3.3 + (f.range_rating / 100.0) * 1.5
+            x = s * sin_phi
+            y = s * cos_phi
+            cands: List[Tuple[float, FielderState]] = []
+            for f in defense.infielders():
+                pos_id = f.position_id
+                if pos_id not in ("P", "1B", "2B", "3B", "SS"):
+                    continue
+                if pos_id == "P" and (s < 50.0 or ev >= 85.0):
+                    continue
+                if not is_in_responsibility_zone(pos_id, x, y, margin_ft=8.0):
+                    continue
+                s_closest = f.x * sin_phi + f.y * cos_phi
+                if pos_id != "P" and ev >= 75.0 and s < s_closest - 4.0:
+                    continue
+                dist = f.distance_to(x, y)
+                if pos_id == "P":
+                    r_p = (3.2 + (f.range_rating / 100.0) * 1.4) if ev >= 82.0 else (5.0 + (f.range_rating / 100.0) * 2.0)
+                    r_ground = r_p if t >= f.reaction_delay_s * 0.5 else min(1.5, r_p)
                 else:
-                    r_ground = 5.5 + (f.range_rating / 100.0) * 2.5
-            elif pos_id in ("1B", "3B"):
-                r_ground = f.reach_radius_ft + 5.0
-            else:
-                lo, hi = 0.0, t_total
-                for _ in range(12):
-                    mid = (lo + hi) / 2.0
-                    if pos_fn(mid)[0] < s_closest:
-                        lo = mid
+                    if t <= f.reaction_delay_s:
+                        u_react = max(0.0, min(1.0, t / f.reaction_delay_s)) if f.reaction_delay_s > 0.0 else 1.0
+                        reflex = min(1.8, f.glove_radius_ft)
+                        r_ground = reflex + (f.glove_radius_ft - reflex) * u_react
                     else:
-                        hi = mid
-                t_transit = lo
-                dt_sprint = max(0.0, t_transit - f.reaction_delay_s)
-                tau = 0.65 - (f.range_rating / 100.0) * 0.15
-                d_sprint = (
-                    f.sprint_speed_fps * (dt_sprint - tau * (1.0 - math.exp(-dt_sprint / tau)))
-                    if dt_sprint > 0.0
-                    else 0.0
+                        dt_sprint = t - f.reaction_delay_s
+                        tau = 0.65 - (f.range_rating / 100.0) * 0.15
+                        d_sprint = f.sprint_speed_fps * (dt_sprint - tau * (1.0 - math.exp(-dt_sprint / tau)))
+                        r_dynamic = d_sprint * f.route_efficiency + f.reach_radius_ft
+                        r_cap = (
+                            21.0 + (f.range_rating / 100.0) * 5.0
+                            if pos_id in ("1B", "3B")
+                            else 30.0 + (f.range_rating / 100.0) * 6.0
+                        )
+                        r_ground = min(r_cap, r_dynamic)
+                if dist <= r_ground:
+                    cands.append((dist, f))
+
+            if cands:
+                cands.sort(key=lambda c: c[0])
+                d_intercept, winner = cands[0]
+                is_backhand = (
+                    (winner.position_id in ("SS", "3B") and spray_deg > 0)
+                    or (winner.position_id in ("2B", "1B") and spray_deg < 0)
                 )
-                r_dynamic = d_sprint * f.route_efficiency + f.reach_radius_ft
-                r_max_infield = 24.0 + (f.range_rating / 100.0) * 5.0
-                r_ground = min(r_max_infield, r_dynamic)
-
-            if d_perp <= r_ground:
-                dist = f.distance_to(s_closest * sin_phi, s_closest * cos_phi)
-                candidates.append((s_closest, dist, f, d_perp))
-
-        if candidates:
-            candidates.sort(key=lambda c: (c[0], c[1]))
-            s_field, _, winner, d_perp = candidates[0]
-            lo, hi = 0.0, t_total
-            for _ in range(15):
-                mid = (lo + hi) / 2.0
-                s_mid, _ = pos_fn(mid)
-                if s_mid < s_field:
-                    lo = mid
-                else:
-                    hi = mid
-            t_field = lo
-            x_field = s_field * sin_phi
-            y_field = s_field * cos_phi
-            is_backhand = (
-                (winner.position_id in ("SS", "3B") and spray_deg > 0)
-                or (winner.position_id in ("2B", "1B") and spray_deg < 0)
-            )
-            fielding_type = "BACKHAND_PICK" if (d_perp > winner.glove_radius_ft and is_backhand) else "GROUND_SCOOP"
-            return _build_fielded_intercept(
-                ball_flight, spray_deg, winner, fielding_type, s_field, t_field, x_field, y_field, 0.0
-            )
+                fielding_type = "BACKHAND_PICK" if (d_intercept > winner.glove_radius_ft and is_backhand) else "GROUND_SCOOP"
+                return _build_fielded_intercept(
+                    ball_flight, spray_deg, winner, fielding_type, s, t, x, y, 0.0
+                )
 
     # 2. Airborne Flight Interception (t <= t_hang)
     dt = 0.02
@@ -513,33 +531,33 @@ def solve_defense_intercept(
 
         is_routine_trajectory = launch >= 22.0 or t_hang >= 3.8
 
-        # Pass 1: evaluate standing/reachable catches across ticks before falling back to dive/wall-leap
-        for pass_mode in ("standing", "fallback"):
-            for step in range(steps + 1):
-                t = min(t_hang, step * dt)
-                s, z = pos_fn(t)
-                if s >= fence_dist:
-                    break
+        # Single chronological pass: at each tick, check standing catches then fallback dives/wall-leaps
+        # so the earliest valid intercept locks fielding_type without a later tick overriding it.
+        for step in range(steps + 1):
+            t = min(t_hang, step * dt)
+            s, z = pos_fn(t)
+            if s >= fence_dist:
+                break
 
-                is_descending = t >= t_apex
-                x = s * sin_phi
-                y = s * cos_phi
-                standing_cands, fallback_cands = _evaluate_airborne_tick(
-                    defense=defense,
-                    missed_fielders=missed_fielders,
-                    t=t,
-                    s=s,
-                    z=z,
-                    x=x,
-                    y=y,
-                    is_descending=is_descending,
-                    is_routine_trajectory=is_routine_trajectory,
-                    spray_deg=spray_deg,
-                    launch=launch,
-                    d_total=d_total,
-                    fence_dist=fence_dist,
-                )
-                active_cands = standing_cands if pass_mode == "standing" else fallback_cands
+            is_descending = t >= t_apex
+            x = s * sin_phi
+            y = s * cos_phi
+            standing_cands, fallback_cands = _evaluate_airborne_tick(
+                defense=defense,
+                missed_fielders=missed_fielders,
+                t=t,
+                s=s,
+                z=z,
+                x=x,
+                y=y,
+                is_descending=is_descending,
+                is_routine_trajectory=is_routine_trajectory,
+                spray_deg=spray_deg,
+                launch=launch,
+                d_total=d_total,
+                fence_dist=fence_dist,
+            )
+            for active_cands in (standing_cands, fallback_cands):
                 for _, winner, fielding_type, intercept_z, p_catch in active_cands:
                     if winner.position_id in missed_fielders:
                         continue
@@ -551,10 +569,10 @@ def solve_defense_intercept(
 
     # 3. Ball Lands Uncaught: Outfielders Retrieve Rolling Ball
     steps_total = int(math.ceil(t_total / dt))
-    min_recovery_t = (t_hang + 0.35) if missed_fielders else t_hang
+    min_recovery_t = (t_hang + 0.35) if missed_fielders else (t_hang + 0.06)
     for step in range(steps + 1, steps_total + 1):
         t = min(t_total, step * dt)
-        if missed_fielders and t < min_recovery_t:
+        if t < min_recovery_t:
             continue
         s, z = pos_fn(t)
         if s >= fence_dist:
@@ -564,7 +582,11 @@ def solve_defense_intercept(
         x = s * sin_phi
         y = s * cos_phi
         candidates_out: List[Tuple[float, FielderState]] = []
-        for f in defense.outfielders():
+        eligible_out = [
+            f for f in defense.outfielders()
+            if is_in_responsibility_zone(f.position_id, x, y, margin_ft=25.0)
+        ] or defense.outfielders()
+        for f in eligible_out:
             dist = f.distance_to(x, y)
             if is_ground_ball:
                 dt_sprint = max(0.0, t - f.reaction_delay_s)

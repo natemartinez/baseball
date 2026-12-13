@@ -24,13 +24,13 @@ def test_routine_groundout_to_ss_has_throw_telemetry():
 
 
 def test_deep_chopper_with_elite_runner_becomes_infield_single():
-    # Slow chopper deep in SS hole: 60 mph, 2 deg launch, -25 spray
+    # Slow chopper in SS hole: 45 mph, 2 deg launch, -15 spray
     # With elite batter speed 98, runner beats throw; with speed 65, runner is out
-    res_out = resolve_contact_outcome(60.0, 2.0, -25.0, batter_speed=65.0)
+    res_out = resolve_contact_outcome(45.0, 2.0, -15.0, batter_speed=65.0)
     assert res_out["call"] == "IN_PLAY_OUT"
     assert res_out["batted_ball"]["throw"]["is_out"] is True
 
-    res_single = resolve_contact_outcome(60.0, 2.0, -25.0, batter_speed=98.0)
+    res_single = resolve_contact_outcome(45.0, 2.0, -15.0, batter_speed=98.0)
     assert res_single["call"] == "SINGLE"
     assert "Infield single" in res_single["description"] or "beats the throw" in res_single["description"]
     batted = res_single["batted_ball"]

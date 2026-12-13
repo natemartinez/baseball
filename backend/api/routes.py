@@ -918,3 +918,78 @@ def pitcher_info():
         'control': control,
         'arsenal': arsenal_list,
     })
+
+
+@api_bp.route('/api/debug/hit', methods=['POST'])
+def debug_hit():
+    """Solve a debug hit from the authoritative PitchingEngine -> Bat -> Fielding pipeline."""
+    payload = request.get_json(silent=True) or {}
+    engine = get_or_create_engine()
+
+    # Targeted (x, y) + launch_angle_deg mode for Mini-Field Picker
+    if all(k in payload for k in ('target_x_ft', 'target_y_ft', 'launch_angle_deg')):
+        try:
+            tx = float(payload['target_x_ft'])
+            ty = float(payload['target_y_ft'])
+            launch = float(payload['launch_angle_deg'])
+            raw_ev = payload.get('exit_velocity_mph')
+            ev_override = float(raw_ev) if raw_ev is not None else None
+        except (TypeError, ValueError):
+            return jsonify({
+                'status': 'error',
+                'message': 'target_x_ft, target_y_ft, launch_angle_deg, and optional exit_velocity_mph must be numbers',
+            }), 400
+
+        from backend.engine.game_engine.orchestration.debug_hit import solve_targeted_debug_hit
+
+        result = solve_targeted_debug_hit(
+            engine,
+            target_x_ft=tx,
+            target_y_ft=ty,
+            launch_angle_deg=launch,
+            exit_velocity_mph=ev_override,
+        )
+        return jsonify({'status': 'success', **result})
+
+    # Raw physics probe mode only when all 3 explicit numbers are supplied
+    if all(k in payload for k in ('exit_velocity_mph', 'launch_angle_deg', 'spray_angle_deg')):
+        try:
+            ev = float(payload['exit_velocity_mph'])
+            launch = float(payload['launch_angle_deg'])
+            spray = float(payload['spray_angle_deg'])
+        except (TypeError, ValueError):
+            return jsonify({
+                'status': 'error',
+                'message': 'exit_velocity_mph, launch_angle_deg, and spray_angle_deg must be numbers',
+            }), 400
+
+        from backend.engine.batting_engine.contact.contact_outcome import resolve_contact_outcome
+        from backend.engine.game_engine.fielding_logic import ActiveDefense
+
+        defense = engine.get_active_defense() if engine is not None else ActiveDefense.default()
+        outcome = resolve_contact_outcome(ev, launch, spray, defense=defense)
+        if outcome is None or outcome.get('batted_ball') is None:
+            return jsonify({'status': 'error', 'message': 'Unable to solve batted ball trace'}), 400
+        return jsonify({
+            'status': 'success',
+            'call': outcome['call'],
+            'description': outcome['description'],
+            'batted_ball': outcome['batted_ball'],
+        })
+
+    if engine is None:
+        return jsonify({'status': 'error', 'message': 'No active game engine available'}), 503
+
+    raw_seed = payload.get('seed')
+    seed: int | None = None
+    if raw_seed is not None:
+        try:
+            seed = int(raw_seed)
+        except (TypeError, ValueError):
+            return jsonify({'status': 'error', 'message': 'seed must be an integer'}), 400
+
+    contact_bias = str(payload.get('contact_bias', 'auto') or 'auto')
+    from backend.engine.game_engine.orchestration.debug_hit import simulate_debug_hit
+
+    result = simulate_debug_hit(engine, contact_bias=contact_bias, seed=seed)
+    return jsonify({'status': 'success', **result})

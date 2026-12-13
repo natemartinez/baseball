@@ -4,6 +4,7 @@ import {
   DEFAULT_SHOW_RESPONSIBILITY_RINGS,
   FIELDER_MESH_DIMENSIONS,
   FIELDER_MODEL_SCALE,
+  shouldRenderCatcherMesh,
   shouldRenderResponsibilityRing,
 } from '../FielderLayer';
 import { CATCH_INDICATOR_DIMENSIONS } from '../CatchIndicator';
@@ -74,7 +75,7 @@ describe('FielderLayer Animation Logic & Transitions', () => {
       totalDuration: 1.0,
     });
 
-    assert.equal(positions.size, 8);
+    assert.equal(positions.size, 9);
     const cf = positions.get('CF');
     assert.ok(cf);
     assert.deepEqual(cf.scenePos, [0.0, 0.0, -335.0]);
@@ -115,6 +116,24 @@ describe('FielderLayer Animation Logic & Transitions', () => {
     assert.ok(CATCH_INDICATOR_DIMENSIONS.ringOuter <= CATCH_INDICATOR_DIMENSIONS.pulseInner);
     assert.ok(CATCH_INDICATOR_DIMENSIONS.pulseInner < CATCH_INDICATOR_DIMENSIONS.pulseOuter);
     assert.ok(CATCH_INDICATOR_DIMENSIONS.beaconY - CATCH_INDICATOR_DIMENSIONS.beaconRadius > 0.5);
+  });
+
+  it('hides the Catcher mesh in batter PITCH camera POV and shows it during batted-ball play', () => {
+    assert.equal(shouldRenderCatcherMesh(null, 'PITCH'), false);
+    assert.equal(shouldRenderCatcherMesh(null, null), false);
+    const ball: ActiveBattedBallData = {
+      id: 'batted-1',
+      hangTime: 2.5,
+      samples: [[0, 0, 3, 0], [0, -15, 0, 2.5]],
+      isGrounder: false,
+      landingPos: [0, 0, 15],
+      launchAngle: 70,
+      apexHeight: 45,
+      distance: 15,
+    };
+    assert.equal(shouldRenderCatcherMesh(ball, 'PITCH'), false);
+    assert.equal(shouldRenderCatcherMesh(ball, 'TRACKING'), true);
+    assert.equal(shouldRenderCatcherMesh(ball, 'GROUNDER'), true);
   });
 });
 

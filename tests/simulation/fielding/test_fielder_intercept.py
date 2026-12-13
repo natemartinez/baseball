@@ -445,3 +445,99 @@ def test_unfielded_populates_nearest_outfielder_chaser_and_chase_speed():
     assert res.intercept_y > 0.0
     assert res.chase_speed_fps == pytest.approx(rf_state.sprint_speed_fps, abs=0.05)
 
+
+def test_pre_reaction_airborne_reach_is_reflex_only():
+    from backend.engine.game_engine.physics.fielder_intercept import _compute_airborne_pursuit_reach
+
+    defense = _make_outfield_lineup(cf_ratings={"speed": 80.0, "fielding": 80.0, "reaction": 80.0})
+    cf = defense.get_fielder("CF")
+
+    r_at_launch, _, t_delay = _compute_airborne_pursuit_reach(
+        cf, t=0.0, y=cf.y, spray_deg=0.0, launch=28.0, d_total=320.0, s=cf.y, fence_dist=400.0
+    )
+    r_mid_react, _, _ = _compute_airborne_pursuit_reach(
+        cf, t=t_delay * 0.5, y=cf.y, spray_deg=0.0, launch=28.0, d_total=320.0, s=cf.y, fence_dist=400.0
+    )
+    r_after_react, _, _ = _compute_airborne_pursuit_reach(
+        cf, t=t_delay, y=cf.y, spray_deg=0.0, launch=28.0, d_total=320.0, s=cf.y, fence_dist=400.0
+    )
+
+    assert r_at_launch < cf.glove_radius_ft
+    assert r_at_launch < r_mid_react < r_after_react
+    assert r_after_react == pytest.approx(cf.glove_radius_ft, abs=1e-6)
+
+
+def test_airborne_intercept_locks_earliest_tick_without_fallback_override():
+    import inspect
+    from backend.engine.game_engine.physics import fielder_intercept
+
+    src = inspect.getsource(fielder_intercept.solve_defense_intercept)
+    assert 'for pass_mode in ("standing", "fallback")' not in src
+
+
+def test_hard_corner_grounder_gets_past_third_base_with_angled_pursuit():
+    import math
+
+    defense = ActiveDefense.default()
+    # 110 mph grounder -28 deg in 5-6 hole gets past 3B (previously vacuumed by static reach_radius+5)
+    motion_hole = solve_continuous_ball_flight(110.0, -4.0, -28.0)
+    res_hole = solve_defense_intercept(motion_hole, spray_deg=-28.0, defense=defense)
+    assert res_hole.fielder_id != "3B" or res_hole.s_intercept > 165.0
+
+    # When 3B ranges laterally for a -31 deg grounder, route angles deeper than perpendicular s_closest
+    f_3b = defense.get_fielder("3B")
+    phi = math.radians(-31.0)
+    s_closest = f_3b.x * math.sin(phi) + f_3b.y * math.cos(phi)
+    motion_3b = solve_continuous_ball_flight(110.0, -4.0, -31.0)
+    res_3b = solve_defense_intercept(motion_3b, spray_deg=-31.0, defense=defense)
+    assert res_3b.fielder_id == "3B"
+    assert res_3b.s_intercept >= s_closest - 4.0
+
+
+def test_responsibility_zones_scope_fielder_eligibility_without_forcing_catches():
+    defense = ActiveDefense.default()
+    # Grounder past P's mound reach at -5 deg goes past P's zone depth (y>110) and is not fielded by P
+    motion_mid = solve_continuous_ball_flight(90.0, -2.0, -5.0)
+    res_mid = solve_defense_intercept(motion_mid, spray_deg=-5.0, defense=defense)
+    assert res_mid.fielder_id != "P"
+
+    # Fly ball in deep right field (x > 40, y > 115) is scoped to RF, never LF
+    motion_rf = solve_continuous_ball_flight(90.0, 32.0, 26.0)
+    res_rf = solve_defense_intercept(motion_rf, spray_deg=26.0, defense=defense)
+    assert res_rf.fielder_id == "RF"
+
+    # Line drive in deep left-center gap (104 mph, 16 deg, -14 deg) still drops for hit (designation != catch success)
+    motion_gap = solve_continuous_ball_flight(104.0, 16.0, -14.0)
+    res_gap = solve_defense_intercept(motion_gap, spray_deg=-14.0, defense=defense)
+    assert res_gap.fielding_type in ("GROUND_SCOOP", "UNFIELDED")
+
+
+def test_pop_fly_in_pitcher_catcher_zone_is_caught():
+    defense = ActiveDefense.default()
+    # High pop-up into pitcher-catcher zone (y ~ 25-40 ft)
+    motion_pop = solve_continuous_ball_flight(58.0, 68.0, 0.0)
+    res_pop = solve_defense_intercept(motion_pop, spray_deg=0.0, defense=defense)
+    assert res_pop.fielded is True
+    assert res_pop.fielder_id in ("P", "1B", "3B")
+    assert res_pop.fielding_type in ("ROUTINE_FLY_CATCH", "RUNNING_CATCH")
+
+
+def test_hard_grounders_toward_pitcher_zone_are_uncatchable_by_pitcher():
+    elite_pitcher_lineup = [
+        Player(
+            name=f"Player {pos}",
+            position=pos,
+            ratings={"speed": 100.0, "fielding": 100.0, "reaction": 100.0, "range": 100.0},
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    defense = ActiveDefense.from_lineup(elite_pitcher_lineup)
+    for ev in (85.0, 95.0, 110.0):
+        motion = solve_continuous_ball_flight(ev, -5.0, 0.0)
+        res = solve_defense_intercept(motion, spray_deg=0.0, defense=defense)
+        assert res.fielder_id != "P", f"Expected P never to catch hard grounder ({ev} mph), got P"
+
+
+
+
+

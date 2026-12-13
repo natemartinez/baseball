@@ -14,7 +14,8 @@ import type {
   CpuSwingPlan,
   SwingInputPayload,
 } from '../../types/api';
-import type { ControlMode, PitchPhase } from '../../store/gameStore';
+import { useGameStore, type ControlMode, type PitchPhase } from '../../store/gameStore';
+import { FIELDING_ZONES } from '../../services/fielders';
 import { BattedBallVisualizer } from './BattedBallVisualizer';
 import { BattingLayer } from './BattingLayer';
 import { computePitchCompletionS } from './battingMath';
@@ -186,9 +187,9 @@ export function FieldScene({
         />
       </mesh>
 
-      {/* Pitcher's mound */}
+      {/* Pitcher's mound (33% smaller radius & height) */}
       <mesh position={MOUND_POS}>
-        <cylinderGeometry args={[8.5, 9.0, 0.83, 32]} />
+        <cylinderGeometry args={[5.7, 6.0, 0.556, 32]} />
         <meshStandardMaterial color={DIRT_COLOR} roughness={0.95} />
       </mesh>
 
@@ -290,7 +291,9 @@ export function FieldScene({
       {/* Outfield foul poles with fair-territory screen wings */}
       <FoulPoles />
 
-      <FielderLayer activeBattedBall={activeBattedBall} />
+      <FielderLayer activeBattedBall={activeBattedBall} cameraMode={cameraMode} />
+
+      <DebugZonesOverlay />
 
       {cameraMode === 'PITCH' && (
         <BattingLayer
@@ -331,5 +334,40 @@ export function FieldScene({
         <PlateProjector onProject={onPlateProjected} />
       )}
     </>
+  );
+}
+
+function DebugZonesOverlay() {
+  const showDebugZones = useGameStore((s) => s.showDebugZones);
+  if (!showDebugZones) return null;
+
+  return (
+    <group>
+      {FIELDING_ZONES.map((z) => {
+        const x0 = z.xMin ?? -240;
+        const x1 = z.xMax ?? 240;
+        const y0 = z.yMin ?? -30;
+        const y1 = z.yMax ?? 420;
+        const width = Math.max(1, x1 - x0);
+        const depth = Math.max(1, y1 - y0);
+        const cx = (x0 + x1) * 0.5;
+        const cy = (y0 + y1) * 0.5;
+        return (
+          <mesh
+            key={`zone-3d-${z.id}`}
+            position={[cx, 0.08, -cy]}
+            rotation={[-Math.PI / 2, 0, 0]}
+          >
+            <planeGeometry args={[width, depth]} />
+            <meshBasicMaterial
+              color={z.color}
+              transparent
+              opacity={0.16}
+              depthWrite={false}
+            />
+          </mesh>
+        );
+      })}
+    </group>
   );
 }

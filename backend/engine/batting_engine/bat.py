@@ -471,6 +471,16 @@ class Bat:
             exit_y = ball_vel[1] - (1.0 + restitution) * v_normal * normal[1] + TANGENTIAL_TRANSFER * sweet * bat_tan_y
             exit_z = ball_vel[2] - (1.0 + restitution) * v_normal * normal[2] + TANGENTIAL_TRANSFER * sweet * bat_tan_z
 
+            # Steep undercut pop-ups (ball grazes top of barrel): damp horizontal carry
+            # and glancing vertical energy so pop-ups can land in the catcher's zone.
+            if normal[1] > 0.65:
+                horiz_damp = max(0.06, 1.0 - 4.2 * (normal[1] - 0.65))
+                exit_x *= horiz_damp
+                exit_z *= horiz_damp
+                if normal[1] > 0.72:
+                    vert_damp = max(0.60, 1.0 - 1.8 * (normal[1] - 0.72))
+                    exit_y *= vert_damp
+
             speed_fps = math.sqrt(exit_x * exit_x + exit_y * exit_y + exit_z * exit_z)
             horiz_fps = math.sqrt(exit_x * exit_x + exit_z * exit_z)
             bat_speed_fps = math.sqrt(bat_vel[0] * bat_vel[0] + bat_vel[2] * bat_vel[2])
@@ -480,10 +490,11 @@ class Bat:
             raw_ev_mph = (speed_fps / MPH_TO_FPS) * zone_mult
             raw_eff = delivery.get("pitch_effectiveness")
             eff = 80.0 if raw_eff is None else float(raw_eff)
-            ev_mph = _clamp(apply_effectiveness_to_exit_velocity(raw_ev_mph, eff), 45.0, 122.0)
+            ev_floor = 35.0 if normal[1] > 0.72 else 45.0
+            ev_mph = _clamp(apply_effectiveness_to_exit_velocity(raw_ev_mph, eff), ev_floor, 122.0)
 
-            la_deg = _clamp(math.degrees(math.atan2(exit_y, horiz_fps)), -25.0, 78.0)
-            spray_deg = _clamp(math.degrees(math.atan2(exit_x, -exit_z)), -65.0, 65.0)
+            la_deg = _clamp(math.degrees(math.atan2(exit_y, horiz_fps)), -25.0, 88.0)
+            spray_deg = _clamp(math.degrees(math.atan2(exit_x, -exit_z)), -180.0, 180.0)
             tier = _classify_contact_tier(ev_mph, la_deg)
 
             return BatContactResult(

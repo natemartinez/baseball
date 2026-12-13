@@ -17,7 +17,7 @@ describe('FieldScene & Hit Presets End-to-End Choreography Wiring', () => {
         totalDuration: activeBall.hangTime,
       });
 
-      assert.equal(startPositions.size, 8);
+      assert.equal(startPositions.size, 9);
 
       if (activeBall.fielderId && activeBall.fielderStart) {
         const activeFielder = startPositions.get(activeBall.fielderId);
@@ -37,7 +37,7 @@ describe('FieldScene & Hit Presets End-to-End Choreography Wiring', () => {
         totalDuration: activeBall.hangTime,
       });
 
-      assert.equal(endPositions.size, 8);
+      assert.equal(endPositions.size, 9);
 
       if (activeBall.fielderId && activeBall.interceptPoint) {
         const activeFielder = endPositions.get(activeBall.fielderId);

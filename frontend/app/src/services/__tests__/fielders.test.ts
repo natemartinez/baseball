@@ -4,7 +4,7 @@ import { FIELDERS, fielderResponsibleFor, fielderForLanding } from '../fielders'
 
 describe('fielders service responsibility radius', () => {
   it('defines responsibility_radius for all fielders', () => {
-    assert.equal(FIELDERS.length, 8);
+    assert.equal(FIELDERS.length, 9);
     for (const fielder of FIELDERS) {
       assert.ok(fielder.responsibility_radius > 0);
       assert.equal((fielder as any).radius, undefined);
