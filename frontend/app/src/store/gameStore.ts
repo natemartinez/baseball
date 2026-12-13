@@ -20,14 +20,10 @@ import type {
 import { STRIKE_ZONES, INNER_ZONES, CHASE_ZONES, BaseballApiError } from '../types/api';
 import type {
   Gameday2DPitchPacket,
-  GamedayFilterOptions,
-  CountCategory,
   SituationCategory,
 } from '../types/gameday';
 import { HttpGameService } from '../services/HttpGameService';
 import {
-  executeDelivery,
-  classifyGamedayZone,
   getZoneNominalTarget,
   isRulebookStrike,
 } from '../services/gamedayMath';
@@ -144,7 +140,6 @@ function seededGamePatch(
     pendingThrow: null,
     pendingResolution: null,
     gamedayLog: [],
-    selectedPitchPacketIndex: null,
     customTargetCoords: null,
     activeSeed: seed,
     controlMode: 'PITCHING',
@@ -167,7 +162,6 @@ function seededGamePatch(
 // ─── UI State ─────────────────────────────────────────────────────────────────
 
 export type LoadingState = 'idle' | 'loading' | 'success' | 'error';
-export type DevTab = 'strategy' | 'gameday' | 'calibration' | 'split' | 'scenarios';
 export type PitchPhase = 'IDLE' | 'IN_FLIGHT' | 'RESOLVING' | 'REACTING' | 'BATTED_BALL';
 export type ControlMode = 'PITCHING' | 'BATTING';
 
@@ -207,16 +201,9 @@ export interface GameUiState {
   pendingThrow: PitchThrowResponse | null;
   pendingResolution: PitchResolveResponse | null;
 
-  // Gameday Telemetry & Developer Menu State
+  // Gameday Telemetry
   gamedayLog: Gameday2DPitchPacket[];
-  selectedPitchPacketIndex: number | null; // null = latest pitch
   customTargetCoords: { x: number; z: number } | null;
-  isDevMenuOpen: boolean;
-  activeDevTab: DevTab;
-  countFilter: CountCategory;
-  situationFilter: string;
-  batterFilter: string;
-  pitchTypeFilter: string;
 
   // UI interaction state
   selectedPitchName: string;
@@ -307,14 +294,8 @@ export interface GameActions {
   throwDrillPitch(): Promise<void>;
   setBattingDrillOpen(open: boolean): void;
 
-  // Dev Menu & Gameday Telemetry
-  toggleDevMenu(open?: boolean): void;
+  // Gameday Telemetry
   setCustomTarget(coords: { x: number; z: number } | null): void;
-  setSelectedPitchPacketIndex(index: number | null): void;
-  setActiveDevTab(tab: DevTab): void;
-  setGamedayFilters(filters: Partial<GamedayFilterOptions>): void;
-  clearDebugLog(): void;
-  runFastCalibration(commandRating?: number, sampleSize?: number): void;
 
   // Strategy Menu
   toggleStrategyMenu(open?: boolean): void
@@ -356,9 +337,7 @@ const initialState: GameUiState = {
   pendingThrow: null,
   pendingResolution: null,
   gamedayLog: [],
-  selectedPitchPacketIndex: null,
   customTargetCoords: null,
-  isDevMenuOpen: false,
   isStrategyMenuOpen: false,
   isTeamSelectionOpen: false,
   availableTeams: [],
@@ -373,11 +352,6 @@ const initialState: GameUiState = {
   isPlayerCardModalOpen: false,
   isBattedBallPaused: false,
   showDebugZones: false,
-  activeDevTab: 'gameday',
-  countFilter: 'ALL',
-  situationFilter: 'ALL',
-  batterFilter: 'ALL',
-  pitchTypeFilter: 'ALL',
   selectedPitchName: 'Spin Monster Sweeper',
   selectedTargetZone: STRIKE_ZONES.HEART,
   isLineupDialogOpen: false,
@@ -434,7 +408,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         pendingThrow: null,
         pendingResolution: null,
         gamedayLog: [],
-        selectedPitchPacketIndex: null,
         activeSeed: null,
         controlMode: 'PITCHING',
         battingDrill: null,
@@ -487,7 +460,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         pendingThrow: null,
         pendingResolution: null,
         gamedayLog: [],
-        selectedPitchPacketIndex: null,
         activeSeed: null,
         controlMode: 'PITCHING',
         battingDrill: null,
@@ -573,7 +545,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         pendingThrow: null,
         pendingResolution: null,
         gamedayLog: [],
-        selectedPitchPacketIndex: null,
         customTargetCoords: null,
         activeSeed: null,
         controlMode: 'PITCHING',
@@ -715,7 +686,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         pendingThrow: null,
         pendingResolution: null,
         gamedayLog: [],
-        selectedPitchPacketIndex: null,
         customTargetCoords: null,
         selectedPitchName: first.pitchName ?? firstPitch ?? 'Four-Seam Fastball',
         selectedTargetZone: first.targetZone ?? STRIKE_ZONES.HEART,
@@ -764,7 +734,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         currentAtBatPitches: saved?.currentAtBatPitches ?? [],
         lastPitchEndedAtBat: saved?.lastPitchEndedAtBat ?? false,
         gamedayLog: saved?.gamedayLog ?? [],
-        selectedPitchPacketIndex: null,
         customTargetCoords: null,
         isPitching: false,
       });
@@ -1007,7 +976,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       lastPitchEndedAtBat: atBatEnded,
       pitchFeed: [pitch, ...s.pitchFeed].slice(0, 25),
       gamedayLog: packet ? [packet, ...s.gamedayLog].slice(0, 100) : s.gamedayLog,
-      selectedPitchPacketIndex: null,
       pitchPhase: 'IDLE',
       pendingThrow: null,
       pendingResolution: null,
@@ -1140,7 +1108,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         lastPitchEndedAtBat: atBatEnded,
         pitchFeed: [result.pitch_details, ...s.pitchFeed].slice(0, 25),
         gamedayLog: packet ? [packet, ...s.gamedayLog].slice(0, 100) : s.gamedayLog,
-        selectedPitchPacketIndex: null,
         isPitching: false,
         pitcherStamina: { ...s.pitcherStamina, [pitcherId]: newStamina },
         pitcherConfidence: { ...s.pitcherConfidence, [pitcherId]: newConfMap },
@@ -1203,11 +1170,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
     }
   },
 
-  // ─── Dev Menu & Gameday Telemetry ───────────────────────────────────────────
-
-  toggleDevMenu(open?: boolean) {
-    set((s) => ({ isDevMenuOpen: open !== undefined ? open : !s.isDevMenuOpen }));
-  },
+  // ─── Settings & Modals ──────────────────────────────────────────────────────
 
   toggleSettingsMenu(open?: boolean) {
     set((s) => ({ isSettingsMenuOpen: open !== undefined ? open : !s.isSettingsMenuOpen }));
@@ -1234,7 +1197,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
           isSettingsMenuOpen: false,
           isStrategyMenuOpen: false,
           isPitchFeedOpen: false,
-          isDevMenuOpen: false,
           isTrajectoryOpen: false,
         };
       }
@@ -1255,114 +1217,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
 
   setCustomTarget(coords: { x: number; z: number } | null) {
     set({ customTargetCoords: coords });
-  },
-
-  setSelectedPitchPacketIndex(index: number | null) {
-    set({ selectedPitchPacketIndex: index });
-  },
-
-  setActiveDevTab(tab: DevTab) {
-    set({ activeDevTab: tab });
-  },
-
-  setGamedayFilters(filters: Partial<GamedayFilterOptions>) {
-    set((s) => ({
-      countFilter: filters.countFilter !== undefined ? filters.countFilter : s.countFilter,
-      situationFilter: filters.situationFilter !== undefined ? filters.situationFilter : s.situationFilter,
-      batterFilter: filters.batterFilter !== undefined ? filters.batterFilter : s.batterFilter,
-      pitchTypeFilter: filters.pitchTypeFilter !== undefined ? filters.pitchTypeFilter : s.pitchTypeFilter,
-    }));
-  },
-
-  clearDebugLog() {
-    set({ gamedayLog: [], selectedPitchPacketIndex: null });
-  },
-
-  runFastCalibration(commandRating: number = 68, sampleSize: number = 100) {
-    const targets = [
-      { x: -0.55, z: 3.15 },
-      { x: 0.55, z: 3.15 },
-      { x: -0.55, z: 1.85 },
-      { x: 0.55, z: 1.85 },
-      { x: 0.00, z: 2.50 },
-      { x: 0.55, z: 2.50 },
-      { x: 0.00, z: 1.15 },
-      { x: 1.05, z: 2.50 },
-      // boundary-adjacent targets exercise the natural heart leak
-      { x: 0.40, z: 2.15 },
-      { x: -0.40, z: 2.15 },
-      { x: 0.40, z: 2.85 },
-      { x: -0.40, z: 2.85 },
-    ];
-
-    const newPackets: Gameday2DPitchPacket[] = [];
-    const state = get().gameState;
-    const pitcherName = state?.current_pitcher.name ?? 'Nolan McLean';
-    const batterName = state?.current_batter.name ?? 'Aaron Judge';
-
-    for (let i = 0; i < sampleSize; i++) {
-      const target = targets[i % targets.length];
-      const intendedCat = classifyGamedayZone(target.x, target.z);
-      const execution = executeDelivery(target.x, target.z, commandRating, i, 70);
-      const realizedCat = classifyGamedayZone(execution.realizedX, execution.realizedZ);
-
-      const packet: Gameday2DPitchPacket = {
-        meta: {
-          pitchNumber: i + 1,
-          pitcherName,
-          pitcherOvr: 88,
-          commandRating,
-          staminaPct: Math.max(20, 100 - Math.round((i / sampleSize) * 35)),
-          pitchesThrown: i + 1,
-          inning: Math.floor(i / 15) + 1,
-          isTopInning: true,
-          count: { balls: i % 4, strikes: (i * 2) % 3, outs: i % 3 },
-          runnersOnBase: { first: i % 3 === 0, second: i % 5 === 0, third: i % 7 === 0 },
-          batterName,
-          batterId: 99,
-          situationCategory: i % 4 === 0 ? 'RISP' : i % 3 === 0 ? 'TWO_OUTS' : 'NEUTRAL',
-        },
-        strategy: {
-          repertoireProbabilities: { 'Spin Monster Sweeper': 0.45, 'Four-Seam Fastball': 0.35, 'Power Sinker': 0.15, 'Spike Curveball': 0.05 },
-          selectedPitch: i % 2 === 0 ? 'Spin Monster Sweeper' : 'Four-Seam Fastball',
-          dynamicModifier: 1.05,
-          strategyName: 'CALIBRATION_BENCHMARK_BURST',
-          rationale: `Monte Carlo benchmark trial #${i + 1}`,
-        },
-        intent: {
-          targetX: target.x,
-          targetZ: target.z,
-          intendedZone: intendedCat,
-          targetSpeedMph: 94.5,
-          isManualOverride: false,
-        },
-        execution: {
-          realizedX: execution.realizedX,
-          realizedZ: execution.realizedZ,
-          realizedSpeedMph: 94.2,
-          maxRadiusInches: execution.maxRadiusInches,
-          radialMissInches: execution.radialMissInches,
-          deltaXInches: execution.deltaXInches,
-          deltaZInches: execution.deltaZInches,
-          sigmaXFeet: execution.sigmaFeet,
-          sigmaZFeet: execution.sigmaFeet,
-          isHeartZoneLeak: intendedCat !== 'HEART' && realizedCat === 'HEART',
-          hitShadowZoneTarget: intendedCat === 'SHADOW' && realizedCat === 'SHADOW',
-          realizedZoneCategory: realizedCat,
-        },
-        result: {
-          call: isRulebookStrike(execution.realizedX, execution.realizedZ)
-            ? 'CALLED_STRIKE'
-            : 'BALL',
-          isStrike: isRulebookStrike(execution.realizedX, execution.realizedZ),
-          description: `Fast calibration delivery #${i + 1}`,
-        },
-      };
-
-      newPackets.push(packet);
-    }
-
-    set({ gamedayLog: newPackets, selectedPitchPacketIndex: null });
   },
 
   // ─── UI mutations ──────────────────────────────────────────────────────────

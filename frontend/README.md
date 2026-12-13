@@ -2,7 +2,7 @@
 
 The Expo (React Native) client for the MLB Baseball Simulation, vendored into the
 backend repo at `frontend/`. It renders the scoreboard, strike zone, pitch
-selection, strategy decider, at-bat outcome feed, and the Gameday Dev Menu.
+selection, strategy decider, and at-bat outcome feed.
 
 The authoritative simulation engine and REST API live in the repository root
 (Python Flask, port `5050`). This directory contains only the client.
@@ -17,7 +17,7 @@ frontend/
 │   └── src/
 │       ├── components/         # Scorebug, Diamond, MatchupCard, StrikeZoneGrid,
 │       │                       # PitchSelector, PitchOutcomeFeed, LineupDialog, ...
-│       │   └── debug/          # Gameday Dev Menu, visualizer, calibration, strategy ingest
+│       │   └── debug/          # Hit test launcher and error envelope banner
 │       ├── screens/            # BaseballSimScreen
 │       ├── services/           # HttpGameService, game math, strategy and physics helpers
 │       ├── store/              # Zustand game store
@@ -48,8 +48,7 @@ npx expo start --web     # http://localhost:8081
 
 The client always talks to the Flask API; there is no offline mode. On web it
 defaults to `http://localhost:5050` (see `app/.env.example`), so start the Python
-backend before playing. In the **Gameday Dev Menu** (`Shift+D` / tap **DEV**),
-open the **SEEDS** tab to restart a fresh game from a preset or custom seed.
+backend before playing.
 
 ## Physics & Documentation
 

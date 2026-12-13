@@ -28,14 +28,13 @@ interface SettingsMenuItem {
  *
  * Visibility is controlled by the store's isSettingsMenuOpen / toggleSettingsMenu
  * (mirrors the StrategyMenuModal pattern). Holds the AI Strategy & Pitch Decider,
- * Gameday Dev Menu, Sim At-Bat, Reset Game, Lineups, and Rotation/Bullpen entries.
+ * Sim At-Bat, Reset Game, Lineups, and Rotation/Bullpen entries.
  */
 export function SettingsMenuModal() {
   const {
     isSettingsMenuOpen,
     toggleSettingsMenu,
     toggleStrategyMenu,
-    toggleDevMenu,
     simAtBat,
     resetGame,
     toggleTeamSelection,
@@ -75,14 +74,6 @@ export function SettingsMenuModal() {
       description: 'Rationale, ranked pitch weights & recommended target',
       accent: Colors.amber,
       onPress: () => run(() => toggleStrategyMenu(true)),
-    },
-    {
-      key: 'dev-menu',
-      icon: '⚡',
-      label: 'GAMEDAY DEV MENU',
-      description: 'Statcast 2D cross-section & calibration pipeline',
-      accent: Colors.gameday.accentCyan,
-      onPress: () => run(() => toggleDevMenu(true)),
     },
     {
       key: 'batting-practice',

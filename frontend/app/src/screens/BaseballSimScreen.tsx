@@ -55,7 +55,6 @@ import { PlayerCardModal } from '../components/menus/PlayerCardModal';
 import { SwingMeterWidget } from '../components/hud/SwingMeterWidget';
 import { BattingDrillHud } from '../components/hud/BattingDrillHud';
 import { BattingDrillModal } from '../components/menus/BattingDrillModal';
-import { GamedayDevMenuModal } from '../components/debug/GamedayDevMenuModal';
 import { HitTestLauncher } from '../components/debug/HitTestLauncher';
 import { getZoneNominalTarget, getAbilityTier } from '../services/gamedayMath';
 import { calculateConfidenceEffectiveCommand } from '../services/confidenceModel';
@@ -105,7 +104,6 @@ export function BaseballSimScreen() {
     battingDrill,
     isBattingDrillOpen,
     isSettingsMenuOpen,
-    isDevMenuOpen,
     isPitchFeedOpen,
     isStrategyMenuOpen,
     isTrajectoryOpen,
@@ -138,7 +136,6 @@ export function BaseballSimScreen() {
       battingDrill: s.battingDrill,
       isBattingDrillOpen: s.isBattingDrillOpen,
       isSettingsMenuOpen: s.isSettingsMenuOpen,
-      isDevMenuOpen: s.isDevMenuOpen,
       isPitchFeedOpen: s.isPitchFeedOpen,
       isStrategyMenuOpen: s.isStrategyMenuOpen,
       isTrajectoryOpen: s.isTrajectoryOpen,
@@ -307,7 +304,6 @@ export function BaseballSimScreen() {
   const battingModalOpen =
     isBattingDrillOpen ||
     isSettingsMenuOpen ||
-    isDevMenuOpen ||
     isPitchFeedOpen ||
     isStrategyMenuOpen ||
     isTrajectoryOpen ||
@@ -986,9 +982,6 @@ export function BaseballSimScreen() {
 
       {/* Pitch Trajectory (3D) page */}
       <PitchTrajectoryModal />
-
-      {/* Gameday Dev Menu Modal */}
-      <GamedayDevMenuModal />
 
       {/* Plug-and-play hit debugger for camera and flight testing */}
       <HitTestLauncher
