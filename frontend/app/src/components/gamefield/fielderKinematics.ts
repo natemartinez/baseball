@@ -1,12 +1,25 @@
 import { FIELDERS, FIELDING_ZONES, type Fielder, type FieldingZoneDef } from '../../services/fielders';
 import type { BattedBallSample } from '../../types/api';
 
+export type PursuitPhase = 'REACTING' | 'PURSUING' | 'CAMPED_WAITING' | 'CATCHING';
+
+export interface BackendPursuitTelemetry {
+  chaseSpeedFps?: number | null;
+  reactionDelaySec?: number | null;
+  catchType?: string | null;
+  directionAngleDeg?: number | null;
+}
+
 export interface FielderPursuitParams {
   startStatcast: [number, number] | [number, number, number];
   targetStatcast: [number, number] | [number, number, number];
   elapsedTime: number;
   totalDuration: number;
   reactionDelay?: number;
+  baseSprintFps?: number;
+  routeEfficiency?: number;
+  isGroundBall?: boolean;
+  telemetry?: BackendPursuitTelemetry;
 }
 
 export interface FielderPursuitState {
@@ -16,6 +29,12 @@ export interface FielderPursuitState {
   progress: number;
   hasBroken: boolean;
   isArrived: boolean;
+  speedFps: number;
+  phase: PursuitPhase;
+  visualArriveTime: number;
+  campedWaitSec: number;
+  effortFactor: number;
+  directionAngleDeg: number;
 }
 
 export interface CatchVisualProfile {
@@ -37,6 +56,9 @@ export interface AllFieldersParams {
   isFielded?: boolean;
   isGrounder?: boolean;
   chaseSpeedFps?: number | null;
+  fieldingType?: string | null;
+  reactionDelaySec?: number | null;
+  directionAngleDeg?: number | null;
 }
 
 export interface FielderRenderState {
@@ -46,6 +68,7 @@ export interface FielderRenderState {
   headingAngle: number;
   isPursuing: boolean;
   isArrived: boolean;
+  phase?: PursuitPhase;
 }
 
 export interface KinematicSegment {
@@ -126,7 +149,7 @@ function getZoneMarginFt(fielderId: string, isGrounder?: boolean): number {
   if (isGrounder) {
     return fielderId === 'C' || fielderId === 'P' ? 0.0 : 8.0;
   }
-  return 15.0;
+  return 0.0;
 }
 
 function isPointInZone(
@@ -230,7 +253,43 @@ export function statcastToScene(
 }
 
 /**
- * Computes pure kinematic pursuit positioning, progress, and heading for a fielder.
+ * Statcast directional cone modifier relative to Home Plate [0, 0, 0].
+ * 0 deg = straight in toward plate, 90 deg = lateral, 180 deg = straight back toward wall.
+ */
+export function computeDirectionalPenalty(
+  startPos: [number, number, number],
+  targetPos: [number, number, number],
+): { speedMult: number; turnDelaySec: number; angleDeg: number } {
+  const toHomeX = -startPos[0];
+  const toHomeZ = -startPos[2];
+  const homeDist = Math.hypot(toHomeX, toHomeZ);
+
+  const runX = targetPos[0] - startPos[0];
+  const runZ = targetPos[2] - startPos[2];
+  const runDist = Math.hypot(runX, runZ);
+
+  if (homeDist < 1e-3 || runDist < 1e-3) {
+    return { speedMult: 1.0, turnDelaySec: 0.0, angleDeg: 0 };
+  }
+
+  const cosAlpha = Math.max(
+    -1,
+    Math.min(1, (toHomeX * runX + toHomeZ * runZ) / (homeDist * runDist)),
+  );
+  const angleDeg = (Math.acos(cosAlpha) * 180) / Math.PI;
+
+  if (angleDeg >= 150) {
+    return { speedMult: 0.86, turnDelaySec: 0.08, angleDeg };
+  }
+  if (angleDeg > 60) {
+    return { speedMult: 0.97, turnDelaySec: 0.03, angleDeg };
+  }
+  return { speedMult: 1.0, turnDelaySec: 0.0, angleDeg };
+}
+
+/**
+ * Computes physical kinematic pursuit positioning, phase, and heading for a fielder
+ * via evaluateFielderSegment, decoupling sprint speed from totalDuration.
  */
 export function computeFielderPursuit(params: FielderPursuitParams): FielderPursuitState {
   const {
@@ -238,7 +297,11 @@ export function computeFielderPursuit(params: FielderPursuitParams): FielderPurs
     targetStatcast,
     elapsedTime,
     totalDuration,
-    reactionDelay = 0.25,
+    reactionDelay = 0.28,
+    baseSprintFps = 27.0,
+    routeEfficiency = 0.93,
+    isGroundBall = false,
+    telemetry,
   } = params;
 
   const startX = startStatcast[0];
@@ -247,51 +310,134 @@ export function computeFielderPursuit(params: FielderPursuitParams): FielderPurs
   const targetY = targetStatcast[1];
   const targetZ = targetStatcast.length > 2 ? (targetStatcast[2] as number) : 0.0;
 
-  // Guard reaction delay so it never exceeds half the total hang time
+  const startPos = statcastToScene(startX, startY, 0.0);
+  const targetPos = statcastToScene(targetX, targetY, 0.0);
   const effDuration = Math.max(0.05, totalDuration);
-  const effReaction = Math.min(reactionDelay, effDuration * 0.5);
 
-  let progress = 0.0;
-  let hasBroken = false;
-  let isArrived = false;
-  let currentX = startX;
-  let currentY = startY;
-
-  if (elapsedTime <= effReaction) {
-    progress = 0.0;
-    hasBroken = false;
-    isArrived = false;
-    currentX = startX;
-    currentY = startY;
-  } else if (elapsedTime >= effDuration) {
-    progress = 1.0;
-    hasBroken = true;
-    isArrived = true;
-    currentX = targetX;
-    currentY = targetY;
-  } else {
-    hasBroken = true;
-    isArrived = false;
-    const sprintDuration = Math.max(0.05, effDuration - effReaction);
-    const u = Math.min(1.0, Math.max(0.0, (elapsedTime - effReaction) / sprintDuration));
-    // Athletic gather curve: lowers peak midpoint speed (1.5x -> 1.25x) and decelerates smoothly into arrival
-    const smoothProgress =
-      u * u * (3.0 - 2.0 * u) + 2.0 * u * u * (1.0 - u) * (1.0 - u) * (1.0 - 2.0 * u);
-    progress = Math.min(1.0, Math.max(0.0, smoothProgress));
-    currentX = startX + (targetX - startX) * progress;
-    currentY = startY + (targetY - startY) * progress;
-  }
-
-  // Heading calculation: in Three.js, deltaX = targetX - startX, deltaZ = -(targetY - startY)
   const deltaX = targetX - startX;
   const deltaZ = -(targetY - startY);
-  const distanceScene = Math.hypot(deltaX, deltaZ);
-  const headingAngle = distanceScene >= 0.1 ? Math.atan2(deltaX, deltaZ) : 0.0;
+  const dist = Math.hypot(deltaX, deltaZ);
+  const headingAngle = dist >= 0.1 ? Math.atan2(deltaX, deltaZ) : 0.0;
 
-  // Turf mesh position sits at ground level (Y = 0)
-  const currentScenePos = statcastToScene(currentX, currentY, 0.0);
-  // Glove intercept point retains z elevation
-  const gloveScenePos = statcastToScene(currentX, currentY, targetZ * progress);
+  const dir = computeDirectionalPenalty(startPos, targetPos);
+  const effectiveMaxSpeed =
+    telemetry?.chaseSpeedFps ?? baseSprintFps * routeEfficiency * dir.speedMult;
+  const effReaction =
+    telemetry?.reactionDelaySec ?? reactionDelay + dir.turnDelaySec;
+  const angleDeg = telemetry?.directionAngleDeg ?? dir.angleDeg;
+
+  const tauAccel = 0.60;
+  const truthTravelTime =
+    dist > 1e-3 ? dist / Math.max(effectiveMaxSpeed, 1e-3) + tauAccel * 0.65 : 0;
+  const truthArriveTime = effReaction + truthTravelTime;
+  const surplusMargin = effDuration - truthArriveTime;
+
+  const catchType = telemetry?.catchType ?? null;
+  const isFullStridePlay =
+    catchType === 'RUNNING_CATCH' ||
+    catchType === 'SLIDING_CATCH' ||
+    catchType === 'WALL_LEAP' ||
+    catchType === 'UNFIELDED' ||
+    surplusMargin <= 0.25;
+
+  let effortFactor = 1.0;
+  let brakeDecelFps2 = 20.0;
+
+  if (isFullStridePlay) {
+    effortFactor = 1.0;
+    brakeDecelFps2 =
+      catchType === 'SLIDING_CATCH' || catchType === 'WALL_LEAP' ? 120.0 : 65.0;
+  } else if (isGroundBall) {
+    const urgency = Math.max(0, Math.min(1, 1.0 - (surplusMargin - 0.15) / 1.0));
+    effortFactor = 0.90 + 0.10 * urgency;
+    brakeDecelFps2 = 28.0;
+  } else {
+    const urgency = Math.max(0, Math.min(1, 1.0 - (surplusMargin - 0.25) / 1.75));
+    effortFactor = 0.78 + 0.22 * urgency;
+    brakeDecelFps2 = 20.0;
+  }
+
+  const seg = {
+    startPos,
+    targetPos,
+    startTime: 0,
+    reactionDelay: effReaction,
+    maxSprintFps: effectiveMaxSpeed,
+    effortFactor,
+    tauAccel,
+    brakeDecelFps2,
+  };
+  const segResult = evaluateFielderSegment(seg, elapsedTime);
+  const endResult = evaluateFielderSegment(seg, effDuration);
+  const endTraveled = Math.hypot(
+    endResult.position[0] - startPos[0],
+    endResult.position[2] - startPos[2],
+  );
+
+  const visualTravelTime = truthTravelTime / effortFactor;
+  const visualArriveTime = Math.min(effDuration, effReaction + visualTravelTime);
+  const campedWaitSec = Math.max(0, effDuration - visualArriveTime);
+
+  const atEventCompletion = elapsedTime >= effDuration;
+  let currentScenePos: [number, number, number];
+  let progress: number;
+  let isArrived: boolean;
+
+  if (atEventCompletion || dist < 1e-4) {
+    currentScenePos = targetPos;
+    progress = 1.0;
+    isArrived = true;
+  } else if (endTraveled <= 1e-4) {
+    // Sub-reaction-time rocket: smoothly close over effDuration without snapping
+    const u = Math.min(1.0, Math.max(0.0, elapsedTime / effDuration));
+    progress = u * u * (3.0 - 2.0 * u);
+    currentScenePos = [
+      startPos[0] + (targetPos[0] - startPos[0]) * progress,
+      0.0,
+      startPos[2] + (targetPos[2] - startPos[2]) * progress,
+    ];
+    isArrived = false;
+  } else if (endTraveled < dist - 0.05) {
+    // Smoothly normalize biomechanical curve so tight plays close the final feet without a catch-frame jump
+    const segTraveled = Math.hypot(
+      segResult.position[0] - startPos[0],
+      segResult.position[2] - startPos[2],
+    );
+    progress = Math.min(1.0, Math.max(0.0, segTraveled / endTraveled));
+    currentScenePos = [
+      startPos[0] + (targetPos[0] - startPos[0]) * progress,
+      0.0,
+      startPos[2] + (targetPos[2] - startPos[2]) * progress,
+    ];
+    isArrived = progress >= 1.0 - 1e-4;
+  } else {
+    currentScenePos = segResult.position;
+    const traveledDist = Math.hypot(
+      currentScenePos[0] - startPos[0],
+      currentScenePos[2] - startPos[2],
+    );
+    progress = Math.min(1.0, Math.max(0.0, traveledDist / dist));
+    isArrived = segResult.arrived;
+  }
+
+  const hasBroken = atEventCompletion || elapsedTime > effReaction || endTraveled <= 1e-4;
+
+  let phase: PursuitPhase;
+  if (elapsedTime >= effDuration - 0.08) {
+    phase = 'CATCHING';
+  } else if (elapsedTime < effReaction) {
+    phase = 'REACTING';
+  } else if (isArrived) {
+    phase = 'CAMPED_WAITING';
+  } else {
+    phase = 'PURSUING';
+  }
+
+  const gloveScenePos: [number, number, number] = [
+    currentScenePos[0],
+    targetZ * progress,
+    currentScenePos[2],
+  ];
 
   return {
     currentScenePos,
@@ -300,6 +446,12 @@ export function computeFielderPursuit(params: FielderPursuitParams): FielderPurs
     progress,
     hasBroken,
     isArrived,
+    speedFps: atEventCompletion ? 0 : segResult.speedFps,
+    phase,
+    visualArriveTime,
+    campedWaitSec,
+    effortFactor,
+    directionAngleDeg: angleDeg,
   };
 }
 
@@ -401,6 +553,9 @@ export function computeAllFielderPositions(
     isFielded,
     isGrounder,
     chaseSpeedFps,
+    fieldingType,
+    reactionDelaySec,
+    directionAngleDeg,
   } = params;
 
   const result = new Map<string, FielderRenderState>();
@@ -448,6 +603,13 @@ export function computeAllFielderPositions(
           elapsedTime,
           totalDuration,
           reactionDelay,
+          isGroundBall: Boolean(isGrounder),
+          telemetry: {
+            chaseSpeedFps,
+            catchType: fieldingType,
+            reactionDelaySec,
+            directionAngleDeg,
+          },
         });
 
         result.set(fielder.id, {
@@ -457,6 +619,7 @@ export function computeAllFielderPositions(
           headingAngle: pursuit.headingAngle,
           isPursuing: true,
           isArrived: pursuit.isArrived,
+          phase: pursuit.phase,
         });
       }
     } else {
@@ -612,7 +775,18 @@ export function computeAllFielderPositions(
               ? analyzeZoneTrajectory(samples, targetX, targetY, totalDuration, fielderZone, marginFt)
               : { enters: false, aimX: targetX, aimY: targetY, tExit: 0.0 };
 
-          if (zoneHit.enters && !isOutfielder && fielder.id !== 'P' && (Boolean(isGrounder) || targetR <= 240.0)) {
+          const activeIsOutfielder =
+            activeFielderId === 'LF' || activeFielderId === 'CF' || activeFielderId === 'RF';
+          const skipInfieldFlyChase =
+            !isGrounder && isFielded === true && Boolean(activeFielderId) && !activeIsOutfielder;
+
+          if (
+            zoneHit.enters &&
+            !isOutfielder &&
+            fielder.id !== 'P' &&
+            !skipInfieldFlyChase &&
+            (Boolean(isGrounder) || targetR <= 240.0)
+          ) {
             destX = zoneHit.aimX;
             destY = zoneHit.aimY;
             moveSpeed = 0.85 * maxSprint;

@@ -77,6 +77,7 @@ export const FielderLayer = React.memo(function FielderLayer({
 }: FielderLayerProps = {}) {
   const elapsedRef = useRef(0);
   const activeBallIdRef = useRef<string | null>(null);
+  const atBaselineRef = useRef(true);
   const [showCatch, setShowCatch] = useState(false);
 
   // Map of Three.js group refs for each fielder
@@ -88,8 +89,20 @@ export const FielderLayer = React.memo(function FielderLayer({
       activeBallIdRef.current = activeBattedBall?.id ?? null;
       elapsedRef.current = 0;
       setShowCatch(false);
+      if (activeBattedBall) {
+        atBaselineRef.current = false;
+      } else {
+        for (const fielder of FIELDERS) {
+          const group = groupRefs.current.get(fielder.id);
+          if (group) {
+            group.position.set(fielder.x, 0, -fielder.y);
+            group.rotation.y = 0;
+          }
+        }
+        atBaselineRef.current = true;
+      }
     }
-  }, [activeBattedBall?.id]);
+  }, [activeBattedBall?.id, activeBattedBall]);
 
   useFrame((_state, delta) => {
     const isPaused = useGameStore.getState().isBattedBallPaused;
@@ -117,6 +130,9 @@ export const FielderLayer = React.memo(function FielderLayer({
         isFielded: activeBattedBall.fielded,
         isGrounder: activeBattedBall.isGrounder,
         chaseSpeedFps: activeBattedBall.chaseSpeedFps,
+        fieldingType: activeBattedBall.fieldingType,
+        reactionDelaySec: activeBattedBall.reactionDelaySec,
+        directionAngleDeg: activeBattedBall.directionAngleDeg,
       });
 
       for (const fielder of FIELDERS) {
@@ -124,23 +140,34 @@ export const FielderLayer = React.memo(function FielderLayer({
         const state = states.get(fielder.id);
         if (group && state) {
           group.position.set(state.scenePos[0], state.scenePos[1], state.scenePos[2]);
-          group.rotation.y = state.headingAngle;
+          const targetHeading =
+            state.phase === 'CAMPED_WAITING' || state.phase === 'CATCHING'
+              ? 0.0
+              : state.headingAngle;
+          const angleDiff = Math.atan2(
+            Math.sin(targetHeading - group.rotation.y),
+            Math.cos(targetHeading - group.rotation.y),
+          );
+          const rotAlpha =
+            state.phase === 'CAMPED_WAITING' || state.phase === 'CATCHING'
+              ? Math.min(1.0, delta / 0.18)
+              : Math.min(1.0, delta / 0.08);
+          group.rotation.y += angleDiff * rotAlpha;
         }
       }
-    } else if (!activeBattedBall) {
-      // Smoothly ease fielders back to baseline stations
+    } else if (!activeBattedBall && !atBaselineRef.current) {
+      // Cut immediately back to baseline stations without per-frame lerping
       if (showCatch) {
         setShowCatch(false);
       }
-      const lerpSpeed = Math.min(1.0, delta * 3.5);
       for (const fielder of FIELDERS) {
         const group = groupRefs.current.get(fielder.id);
         if (group) {
-          const baselinePos = new THREE.Vector3(fielder.x, 0, -fielder.y);
-          group.position.lerp(baselinePos, lerpSpeed);
-          group.rotation.y = THREE.MathUtils.lerp(group.rotation.y, 0, lerpSpeed);
+          group.position.set(fielder.x, 0, -fielder.y);
+          group.rotation.y = 0;
         }
       }
+      atBaselineRef.current = true;
     }
   });
 

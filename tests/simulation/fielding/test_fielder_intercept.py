@@ -538,6 +538,97 @@ def test_hard_grounders_toward_pitcher_zone_are_uncatchable_by_pitcher():
         assert res.fielder_id != "P", f"Expected P never to catch hard grounder ({ev} mph), got P"
 
 
+def test_infield_pop_fly_in_2b_zone_never_poached_by_1b_outside_1b_boundary():
+    defense = ActiveDefense.default()
+    # Pop flies in 2B's zone (x in [0, 65], y in [65, 155.5]) but strictly outside 1B's zone ([30, 90] x [35, 120])
+    for ev, la, spray in ((50.0, 65.0, 20.0), (65.0, 75.0, 20.0)):
+        motion = solve_continuous_ball_flight(ev, la, spray)
+        res = solve_defense_intercept(motion, spray_deg=spray, defense=defense)
+        assert res.fielded is True
+        assert res.fielder_id != "1B", (
+            f"1B stepped outside its zone to ({res.intercept_x:.1f}, {res.intercept_y:.1f}) "
+            f"on pop fly ({ev} mph, {la} deg, {spray} deg)"
+        )
 
+
+def test_compute_directional_modifiers_matches_statcast_cones():
+    from backend.engine.game_engine.physics.fielder_intercept import compute_directional_modifiers
+
+    speed_in, delay_in, angle_in = compute_directional_modifiers((0.0, 335.0), (0.0, 280.0))
+    assert speed_in == 1.0
+    assert delay_in == 0.0
+    assert angle_in < 1.0
+
+    speed_lat, delay_lat, angle_lat = compute_directional_modifiers((0.0, 335.0), (60.0, 335.0))
+    assert speed_lat == 0.97
+    assert delay_lat == 0.03
+    assert abs(angle_lat - 90.0) < 1.0
+
+    speed_back, delay_back, angle_back = compute_directional_modifiers((0.0, 335.0), (0.0, 405.0))
+    assert speed_back == 0.86
+    assert delay_back == 0.08
+    assert angle_back >= 179.0
+
+
+def test_intercept_result_emits_aligned_pursuit_telemetry():
+    defense = ActiveDefense.default()
+    # Deep fly straight back over CF (96 mph, 29 deg, 0 deg)
+    motion = solve_continuous_ball_flight(96.0, 29.0, 0.0)
+    res = solve_defense_intercept(motion, spray_deg=0.0, defense=defense)
+    assert res.fielded is True
+    assert res.fielder_id == "CF"
+    assert res.reaction_delay_s is not None and res.reaction_delay_s > 0.0
+    assert res.direction_angle_deg is not None and res.direction_angle_deg >= 150.0
+    cf = defense.get_fielder("CF")
+    assert res.chase_speed_fps < cf.sprint_speed_fps
+
+
+def test_average_infielder_takes_stricter_lateral_or_deep_angle_on_hard_grounder():
+    import math
+
+    defense = ActiveDefense.default()
+    f_ss = defense.get_fielder("SS")
+    spray = -12.0
+    phi = math.radians(spray)
+    s_closest = f_ss.x * math.sin(phi) + f_ss.y * math.cos(phi)
+
+    motion = solve_continuous_ball_flight(92.0, -4.0, spray)
+    res = solve_defense_intercept(motion, spray_deg=spray, defense=defense)
+    assert res.fielded is True
+    assert res.fielder_id == "SS"
+    assert res.s_intercept >= s_closest, (
+        f"Expected average SS to take lateral/deep angle (s >= {s_closest:.1f}), got {res.s_intercept:.1f}"
+    )
+
+
+def test_gold_glove_infielder_cuts_off_grounder_shallower_than_mediocre_infielder():
+    def _make_defense(skill: float) -> ActiveDefense:
+        lineup = [
+            Player(
+                name=f"{pos}",
+                position=pos,
+                ratings={
+                    "speed": 65.0,
+                    "range": 65.0,
+                    "fielding": skill if pos == "SS" else 65.0,
+                    "reaction": skill if pos == "SS" else 65.0,
+                    "baseball_iq": skill if pos == "SS" else 65.0,
+                },
+            )
+            for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+        ]
+        return ActiveDefense.from_lineup(lineup)
+
+    spray = -12.0
+    motion = solve_continuous_ball_flight(92.0, -4.0, spray)
+    res_gg = solve_defense_intercept(motion, spray_deg=spray, defense=_make_defense(95.0))
+    res_med = solve_defense_intercept(motion, spray_deg=spray, defense=_make_defense(40.0))
+
+    assert res_gg.fielded is True and res_gg.fielder_id == "SS"
+    assert res_med.fielded is True and res_med.fielder_id == "SS"
+    assert res_gg.s_intercept < res_med.s_intercept, (
+        f"Expected Gold Glove SS ({res_gg.s_intercept:.1f}) to cut off grounder "
+        f"shallower than mediocre SS ({res_med.s_intercept:.1f})"
+    )
 
 

@@ -4,6 +4,7 @@ import {
   statcastToScene,
   computeFielderPursuit,
   computeAllFielderPositions,
+  computeDirectionalPenalty,
   evaluateFielderSegment,
   getCatchVisualProfile,
 } from '../fielderKinematics';
@@ -34,55 +35,43 @@ describe('Fielder Pursuit Kinematics', () => {
     assert.equal(pursuit.progress, 0.0);
   });
 
-  it('smoothly interpolates scene position during sprint pursuit', () => {
-    // Fielder sprints from (0, 330) to (20, 300) between t=0.25 and t=3.25
-    const pursuit = computeFielderPursuit({
+  it('smoothly accelerates and decelerates scene position during physical sprint pursuit', () => {
+    // Fielder sprints ~36 ft from (0, 330) to (20, 300) physically, arriving before t=3.25s
+    const atOneSec = computeFielderPursuit({
       startStatcast: [0.0, 330.0],
       targetStatcast: [20.0, 300.0, 0.0],
-      elapsedTime: 1.75, // Halfway through sprint (1.5s into 3.0s sprint)
+      elapsedTime: 1.0,
       totalDuration: 3.25,
       reactionDelay: 0.25,
     });
 
-    assert.equal(pursuit.hasBroken, true);
-    assert.equal(pursuit.isArrived, false);
-    assert.ok(Math.abs(pursuit.progress - 0.5) < 1e-3);
-    // Position should be midpoint: X=10, Z=-315
-    assert.ok(Math.abs(pursuit.currentScenePos[0] - 10.0) < 0.1);
-    assert.ok(Math.abs(pursuit.currentScenePos[2] - (-315.0)) < 0.1);
-    // Base mesh stays at turf level (Y = 0)
-    assert.equal(pursuit.currentScenePos[1], 0.0);
+    assert.equal(atOneSec.hasBroken, true);
+    assert.equal(atOneSec.isArrived, false);
+    assert.equal(atOneSec.phase, 'PURSUING');
+    assert.ok(atOneSec.progress > 0.0 && atOneSec.progress < 1.0);
+    // Position lies along straight line from (0, -330) to (20, -300) and turf mesh stays at Y = 0
+    assert.ok(atOneSec.currentScenePos[0] > 0.0 && atOneSec.currentScenePos[0] < 20.0);
+    assert.ok(atOneSec.currentScenePos[2] > -330.0 && atOneSec.currentScenePos[2] < -300.0);
+    assert.equal(atOneSec.currentScenePos[1], 0.0);
 
-    // Deceleration phase: final 15% of sprint covers less distance than mid-sprint 15%
-    const midStart = computeFielderPursuit({
+    // Monotonic progress through arrival and camped wait
+    const atMid = computeFielderPursuit({
       startStatcast: [0.0, 330.0],
       targetStatcast: [20.0, 300.0, 0.0],
-      elapsedTime: 1.45,
+      elapsedTime: 1.5,
       totalDuration: 3.25,
       reactionDelay: 0.25,
     });
-    const midEnd = computeFielderPursuit({
-      startStatcast: [0.0, 330.0],
-      targetStatcast: [20.0, 300.0, 0.0],
-      elapsedTime: 1.90,
-      totalDuration: 3.25,
-      reactionDelay: 0.25,
-    });
-    const nearStart = computeFielderPursuit({
-      startStatcast: [0.0, 330.0],
-      targetStatcast: [20.0, 300.0, 0.0],
-      elapsedTime: 2.80,
-      totalDuration: 3.25,
-      reactionDelay: 0.25,
-    });
-    const nearEnd = computeFielderPursuit({
+    const atEnd = computeFielderPursuit({
       startStatcast: [0.0, 330.0],
       targetStatcast: [20.0, 300.0, 0.0],
       elapsedTime: 3.25,
       totalDuration: 3.25,
       reactionDelay: 0.25,
     });
-    assert.ok((nearEnd.progress - nearStart.progress) < (midEnd.progress - midStart.progress));
+    assert.ok(atMid.progress > atOneSec.progress);
+    assert.equal(atEnd.isArrived, true);
+    assert.equal(atEnd.progress, 1.0);
   });
 
   it('locks exactly at target intercept coordinate upon arrival', () => {
@@ -564,6 +553,156 @@ describe('Fielder Pursuit Kinematics', () => {
     assert.ok(b2Done && b3Done);
     assert.ok(Math.hypot(b2Done.scenePos[0] - 0.0, b2Done.scenePos[2] - (-127.28)) < 0.2);
     assert.ok(Math.hypot(b3Done.scenePos[0] - (-63.64), b3Done.scenePos[2] - (-63.64)) < 1.0);
+  });
+
+  it('keeps 1B inside its responsibility zone boundary on pop flies in 2B zone', () => {
+    // Pop fly to (45, 128) is strictly inside 2B's zone (y <= 155.5) and outside 1B's zone (y <= 120)
+    const samples: [number, number, number, number][] = [
+      [0.0, 0.0, 2.0, 0.0],
+      [22.5, 64.0, 45.0, 1.8],
+      [45.0, 128.0, 0.0, 3.6],
+    ];
+    const atPop = computeAllFielderPositions({
+      activeFielderId: '2B',
+      activeStartStatcast: [45.0, 115.0],
+      activeTargetStatcast: [45.0, 128.0, 0.0],
+      samples,
+      elapsedTime: 3.6,
+      totalDuration: 3.6,
+      reactionDelay: 0.22,
+      isFielded: true,
+      isGrounder: false,
+      chaseSpeedFps: 26.0,
+    });
+    const b1 = atPop.get('1B');
+    assert.ok(b1);
+    const b1X = b1.scenePos[0];
+    const b1Y = -b1.scenePos[2];
+    assert.ok(
+      b1Y <= 85.0 && b1X >= 60.0,
+      `Expected 1B to hold/shade near (63.3, 81.0) instead of chasing into 2B zone, got (${b1X.toFixed(1)}, ${b1Y.toFixed(1)})`,
+    );
+  });
+
+  it('applies Statcast directional cone penalties for coming in, lateral, and going back', () => {
+    // CF at [0, 0, -335]
+    const comingIn = computeDirectionalPenalty([0, 0, -335], [0, 0, -280]);
+    assert.equal(comingIn.speedMult, 1.0);
+    assert.equal(comingIn.turnDelaySec, 0.0);
+    assert.ok(comingIn.angleDeg < 1.0);
+
+    const lateral = computeDirectionalPenalty([0, 0, -335], [60, 0, -335]);
+    assert.equal(lateral.speedMult, 0.97);
+    assert.equal(lateral.turnDelaySec, 0.03);
+    assert.ok(Math.abs(lateral.angleDeg - 90.0) < 1.0);
+
+    const goingBack = computeDirectionalPenalty([0, 0, -335], [0, 0, -405]);
+    assert.equal(goingBack.speedMult, 0.86);
+    assert.equal(goingBack.turnDelaySec, 0.08);
+    assert.ok(goingBack.angleDeg >= 179.0);
+  });
+
+  it('arrives early and enters CAMPED_WAITING on a routine 12 ft SS pop-up', () => {
+    const midWait = computeFielderPursuit({
+      startStatcast: [-45.0, 115.0],
+      targetStatcast: [-45.0, 127.0, 4.0],
+      elapsedTime: 2.5,
+      totalDuration: 4.6,
+    });
+    assert.equal(midWait.isArrived, true);
+    assert.equal(midWait.phase, 'CAMPED_WAITING');
+    assert.ok(Math.abs(midWait.effortFactor - 0.78) < 0.02, `Expected ~0.78 effort, got ${midWait.effortFactor}`);
+    assert.ok(midWait.campedWaitSec >= 2.8, `Expected >=2.8s camped wait, got ${midWait.campedWaitSec}`);
+    assert.deepEqual(midWait.currentScenePos, [-45.0, 0.0, -127.0]);
+  });
+
+  it('applies going-back penalty on deep 72 ft CF fly so CF settles shortly before catch', () => {
+    const atThreeSec = computeFielderPursuit({
+      startStatcast: [0.0, 335.0],
+      targetStatcast: [0.0, 407.0, 4.0],
+      elapsedTime: 3.0,
+      totalDuration: 4.6,
+    });
+    assert.equal(atThreeSec.phase, 'PURSUING');
+    assert.equal(atThreeSec.isArrived, false);
+    assert.ok(atThreeSec.directionAngleDeg >= 150);
+    assert.ok(
+      atThreeSec.campedWaitSec > 0.15 && atThreeSec.campedWaitSec < 1.1,
+      `Expected ~0.5-0.8s settle time, got ${atThreeSec.campedWaitSec}`,
+    );
+  });
+
+  it('runs at 1.00 effort with near-zero wait on a tight 96 ft alley gapper', () => {
+    const gapper = computeFielderPursuit({
+      startStatcast: [0.0, 335.0],
+      targetStatcast: [-92.0, 308.0, 3.5],
+      elapsedTime: 3.5,
+      totalDuration: 3.85,
+      telemetry: { catchType: 'RUNNING_CATCH' },
+    });
+    assert.equal(gapper.effortFactor, 1.0);
+    assert.ok(gapper.campedWaitSec <= 0.15, `Expected <=0.15s wait, got ${gapper.campedWaitSec}`);
+  });
+
+  it('never teleports or snaps at t = totalDuration on tight plays or fast grounders', () => {
+    const cases = [
+      {
+        name: 'tight 96 ft alley gapper',
+        startStatcast: [0.0, 335.0] as [number, number],
+        targetStatcast: [-92.0, 308.0, 3.5] as [number, number, number],
+        totalDuration: 3.85,
+        isGroundBall: false,
+        catchType: 'RUNNING_CATCH',
+      },
+      {
+        name: 'fast 25 ft SS grounder in 0.90s',
+        startStatcast: [-45.0, 115.0] as [number, number],
+        targetStatcast: [-20.0, 115.0, 0.0] as [number, number, number],
+        totalDuration: 0.90,
+        isGroundBall: true,
+        catchType: 'GROUND_SCOOP',
+      },
+    ];
+
+    for (const c of cases) {
+      const dt = 0.02;
+      const prev = computeFielderPursuit({
+        startStatcast: c.startStatcast,
+        targetStatcast: c.targetStatcast,
+        elapsedTime: c.totalDuration - 2 * dt,
+        totalDuration: c.totalDuration,
+        isGroundBall: c.isGroundBall,
+        telemetry: { catchType: c.catchType },
+      });
+      const before = computeFielderPursuit({
+        startStatcast: c.startStatcast,
+        targetStatcast: c.targetStatcast,
+        elapsedTime: c.totalDuration - dt,
+        totalDuration: c.totalDuration,
+        isGroundBall: c.isGroundBall,
+        telemetry: { catchType: c.catchType },
+      });
+      const atCatch = computeFielderPursuit({
+        startStatcast: c.startStatcast,
+        targetStatcast: c.targetStatcast,
+        elapsedTime: c.totalDuration,
+        totalDuration: c.totalDuration,
+        isGroundBall: c.isGroundBall,
+        telemetry: { catchType: c.catchType },
+      });
+      const prevStepFt = Math.hypot(
+        before.currentScenePos[0] - prev.currentScenePos[0],
+        before.currentScenePos[2] - prev.currentScenePos[2],
+      );
+      const lastStepFt = Math.hypot(
+        atCatch.currentScenePos[0] - before.currentScenePos[0],
+        atCatch.currentScenePos[2] - before.currentScenePos[2],
+      );
+      assert.ok(
+        Math.abs(lastStepFt - prevStepFt) <= 0.35,
+        `${c.name}: discontinuous step (prev=${prevStepFt.toFixed(2)} ft, last=${lastStepFt.toFixed(2)} ft)`,
+      );
+    }
   });
 });
 

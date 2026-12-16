@@ -392,6 +392,8 @@ export interface BattedBallTelemetry {
   fielder_start?: [number, number] | null;
   intercept_point?: [number, number, number] | null;
   chase_speed_fps?: number | null;
+  reaction_delay_s?: number | null;
+  direction_angle_deg?: number | null;
   model_version: string;
 }
 

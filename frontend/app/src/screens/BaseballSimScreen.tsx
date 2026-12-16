@@ -473,6 +473,8 @@ export function BaseballSimScreen() {
       fielderStart: trace.fielder_start,
       interceptPoint: trace.intercept_point,
       chaseSpeedFps: trace.chase_speed_fps,
+      reactionDelaySec: trace.reaction_delay_s,
+      directionAngleDeg: trace.direction_angle_deg,
     });
 
     const timeoutMs = Math.min(

@@ -26,6 +26,43 @@ from backend.engine.game_engine.physics.ball_flight import (
 )
 
 
+TAU_ACCEL_S = 0.60
+
+
+def compute_directional_modifiers(
+    fielder_xy: Tuple[float, float],
+    target_xy: Tuple[float, float],
+) -> Tuple[float, float, float]:
+    """
+    Statcast directional cone modifier relative to Home Plate (0, 0).
+    Returns (speed_mult, turn_delay_s, angle_deg).
+    0 deg = straight in toward home, 90 deg = lateral, 180 deg = straight back toward wall.
+    """
+    fx, fy = fielder_xy
+    tx, ty = target_xy
+
+    to_home_x, to_home_y = -fx, -fy
+    home_dist = math.hypot(to_home_x, to_home_y)
+
+    run_x, run_y = tx - fx, ty - fy
+    run_dist = math.hypot(run_x, run_y)
+
+    if home_dist < 1e-3 or run_dist < 1e-3:
+        return 1.0, 0.0, 0.0
+
+    cos_alpha = max(
+        -1.0,
+        min(1.0, (to_home_x * run_x + to_home_y * run_y) / (home_dist * run_dist)),
+    )
+    angle_deg = math.degrees(math.acos(cos_alpha))
+
+    if angle_deg >= 150.0:
+        return 0.86, 0.08, angle_deg
+    if angle_deg > 60.0:
+        return 0.97, 0.03, angle_deg
+    return 1.00, 0.00, angle_deg
+
+
 @dataclass
 class InterceptResult:
     fielded: bool
@@ -40,6 +77,8 @@ class InterceptResult:
     fielder_start: Optional[Tuple[float, float]]
     samples: List[List[float]]
     chase_speed_fps: float = 27.0
+    reaction_delay_s: Optional[float] = None
+    direction_angle_deg: Optional[float] = None
 
 
 def _build_air_to_ground_flight(
@@ -231,6 +270,7 @@ def _compute_airborne_pursuit_reach(
     d_total: float,
     s: float = 0.0,
     fence_dist: float = 400.0,
+    x: Optional[float] = None,
 ) -> Tuple[float, float, float]:
     """Computes a fielder's horizontal reach (ft), effective sprint speed (ft/s), and total delay (s)."""
     is_gap = (
@@ -246,13 +286,15 @@ def _compute_airborne_pursuit_reach(
         dt_read = 0.0
         route_mult = 1.0
 
-    is_retreating = (not f.is_infield) and (y > f.y + 8.0)
-    if is_retreating:
-        dt_turn = 0.20 + (1.0 - f.route_rating / 100.0) * 0.15
-        speed_mult = 0.90
+    target_x = f.x if x is None else x
+    speed_mult, turn_delay_s, angle_deg = compute_directional_modifiers((f.x, f.y), (target_x, y))
+
+    if (not f.is_infield) and (y > f.y + 8.0):
+        turn_delay_s = max(0.08, 0.20 + (1.0 - f.route_rating / 100.0) * 0.15)
+        speed_mult = 0.86 if angle_deg >= 150.0 else 0.90
     else:
-        dt_turn = 0.0
         speed_mult = 1.0
+        turn_delay_s = 0.0
 
     dt_track = (
         (1.0 - f.baseball_iq / 100.0) * 0.25
@@ -260,7 +302,7 @@ def _compute_airborne_pursuit_reach(
         else 0.0
     )
 
-    t_delay = f.reaction_delay_s + dt_read + dt_turn + dt_track
+    t_delay = f.reaction_delay_s + dt_read + turn_delay_s + dt_track
     eff_speed = f.sprint_speed_fps * f.route_efficiency * route_mult * speed_mult
     if t <= t_delay:
         reflex_radius = min(1.5, f.glove_radius_ft)
@@ -285,11 +327,26 @@ def _build_fielded_intercept(
     x: float,
     y: float,
     z: float,
+    chase_speed_fps: Optional[float] = None,
+    reaction_delay_s: Optional[float] = None,
+    direction_angle_deg: Optional[float] = None,
 ) -> InterceptResult:
     """Constructs a fielded InterceptResult with 20 bounded trajectory samples."""
     samples = generate_bounded_samples(ball_flight, spray_deg, t, 20)
     if fielding_type == "ROUTINE_FLY_CATCH" and samples:
         samples[-1][2] = round(z, 2)
+    speed_mult, turn_delay_s, angle_deg = compute_directional_modifiers((winner.x, winner.y), (x, y))
+    eff_speed = (
+        chase_speed_fps
+        if chase_speed_fps is not None
+        else winner.sprint_speed_fps * winner.route_efficiency * speed_mult
+    )
+    eff_reaction = (
+        reaction_delay_s
+        if reaction_delay_s is not None
+        else winner.reaction_delay_s + turn_delay_s
+    )
+    eff_angle = direction_angle_deg if direction_angle_deg is not None else angle_deg
     return InterceptResult(
         fielded=True,
         fielder_id=winner.position_id,
@@ -302,7 +359,9 @@ def _build_fielded_intercept(
         intercept_z=round(z, 2),
         fielder_start=(winner.x, winner.y),
         samples=samples,
-        chase_speed_fps=round(winner.sprint_speed_fps, 2),
+        chase_speed_fps=round(eff_speed, 3),
+        reaction_delay_s=round(eff_reaction, 4),
+        direction_angle_deg=round(eff_angle, 2),
     )
 
 
@@ -349,7 +408,17 @@ def _evaluate_airborne_tick(
         if f.position_id in missed_fielders:
             continue
         in_c_zone = is_in_responsibility_zone("C", x, y) and f.position_id in ("C", "P", "1B", "3B")
-        if not in_c_zone and not is_in_responsibility_zone(f.position_id, x, y, margin_ft=15.0):
+        if f.position_id == "1B":
+            in_zone = is_in_responsibility_zone("1B", x, y, margin_ft=0.0) or (
+                x >= 30.0 and y <= 120.0 and is_in_responsibility_zone("1B", x, y, margin_ft=15.0)
+            )
+        elif f.position_id == "3B":
+            in_zone = is_in_responsibility_zone("3B", x, y, margin_ft=0.0) or (
+                x <= -30.0 and y <= 120.0 and is_in_responsibility_zone("3B", x, y, margin_ft=15.0)
+            )
+        else:
+            in_zone = is_in_responsibility_zone(f.position_id, x, y, margin_ft=15.0)
+        if not in_c_zone and not in_zone:
             continue
 
         if not is_descending and t < f.reaction_delay_s:
@@ -373,7 +442,7 @@ def _evaluate_airborne_tick(
             continue
 
         r_reach, eff_speed, t_delay = _compute_airborne_pursuit_reach(
-            f, t, y, spray_deg, launch, d_total, s=s, fence_dist=fence_dist
+            f, t, y, spray_deg, launch, d_total, s=s, fence_dist=fence_dist, x=x
         )
         raw_margin = (r_reach - dist_from_start) / eff_speed if eff_speed > 0 else 0.0
         eff_margin = effective_catch_margin(raw_margin, dist_from_start, f.is_infield)
@@ -477,8 +546,16 @@ def solve_defense_intercept(
                 if not is_in_responsibility_zone(pos_id, x, y, margin_ft=8.0):
                     continue
                 s_closest = f.x * sin_phi + f.y * cos_phi
-                if pos_id != "P" and ev >= 75.0 and s < s_closest - 4.0:
-                    continue
+                if pos_id != "P" and ev >= 75.0:
+                    d_perp = abs(f.x * cos_phi - f.y * sin_phi)
+                    lateral_u = _clamp((d_perp - f.glove_radius_ft) / 15.0, 0.0, 1.0)
+                    ev_u = _clamp((ev - 75.0) / 30.0, 0.0, 1.0)
+                    skill_u = _clamp_unit(
+                        0.5 * f.fielding_rating + 0.3 * f.reaction_rating + 0.2 * f.baseball_iq
+                    )
+                    min_s_offset = (-2.0 + 5.0 * ev_u + (0.65 - skill_u) * 8.0) * lateral_u
+                    if s < s_closest + min_s_offset:
+                        continue
                 dist = f.distance_to(x, y)
                 if pos_id == "P":
                     r_p = (3.2 + (f.range_rating / 100.0) * 1.4) if ev >= 82.0 else (5.0 + (f.range_rating / 100.0) * 2.0)

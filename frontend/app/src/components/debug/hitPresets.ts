@@ -737,6 +737,8 @@ export interface BackendDebugBattedBall {
   fielder_start?: [number, number] | null;
   intercept_point?: [number, number, number] | null;
   chase_speed_fps?: number | null;
+  reaction_delay_s?: number | null;
+  direction_angle_deg?: number | null;
 }
 
 /**
@@ -772,6 +774,8 @@ export function buildActiveBattedBallFromBackendTrace(
     fielderStart: trace.fielder_start,
     interceptPoint: trace.intercept_point,
     chaseSpeedFps: trace.chase_speed_fps,
+    reactionDelaySec: trace.reaction_delay_s,
+    directionAngleDeg: trace.direction_angle_deg,
   };
 }
 

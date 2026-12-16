@@ -39,6 +39,8 @@ export interface ActiveBattedBallData {
   fielderStart?: [number, number] | null;
   interceptPoint?: [number, number, number] | null;
   chaseSpeedFps?: number | null;
+  reactionDelaySec?: number | null;
+  directionAngleDeg?: number | null;
 }
 
 export interface BattingLayerProps {
