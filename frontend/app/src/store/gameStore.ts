@@ -32,10 +32,6 @@ import {
   calculateConfidenceDelta,
   applyHolisticConfidenceUpdate,
 } from '../services/confidenceModel';
-import {
-  computeBaselineEffectiveness,
-  updatePitchEffectiveness,
-} from '../services/effectivenessModel';
 
 function ensureStrategyIntent(game?: GameState | null): GameState | null | undefined {
   if (!game) return game;
@@ -938,33 +934,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       primaryDelta,
     );
 
-    // ── Effectiveness Update (per-pitch, not holistic) ───────────────────
-    // Effectiveness is physical stuff quality, updated pitch-specifically from outcomes.
-    const prevEffMap = get().pitcherEffectiveness[pitcherId] ?? {};
-    const currentPitchEff = prevEffMap[pitchName] ?? (() => {
-      // Initialize from baseline if first time this pitch is tracked
-      const arsenalItem = arsenal.find((p) => p.name === pitchName);
-      if (arsenalItem) {
-        return computeBaselineEffectiveness(
-          arsenalItem.velocity_mph ?? 93,
-          arsenalItem.break_rating ?? 75,
-          arsenalItem.spin_rpm ?? 2400,
-          arsenalItem.control_rating ?? 75,
-        );
-      }
-      return 80.0;
-    })();
-
-    const pitchConfidenceForEff = newConfMap[pitchName] ?? 50;
-    const newPitchEff = updatePitchEffectiveness(
-      currentPitchEff,
-      pitchResult,
-      newStamina,
-      pitchConfidenceForEff,
-      currentPitchEff, // use current as baseline approximation
-    );
-    const newEffMap = { ...prevEffMap, [pitchName]: newPitchEff };
-
     set((s) => ({
       gameState: ensureStrategyIntent(pendingResolution.game_state) as GameState,
       latestPitch: pitch,
@@ -991,10 +960,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       pitcherConsecutiveMisses: {
         ...s.pitcherConsecutiveMisses,
         [pitcherId]: updatedMisses,
-      },
-      pitcherEffectiveness: {
-        ...s.pitcherEffectiveness,
-        [pitcherId]: newEffMap,
       },
     }));
   },
@@ -1074,31 +1039,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         primaryDelta,
       );
 
-      // ── Effectiveness Update (per-pitch, not holistic) ───────────────────
-      const prevEffMapSim = get().pitcherEffectiveness[pitcherId] ?? {};
-      const currentPitchEffSim = prevEffMapSim[pitchName] ?? (() => {
-        const arsenalItem = arsenal.find((p) => p.name === pitchName);
-        if (arsenalItem) {
-          return computeBaselineEffectiveness(
-            arsenalItem.velocity_mph ?? 93,
-            arsenalItem.break_rating ?? 75,
-            arsenalItem.spin_rpm ?? 2400,
-            arsenalItem.control_rating ?? 75,
-          );
-        }
-        return 80.0;
-      })();
-
-      const pitchConfidenceForEffSim = newConfMap[pitchName] ?? 50;
-      const newPitchEffSim = updatePitchEffectiveness(
-        currentPitchEffSim,
-        pitchResult,
-        newStamina,
-        pitchConfidenceForEffSim,
-        currentPitchEffSim,
-      );
-      const newEffMapSim = { ...prevEffMapSim, [pitchName]: newPitchEffSim };
-
       set((s) => ({
         gameState: ensureStrategyIntent(result.game_state) as GameState,
         latestPitch: result.pitch_details,
@@ -1112,7 +1052,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         pitcherStamina: { ...s.pitcherStamina, [pitcherId]: newStamina },
         pitcherConfidence: { ...s.pitcherConfidence, [pitcherId]: newConfMap },
         pitcherConsecutiveMisses: { ...s.pitcherConsecutiveMisses, [pitcherId]: updatedMisses },
-        pitcherEffectiveness: { ...s.pitcherEffectiveness, [pitcherId]: newEffMapSim },
       }));
     } catch (err: unknown) {
       const { message, envelope } = parseError(err);
