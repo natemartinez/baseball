@@ -23,11 +23,18 @@ import type {
   TimingTier,
 } from '../../types/api';
 import { Colors } from '../../theme/colors';
+import { PITCH_NAME_FONT } from '../../theme/fonts';
 import {
   evaluateChargingTiming,
   getAbilityTier,
   getAbilityTierColor,
 } from '../../services/gamedayMath';
+import {
+  formatPitchLevelBadge,
+  formatShortPitchName,
+  getPitchMedalStyle,
+  resolvePitchMenuBadge,
+} from './pitchSelectorState';
 import {
   computeBaselineEffectiveness,
   calculateCombinedEffectiveCommand,
@@ -356,19 +363,29 @@ function PitchSelectorWidgetComponent({
           item.spin_rpm ?? 2400,
           item.control_rating ?? 75,
         );
+      const badge = resolvePitchMenuBadge(item);
       return (
-        <ArsenalChip
-          key={item.name}
-          item={item}
-          layout={layout}
-          isSelected={item.name === selectedPitchName}
-          isRecommended={item.name === recommendedPitch}
-          disabled={isActionPending || disabled}
-          onSelect={() => handleSelectPitch(item.name)}
-          effectiveness={itemEff}
-          confidencePct={confidencePct}
-          pitcherControl={pitcherControl}
-        />
+        <View key={item.name} style={styles.pitchMenuRow}>
+          <ArsenalChip
+            item={item}
+            layout={layout}
+            isSelected={item.name === selectedPitchName}
+            isRecommended={item.name === recommendedPitch}
+            disabled={isActionPending || disabled}
+            onSelect={() => handleSelectPitch(item.name)}
+            effectiveness={itemEff}
+            confidencePct={confidencePct}
+            pitcherControl={pitcherControl}
+          />
+          <View style={styles.pitchSideContainer}>
+            <Text style={styles.pitchSideLabel} numberOfLines={1}>
+              {badge.label}
+            </Text>
+            <Text style={styles.pitchSideValue} numberOfLines={1}>
+              {badge.value}
+            </Text>
+          </View>
+        </View>
       );
     });
   }, [
@@ -394,7 +411,7 @@ function PitchSelectorWidgetComponent({
         accessibilityRole="header"
         accessibilityLabel={`Selected pitch: ${selectedPitchName || 'None'}`}
       >
-        {selectedPitchName || 'PITCH'}
+        {selectedPitchName ? formatShortPitchName(selectedPitchName) : 'PITCH'}
       </Text>
       <TouchableOpacity
         onPress={() => switchView('chips')}
@@ -808,6 +825,8 @@ const ArsenalChip = React.memo(function ArsenalChip({
   );
   const abilityTier = getAbilityTier(effCmd);
   const tierColor = getAbilityTierColor(abilityTier);
+  const medalStyle = getPitchMedalStyle(effCmd);
+  const levelBadge = formatPitchLevelBadge(effCmd);
 
   return (
     <TouchableOpacity
@@ -822,17 +841,15 @@ const ArsenalChip = React.memo(function ArsenalChip({
         layout === 'vertical' && styles.arsenalChipVertical,
         disabled && styles.arsenalChipDisabled,
         {
-          backgroundColor: isSelected ? 'rgba(37, 99, 235, 0.15)' : 'transparent',
-          borderColor: isSelected
-            ? Colors.blue
-            : isRecommended
-              ? 'rgba(16, 185, 129, 0.6)'
-              : `${tierColor}55`,
+          backgroundColor: isSelected ? 'rgba(37, 99, 235, 0.22)' : medalStyle.bg,
+          borderColor: medalStyle.border,
+          borderWidth: isSelected ? 2 : 1.5,
+          ...(medalStyle.glow ? { boxShadow: medalStyle.glow } : {}),
         },
       ]}
     >
       {/* Tier Color Left Accent Bar */}
-      <View style={[styles.chipTierAccent, { backgroundColor: tierColor }]} />
+      <View style={[styles.chipTierAccent, { backgroundColor: medalStyle.text || tierColor }]} />
 
       {isRecommended && (
         <View style={styles.recBadge}>
@@ -840,7 +857,7 @@ const ArsenalChip = React.memo(function ArsenalChip({
         </View>
       )}
 
-      {/* Side-by-side Pitch Name and Velocity Range */}
+      {/* Pitch Name */}
       <View style={styles.chipNameVeloRow}>
         {isSelected && <View style={styles.arsenalDot} />}
         <Text
@@ -848,42 +865,31 @@ const ArsenalChip = React.memo(function ArsenalChip({
             styles.arsenalName,
             {
               fontWeight: isSelected ? '700' : '600',
-              color: isSelected
-                ? '#FFF'
-                : isRecommended
-                  ? '#34D399'
-                  : Colors.textPrimary,
+              color: isSelected ? '#FFF' : medalStyle.text,
             },
           ]}
           numberOfLines={1}
         >
-          {item.name}
-        </Text>
-        <Text
-          style={[
-            styles.arsenalVelo,
-            { color: isSelected ? Colors.yellow : Colors.textSecondary },
-          ]}
-          numberOfLines={1}
-        >
-          {formatVelocityRange(item)}
+          {formatShortPitchName(item.name)}
         </Text>
       </View>
 
-      {/* Effectiveness Metric on Chip */}
-      <View style={styles.chipEffectivenessRow}>
-        <Text style={styles.chipMeterTag}>EFF</Text>
-        <View style={styles.chipMicroTrack}>
-          <View
-            style={[
-              styles.chipMicroFill,
-              { width: `${chipEffectiveness}%`, backgroundColor: effColor },
-            ]}
-          />
+      {/* Pitch Level & Tier Badge Row */}
+      <View style={styles.chipLevelRow}>
+        <Text style={styles.chipLevelText}>LVL {levelBadge.level}</Text>
+        <View
+          style={[
+            styles.chipTierPill,
+            {
+              borderColor: medalStyle.border,
+              backgroundColor: medalStyle.bg,
+            },
+          ]}
+        >
+          <Text style={[styles.chipTierPillText, { color: medalStyle.text }]}>
+            {levelBadge.tierLabel}
+          </Text>
         </View>
-        <Text style={[styles.chipMeterValText, { color: effColor }]}>
-          {Math.round(chipEffectiveness)}%
-        </Text>
       </View>
     </TouchableOpacity>
   );
@@ -963,6 +969,7 @@ const styles = StyleSheet.create({
   meterValue: {
     fontSize: 10,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   meterTrack: {
     height: 5,
@@ -976,36 +983,31 @@ const styles = StyleSheet.create({
     height: '100%',
     borderRadius: 3,
   },
-  chipEffectivenessRow: {
+  chipLevelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    justifyContent: 'center',
+    gap: 5,
     width: '100%',
     marginTop: 4,
   },
-  chipMeterTag: {
-    fontSize: 7,
-    fontWeight: '700',
-    color: Colors.textMuted,
-    letterSpacing: 0.3,
-    width: 20,
+  chipLevelText: {
+    fontSize: 8,
+    fontWeight: '800',
+    color: Colors.textSecondary,
+    letterSpacing: 0.4,
+    fontVariant: ['tabular-nums'],
   },
-  chipMicroTrack: {
-    flex: 1,
-    height: 3,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 1.5,
-    overflow: 'hidden',
+  chipTierPill: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderWidth: 1,
   },
-  chipMicroFill: {
-    height: '100%',
-    borderRadius: 1.5,
-  },
-  chipMeterValText: {
-    fontSize: 7,
-    fontWeight: '700',
-    minWidth: 18,
-    textAlign: 'right',
+  chipTierPillText: {
+    fontSize: 7.5,
+    fontWeight: '900',
+    letterSpacing: 0.5,
   },
   arsenalRow: {
     flexDirection: 'row',
@@ -1072,7 +1074,37 @@ const styles = StyleSheet.create({
   arsenalColumn: {
     gap: 6,
   },
+  pitchMenuRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 6,
+  },
+  pitchSideContainer: {
+    minWidth: 44,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  pitchSideLabel: {
+    fontSize: 8,
+    fontWeight: '800',
+    color: Colors.textMuted,
+    letterSpacing: 0.4,
+  },
+  pitchSideValue: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
   arsenalChip: {
+    flex: 1,
     position: 'relative',
     overflow: 'hidden',
     borderRadius: 8,
@@ -1081,7 +1113,7 @@ const styles = StyleSheet.create({
     paddingRight: 10,
     paddingVertical: 8,
     alignItems: 'center',
-    minWidth: 140,
+    minWidth: 132,
     gap: 3,
   },
   chipTierAccent: {
@@ -1089,7 +1121,7 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
     bottom: 0,
-    width: 4,
+    width: 6,
     borderTopLeftRadius: 7,
     borderBottomLeftRadius: 7,
   },
@@ -1117,20 +1149,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     flexWrap: 'nowrap',
+    width: '100%',
+    minWidth: 0,
   },
   arsenalDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
     backgroundColor: Colors.yellow,
+    flexShrink: 0,
   },
   arsenalName: {
     fontSize: 12,
     textAlign: 'center',
+    fontFamily: PITCH_NAME_FONT,
+    flexShrink: 1,
   },
   arsenalVelo: {
     fontSize: 10.5,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   recBadge: {
     backgroundColor: 'rgba(16, 185, 129, 0.2)',
@@ -1265,6 +1304,7 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
     fontWeight: '800',
     color: Colors.textMuted,
+    fontVariant: ['tabular-nums'],
   },
   pctValuePrimary: {
     color: '#34D399',
@@ -1310,6 +1350,7 @@ const styles = StyleSheet.create({
     color: '#FFF',
     letterSpacing: 0.5,
     flexShrink: 1,
+    fontFamily: PITCH_NAME_FONT,
   },
   changePitchButton: {
     paddingHorizontal: 9,

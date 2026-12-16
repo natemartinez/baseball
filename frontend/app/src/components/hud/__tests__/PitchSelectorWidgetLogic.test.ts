@@ -8,6 +8,15 @@ import {
   resolveUpdatedWidgetViewMode,
   canSwitchOrSelectPitch,
   shouldResetToChipsOnPitchComplete,
+  PITCH_MEDAL_PALETTE,
+  formatPitchLevelBadge,
+  formatShortPitchName,
+  getPitchMedalBorderColor,
+  getPitchMedalStyle,
+  getPitchMedalTier,
+  resolvePitchMenuBadge,
+  SIDE_PITCH_SELECTOR_MAX_WIDTH,
+  SIDE_PITCH_SELECTOR_PREVIOUS_WIDTH,
   type WidgetViewMode,
 } from '../pitchSelectorState.ts';
 
@@ -160,5 +169,71 @@ describe('PitchSelectorWidget State Manager Logic', () => {
     assert.strictEqual(canSwitchOrSelectPitch(true, false), false);
     assert.strictEqual(canSwitchOrSelectPitch(false, true), false);
     assert.strictEqual(canSwitchOrSelectPitch(true, true), false);
+  });
+
+  it('shortens verbose pitch names for compact HUD display', () => {
+    assert.strictEqual(formatShortPitchName('4-Seam Fastball'), '4SFB');
+    assert.strictEqual(formatShortPitchName('Four-Seam Fastball'), '4SFB');
+    assert.strictEqual(formatShortPitchName('2-Seam Fastball'), '2-Seam');
+    assert.strictEqual(formatShortPitchName('Spin Monster Sweeper'), 'Sweeper');
+    assert.strictEqual(formatShortPitchName('Power Sinker'), 'Sinker');
+    assert.strictEqual(formatShortPitchName('Spike Curveball'), 'Curveball');
+    assert.strictEqual(formatShortPitchName('Split-Finger Fastball'), 'Splitter');
+    assert.strictEqual(formatShortPitchName('Slider'), 'Slider');
+    assert.strictEqual(formatShortPitchName('Changeup'), 'Changeup');
+    assert.strictEqual(formatShortPitchName('Cutter'), 'Cutter');
+    assert.strictEqual(formatShortPitchName(''), 'PITCH');
+  });
+
+  it('scales the side pitch selector max width to 209px (+20% over 174px)', () => {
+    assert.strictEqual(SIDE_PITCH_SELECTOR_PREVIOUS_WIDTH, 260);
+    assert.strictEqual(SIDE_PITCH_SELECTOR_MAX_WIDTH, 209);
+  });
+
+  it('resolves pitch menu badge directly from the pitch object without hardcoding', () => {
+    const withBadge: PitcherInfo['arsenal'][number] = {
+      name: '4-Seam Fastball',
+      velocity_mph: 97,
+      spin_rpm: 2450,
+      break_rating: 85,
+      control_rating: 88,
+      statcast: { whiff_pct: 25, chase_pct: 24, gb_pct: 34, stuff_plus: 121, zone_pct: 55, run_value: -3 },
+      menu_badge: { label: 'VEL', value: '95–99 mph' },
+    };
+    assert.deepStrictEqual(resolvePitchMenuBadge(withBadge), { label: 'VEL', value: '95–99 mph' });
+
+    const fallbackVelo: PitcherInfo['arsenal'][number] = {
+      name: 'Slider',
+      velocity_mph: 85,
+      velocity_min_mph: 83,
+      velocity_max_mph: 87,
+      spin_rpm: 2650,
+      break_rating: 82,
+      control_rating: 72,
+      statcast: { whiff_pct: 35, chase_pct: 32, gb_pct: 40, stuff_plus: 109, zone_pct: 48, run_value: -5 },
+    };
+    assert.deepStrictEqual(resolvePitchMenuBadge(fallbackVelo), { label: 'VEL', value: '83–87 mph' });
+  });
+
+  it('maps pitch ratings to Bronze, Silver, Gold, Platinum, and Diamond text/border/bg/glow palettes', () => {
+    assert.strictEqual(getPitchMedalTier(55), 'BRONZE');
+    assert.strictEqual(getPitchMedalTier(65), 'SILVER');
+    assert.strictEqual(getPitchMedalTier(75), 'GOLD');
+    assert.strictEqual(getPitchMedalTier(85), 'PLATINUM');
+    assert.strictEqual(getPitchMedalTier(95), 'DIAMOND');
+
+    assert.deepStrictEqual(getPitchMedalStyle(55), { tier: 'BRONZE', ...PITCH_MEDAL_PALETTE.BRONZE });
+    assert.deepStrictEqual(getPitchMedalStyle(65), { tier: 'SILVER', ...PITCH_MEDAL_PALETTE.SILVER });
+    assert.deepStrictEqual(getPitchMedalStyle(75), { tier: 'GOLD', ...PITCH_MEDAL_PALETTE.GOLD });
+    assert.deepStrictEqual(getPitchMedalStyle(85), { tier: 'PLATINUM', ...PITCH_MEDAL_PALETTE.PLATINUM });
+    assert.deepStrictEqual(getPitchMedalStyle(95), { tier: 'DIAMOND', ...PITCH_MEDAL_PALETTE.DIAMOND });
+    assert.ok(PITCH_MEDAL_PALETTE.DIAMOND.glow);
+    assert.strictEqual(getPitchMedalBorderColor(95), PITCH_MEDAL_PALETTE.DIAMOND.border);
+  });
+
+  it('formats pitch level badge with rounded effective rating and tier label', () => {
+    assert.deepStrictEqual(formatPitchLevelBadge(84.4), { level: 84, tierLabel: 'PLATINUM' });
+    assert.deepStrictEqual(formatPitchLevelBadge(92.6), { level: 93, tierLabel: 'DIAMOND' });
+    assert.deepStrictEqual(formatPitchLevelBadge(58.2), { level: 58, tierLabel: 'BRONZE' });
   });
 });

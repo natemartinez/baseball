@@ -2,6 +2,8 @@ import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import type { StrategyIntentDecision, PitchOptionWeight } from '../../types/api';
 import { Colors } from '../../theme/colors';
+import { PITCH_NAME_FONT } from '../../theme/fonts';
+import { formatShortPitchName } from './pitchSelectorState';
 
 interface StrategyDeciderWidgetProps {
   strategyIntent: StrategyIntentDecision;
@@ -120,7 +122,7 @@ function PitchWeightCard({
           </View>
 
           <Text style={[styles.pitchNameText, isMostLikely ? styles.pitchNamePrimary : styles.pitchNameSecondary]}>
-            {pw.pitch_name}
+            {formatShortPitchName(pw.pitch_name)}
           </Text>
 
           {isMostLikely && (
@@ -335,6 +337,7 @@ const styles = StyleSheet.create({
   pitchNameText: {
     fontSize: 12,
     fontWeight: '700',
+    fontFamily: PITCH_NAME_FONT,
   },
   pitchNamePrimary: {
     color: '#34D399',
@@ -398,5 +401,6 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
     color: '#64748B',
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
 });

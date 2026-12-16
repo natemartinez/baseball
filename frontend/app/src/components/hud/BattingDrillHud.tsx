@@ -3,6 +3,8 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { useGameStore } from '../../store/gameStore';
 import { Colors } from '../../theme/colors';
+import { PITCH_NAME_FONT } from '../../theme/fonts';
+import { formatShortPitchName } from './pitchSelectorState';
 
 /** Bottom drill status + pause/edit controls while batting practice is active. */
 export function BattingDrillHud() {
@@ -30,7 +32,7 @@ export function BattingDrillHud() {
         <View style={styles.info}>
           <Text style={styles.label}>BATTING DRILL · {status}</Text>
           <Text style={styles.next} numberOfLines={1}>
-            NEXT: {next ? `${next.pitchName} · ${location}` : '—'}
+            NEXT: {next ? `${formatShortPitchName(next.pitchName)} · ${location}` : '—'}
           </Text>
           <Text style={styles.count}>
             PITCH {battingDrill.pitchesThrown} · ENTRY{' '}
@@ -95,12 +97,14 @@ const styles = StyleSheet.create({
     color: '#E2E8F0',
     fontSize: 11,
     fontWeight: '700',
+    fontFamily: PITCH_NAME_FONT,
   },
   count: {
     color: '#64748B',
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.4,
+    fontVariant: ['tabular-nums'],
   },
   btn: {
     borderRadius: 6,
