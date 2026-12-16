@@ -25,6 +25,7 @@ HEART_Z_BOT = 2.00                 # Inner 50% vertical
 HEART_Z_TOP = 3.00                 # Inner 50% vertical
 
 BALL_DIAMETER_FT = 2.9 / 12.0      # ~0.2417 ft
+BALL_RADIUS_FT = BALL_DIAMETER_FT / 2.0  # ~0.1208 ft
 SHADOW_BORDER_FT = 3.4 / 12.0      # 0.2833 ft (1 ball width border)
 CHASE_BORDER_FT = 2 * SHADOW_BORDER_FT  # ~0.5667 ft (2 ball widths)
 
@@ -208,8 +209,10 @@ EMPIRICAL_BASELINES = {
 
 
 def is_rulebook_strike(x: float, z: float) -> bool:
-    """Evaluates whether coordinates fall inside the 17-inch plate rulebook strike zone."""
-    return (ZONE_X_MIN <= x <= ZONE_X_MAX) and (ZONE_Z_BOT <= z <= ZONE_Z_TOP)
+    """True when the ball at (x, z) touches the rulebook strike zone boundary or interior."""
+    dx = max(ZONE_X_MIN - x, 0.0, x - ZONE_X_MAX)
+    dz = max(ZONE_Z_BOT - z, 0.0, z - ZONE_Z_TOP)
+    return dx * dx + dz * dz <= BALL_RADIUS_FT * BALL_RADIUS_FT
 
 
 def classify_gameday_zone(x: float, z: float) -> str:

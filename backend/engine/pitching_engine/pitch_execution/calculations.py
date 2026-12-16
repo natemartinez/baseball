@@ -20,10 +20,6 @@ from ...game_engine.geometry.gameday_math import (
     calculate_radial_miss_inches,
     determine_situation_category,
     ZONE_CENTERS,
-    ZONE_X_MIN,
-    ZONE_X_MAX,
-    ZONE_Z_BOT,
-    ZONE_Z_TOP,
 )
 
 from .tiers import (
@@ -316,34 +312,7 @@ def calculate_pitch_delivery(
         realized_x = target_x + (delta_x_in / 12.0)
         realized_z = target_z + (delta_z_in / 12.0)
 
-    # 6. Ray-based boundary projection for chase pitches outside strike zone:
-    # Clamps along the miss ray to the perimeter without escaping executed_radius
-    if (
-        intended_zone_cat == 'CHASE'
-        and not is_rulebook_strike(target_x, target_z)
-        and is_rulebook_strike(realized_x, realized_z)
-    ):
-        dx = realized_x - target_x
-        dz = realized_z - target_z
-        t_enter = 1.0
-        eps = 1e-4
-
-        if dx > 0 and target_x < ZONE_X_MIN <= realized_x:
-            t_enter = min(t_enter, max(0.0, (ZONE_X_MIN - eps - target_x) / dx))
-        elif dx < 0 and target_x > ZONE_X_MAX >= realized_x:
-            t_enter = min(t_enter, max(0.0, (ZONE_X_MAX + eps - target_x) / dx))
-
-        if dz > 0 and target_z < ZONE_Z_BOT <= realized_z:
-            t_enter = min(t_enter, max(0.0, (ZONE_Z_BOT - eps - target_z) / dz))
-        elif dz < 0 and target_z > ZONE_Z_TOP >= realized_z:
-            t_enter = min(t_enter, max(0.0, (ZONE_Z_TOP + eps - target_z) / dz))
-
-        realized_x = target_x + t_enter * dx
-        realized_z = target_z + t_enter * dz
-        delta_x_in = (realized_x - target_x) * 12.0
-        delta_z_in = (realized_z - target_z) * 12.0
-        radial_miss_in = math.hypot(delta_x_in, delta_z_in)
-
+    # 6. Strike/ball is read directly from where the ball lands; never forced.
     realized_zone_cat = classify_gameday_zone(realized_x, realized_z)
     strike_check = is_rulebook_strike(realized_x, realized_z)
 

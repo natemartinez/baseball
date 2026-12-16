@@ -958,7 +958,7 @@ def test_corner_bands_match_the_rectangular_classifier():
     assert classify_gameday_zone(-1.30, 4.10) == "WASTE"
 
 
-def test_chase_centers_cannot_produce_a_rulebook_strike_at_82_command():
+def test_chase_center_calls_follow_the_landed_location_without_forcing():
     assert get_max_error_radius_inches(82) == 4.50
     for zone in CHASE_ZONES:
         x, z, _ = get_zone_nominal_target(zone)
@@ -971,7 +971,9 @@ def test_chase_centers_cannot_produce_a_rulebook_strike_at_82_command():
                 stamina=70,
                 intended_zone_cat="CHASE",
             )
-            assert not delivery["is_strike"], zone
+            assert delivery["is_strike"] == is_rulebook_strike(
+                delivery["realized_x"], delivery["realized_z"]
+            ), zone
 
 
 def test_chase_border_is_two_ball_widths_outside_the_zone():
@@ -984,10 +986,11 @@ def test_chase_border_is_two_ball_widths_outside_the_zone():
         assert not is_rulebook_strike(x, z)
 
 
-def test_custom_chase_targets_are_balls_end_to_end():
+def test_custom_chase_targets_resolve_from_landed_location_end_to_end():
     client = create_app().test_client()
     client.post("/api/start_game", json={"home_team_id": 1, "away_team_id": 2})
 
+    saw_ball = False
     for zone in CHASE_ZONES:
         x, z, _ = get_zone_nominal_target(zone)
         for _ in range(5):
@@ -1002,11 +1005,21 @@ def test_custom_chase_targets_are_balls_end_to_end():
             assert response.status_code == 200
             payload = response.get_json()
             packet = payload["pitch_details"]["gameday_packet"]
-            assert packet["result"]["isStrike"] is False, (zone, packet["execution"])
-            assert payload["pitch_details"]["actual_zone"].startswith("chase-"), (
-                zone,
-                payload["pitch_details"]["actual_zone"],
+            execution = packet["execution"]
+            expected_strike = is_rulebook_strike(
+                execution["realizedX"], execution["realizedZ"]
             )
+            assert packet["result"]["isStrike"] is expected_strike, (
+                zone,
+                execution,
+            )
+            if not expected_strike:
+                saw_ball = True
+                assert payload["pitch_details"]["actual_zone"].startswith("chase-"), (
+                    zone,
+                    payload["pitch_details"]["actual_zone"],
+                )
+    assert saw_ball
 
 
 @pytest.mark.parametrize("zone", INNER_ZONES)

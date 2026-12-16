@@ -150,6 +150,7 @@ export const HEART_Z_BOT = 2.00; // Inner 50% vertical
 export const HEART_Z_TOP = 3.00; // Inner 50% vertical
 
 export const BALL_DIAMETER_FT = 2.9 / 12; // ~0.2417 ft
+export const BALL_RADIUS_FT = BALL_DIAMETER_FT / 2; // ~0.1208 ft
 export const SHADOW_BORDER_FT = 3.4 / 12; // 0.2833 ft (1 ball width border)
 export const CHASE_BORDER_FT = 2 * SHADOW_BORDER_FT; // 0.5667 ft (2 ball widths)
 
@@ -433,7 +434,9 @@ export function buildSprayCloud(
  * Returns whether a point (X, Z) is inside the rulebook strike zone.
  */
 export function isRulebookStrike(x: number, z: number): boolean {
-  return x >= ZONE_X_MIN && x <= ZONE_X_MAX && z >= ZONE_Z_BOT && z <= ZONE_Z_TOP;
+  const dx = Math.max(ZONE_X_MIN - x, 0, x - ZONE_X_MAX);
+  const dz = Math.max(ZONE_Z_BOT - z, 0, z - ZONE_Z_TOP);
+  return dx * dx + dz * dz <= BALL_RADIUS_FT * BALL_RADIUS_FT;
 }
 
 /**
