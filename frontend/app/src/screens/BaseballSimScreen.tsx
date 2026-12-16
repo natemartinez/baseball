@@ -914,6 +914,21 @@ export function BaseballSimScreen() {
         </Animated.View>
       )}
 
+      {/* Plate Matchup Overlay — centered horizontally directly above the strike zone on new at-bats */}
+      {currentBatter && cameraMode === 'PITCH' && !isBattedBallCameraActive && (
+        <View
+          style={[
+            styles.plateMatchupOverlay,
+            {
+              top: computePlateMatchupTop(strikeZoneTop),
+            },
+          ]}
+          pointerEvents="none"
+        >
+          <PlateMatchupOverlay gameState={gameState} />
+        </View>
+      )}
+
       {/* Pitch Selector — stacked vertically beside the strike zone */}
       {currentPitcher &&
         !isPitchExecutionActive &&
@@ -1040,6 +1055,14 @@ const styles = StyleSheet.create({
   },
   strikeZoneScaleBox: {
     alignItems: 'center',
+  },
+  plateMatchupOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 15,
+    pointerEvents: 'none',
   },
   pitchFooter: { paddingHorizontal: 12, paddingBottom: 8 },
   pitchSelectorSide: {
