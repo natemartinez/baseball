@@ -23,7 +23,14 @@ import {
   STRIKE_ZONE_WIDGET_SIZE,
   STRIKE_ZONE_WIDGET_WIDTH,
 } from '../components/hud/StrikeZoneGridWidget';
+import { PlateMatchupOverlay } from '../components/hud/PlateMatchupOverlay';
+import { computePlateMatchupTop } from '../components/hud/plateMatchupState';
+import {
+  SIDE_PITCH_SELECTOR_MAX_WIDTH,
+  SIDE_PITCH_SELECTOR_MIN_WIDTH,
+} from '../components/hud/pitchSelectorState';
 import { GameField } from '../components/gamefield/GameField';
+import { resolveBatterSide } from '../components/gamefield/battingMath';
 import { BattedBallMetricsWidget } from '../components/hud/BattedBallMetricsWidget';
 import type {
   ActiveBattedBallData,
@@ -756,6 +763,10 @@ export function BaseballSimScreen() {
         battingInputEnabled={battingInputEnabled}
         battingChargeRef={battingChargeRef}
         batSpec={pendingThrow?.bat_spec}
+        batterSide={resolveBatterSide(
+          currentBatter?.handedness,
+          currentPitcher?.throws,
+        )}
         cpuSwingPlan={pendingThrow?.cpu_swing_plan}
         onBattingSwingSubmit={handleBattingSwingSubmit}
       />

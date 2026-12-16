@@ -50,6 +50,7 @@ export interface BattingLayerProps {
   chargeRef: MutableRefObject<number>;
   pitchElapsedRef?: MutableRefObject<number>;
   batSpec?: BatSpec | null;
+  batterSide?: 'L' | 'R';
   cpuSwingPlan?: CpuSwingPlan | null;
   onSwingSubmit?: (swing: SwingInputPayload) => void;
 }
@@ -68,6 +69,7 @@ export interface GameFieldProps {
   battingInputEnabled?: boolean;
   battingChargeRef?: MutableRefObject<number>;
   batSpec?: BatSpec | null;
+  batterSide?: 'L' | 'R';
   cpuSwingPlan?: CpuSwingPlan | null;
   onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
 }

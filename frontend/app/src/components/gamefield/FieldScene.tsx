@@ -76,6 +76,7 @@ export function FieldScene({
   battingInputEnabled = false,
   battingChargeRef,
   batSpec,
+  batterSide,
   cpuSwingPlan,
   onBattingSwingSubmit,
 }: {
@@ -90,6 +91,7 @@ export function FieldScene({
   battingInputEnabled?: boolean;
   battingChargeRef?: MutableRefObject<number>;
   batSpec?: BatSpec | null;
+  batterSide?: 'L' | 'R';
   cpuSwingPlan?: CpuSwingPlan | null;
   onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
 }) {
@@ -308,6 +310,7 @@ export function FieldScene({
           chargeRef={chargeRef}
           pitchElapsedRef={pitchElapsedRef}
           batSpec={batSpec}
+          batterSide={batterSide}
           cpuSwingPlan={cpuSwingPlan}
           onSwingSubmit={onBattingSwingSubmit}
         />

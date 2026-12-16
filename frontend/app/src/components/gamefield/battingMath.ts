@@ -56,6 +56,19 @@ export function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, value));
 }
 
+/** Resolves a batter's effective bat side from handedness and pitcher hand. */
+export function resolveBatterSide(
+  handedness?: string | null,
+  pitcherHand?: string | null,
+): 'L' | 'R' {
+  const hand = String(handedness ?? 'R').trim().toUpperCase();
+  if (hand.startsWith('L')) return 'L';
+  if (hand.startsWith('S')) {
+    return String(pitcherHand ?? 'R').trim().toUpperCase().startsWith('L') ? 'R' : 'L';
+  }
+  return 'R';
+}
+
 function sideSign(side: 'L' | 'R' = 'R'): number {
   return side === 'L' ? -1 : 1;
 }
@@ -163,29 +176,25 @@ export function computeCpuBatPose(
   plan: CpuSwingPlan,
   spec: BatSpec = DEFAULT_BAT_SPEC,
 ): CpuBatPose {
-  const effectiveSpec: BatSpec =
-    plan.batter_side && plan.batter_side !== spec.batter_side
-      ? { ...spec, batter_side: plan.batter_side }
-      : spec;
   const aim: Vec3 = { x: plan.aim_x, y: plan.aim_y, z: 0 };
-  const pivot = aimPivot(aim, effectiveSpec);
+  const pivot = aimPivot(aim, spec);
 
   if (!plan.should_swing) {
-    return { pivot, yaw: effectiveSpec.contact_angle_rad, swinging: false };
+    return { pivot, yaw: spec.contact_angle_rad, swinging: false };
   }
 
-  const sweepMs = effectiveSpec.sweep_s * 1000;
-  const dwellMs = effectiveSpec.dwell_s * 1000;
-  const totalMs = Math.max(1e-6, swingDurationS(effectiveSpec) * 1000);
+  const sweepMs = spec.sweep_s * 1000;
+  const dwellMs = spec.dwell_s * 1000;
+  const totalMs = Math.max(1e-6, swingDurationS(spec) * 1000);
   const swingStartMs = flightTimeMs + plan.timing_offset_ms - (sweepMs + dwellMs / 2);
 
   if (elapsedMs < swingStartMs) {
-    return { pivot, yaw: effectiveSpec.contact_angle_rad, swinging: false };
+    return { pivot, yaw: spec.contact_angle_rad, swinging: false };
   }
   if (elapsedMs > swingStartMs + totalMs) {
     return {
       pivot,
-      yaw: swingYawAt(1, plan.charge, effectiveSpec),
+      yaw: swingYawAt(1, plan.charge, spec),
       swinging: false,
     };
   }
@@ -193,7 +202,7 @@ export function computeCpuBatPose(
   const progress = clamp((elapsedMs - swingStartMs) / totalMs, 0, 1);
   return {
     pivot,
-    yaw: swingYawAt(progress, plan.charge, effectiveSpec),
+    yaw: swingYawAt(progress, plan.charge, spec),
     swinging: true,
   };
 }

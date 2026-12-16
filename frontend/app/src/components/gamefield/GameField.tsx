@@ -29,6 +29,7 @@ export const GameField = React.memo(function GameField({
   battingInputEnabled,
   battingChargeRef,
   batSpec,
+  batterSide,
   cpuSwingPlan,
   onBattingSwingSubmit,
 }: GameFieldProps) {
@@ -58,6 +59,7 @@ export const GameField = React.memo(function GameField({
           battingInputEnabled={battingInputEnabled}
           battingChargeRef={battingChargeRef}
           batSpec={batSpec}
+          batterSide={batterSide}
           cpuSwingPlan={cpuSwingPlan}
           onBattingSwingSubmit={onBattingSwingSubmit}
         />

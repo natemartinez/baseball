@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 
@@ -36,14 +36,23 @@ export function BattingLayer({
   chargeRef,
   pitchElapsedRef,
   batSpec,
+  batterSide,
   cpuSwingPlan,
   onSwingSubmit,
 }: BattingLayerProps) {
   const camera = useThree((state) => state.camera);
   const gl = useThree((state) => state.gl);
 
-  const spec = batSpec ?? DEFAULT_BAT_SPEC;
-  const sideSign = spec.batter_side === 'L' ? -1 : 1;
+  const baseSpec = batSpec ?? DEFAULT_BAT_SPEC;
+  const resolvedSide = batterSide ?? baseSpec.batter_side;
+  const spec = useMemo(
+    () =>
+      baseSpec.batter_side === resolvedSide
+        ? baseSpec
+        : { ...baseSpec, batter_side: resolvedSide },
+    [baseSpec, resolvedSide],
+  );
+  const sideSign = resolvedSide === 'L' ? -1 : 1;
   const sections =
     spec.sections.length > 0 ? spec.sections : DEFAULT_BAT_SPEC.sections;
 

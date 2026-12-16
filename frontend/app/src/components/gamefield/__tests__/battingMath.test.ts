@@ -4,10 +4,12 @@ import {
   ARRIVAL_GRACE_MS,
   DEFAULT_BAT_SPEC,
   aimPivot,
+  batAxisDirection,
   batAxisPoint,
   computeCpuBatPose,
   computeHumanTimingOffsetMs,
   computePitchCompletionS,
+  resolveBatterSide,
   swingDurationMs,
   swingYawAt,
 } from '../battingMath';
@@ -27,6 +29,18 @@ describe('battingMath visual geometry', () => {
     const sweetL = batAxisPoint(pivotL, specL.contact_angle_rad, specL.sweet_spot_ft, 'L');
     assert.ok(pivotL.x > aim.x);
     assert.ok(Math.hypot(sweetL.x - aim.x, sweetL.y - aim.y, sweetL.z - aim.z) < 1e-6);
+  });
+
+  it('points left-handed bats left and right-handed bats right', () => {
+    assert.ok(batAxisDirection(DEFAULT_BAT_SPEC.contact_angle_rad, 'L').x < 0);
+    assert.ok(batAxisDirection(DEFAULT_BAT_SPEC.contact_angle_rad, 'R').x > 0);
+  });
+
+  it('resolves batter side from handedness without pitch-dependent switching', () => {
+    assert.equal(resolveBatterSide('L', 'R'), 'L');
+    assert.equal(resolveBatterSide('R', 'L'), 'R');
+    assert.equal(resolveBatterSide('S', 'R'), 'L');
+    assert.equal(resolveBatterSide('S', 'L'), 'R');
   });
 
   it('scales swing duration with BatSpec dwell/sweep/follow', () => {
@@ -133,9 +147,10 @@ describe('CPU and Human bat pose scheduling', () => {
     assert.equal(takePose.swinging, false);
     assert.equal(takePose.yaw, spec.contact_angle_rad);
 
-    // plan.batter_side overrides spec.batter_side
-    const lhhTakePose = computeCpuBatPose(250, 400, { ...takePlan, batter_side: 'L' }, spec);
-    assert.ok(lhhTakePose.pivot.x > takePlan.aim_x);
+    // The bat side is fixed by the spec; plan.batter_side cannot switch it mid-pitch.
+    const planSideIgnored = computeCpuBatPose(250, 400, { ...takePlan, batter_side: 'L' }, spec);
+    assert.equal(planSideIgnored.pivot.x, takePose.pivot.x);
+    assert.ok(planSideIgnored.pivot.x < takePlan.aim_x);
 
     const swingPlan = { ...takePlan, should_swing: true, charge: 0.6 };
     // Ideal swingStartMs = 400 - (50 + 40) = 310; pre-swing < 310
