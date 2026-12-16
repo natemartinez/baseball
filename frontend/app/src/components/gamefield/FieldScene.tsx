@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { useThree } from '@react-three/fiber';
 
 import type { ActiveBattedBallData, ActivePitchData } from './types';
 import {
@@ -129,9 +131,12 @@ export function FieldScene({
     <>
       <GameCameraDirector mode={cameraMode} activeBattedBall={activeBattedBall} />
       <color attach="background" args={[BACKGROUND_COLOR]} />
+      <SceneEnvironment />
 
-      <ambientLight intensity={0.7} />
-      <directionalLight position={[30, 60, 20]} intensity={1.2} castShadow={false} />
+      <ambientLight intensity={0.45} />
+      <hemisphereLight args={['#cfe2ff', '#2a3324', 0.55]} />
+      <directionalLight position={[30, 60, 20]} intensity={1.15} castShadow={false} />
+      <directionalLight position={[-45, 35, 25]} intensity={0.35} castShadow={false} />
 
       {/* Outfield turf */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, OUTFIELD_TURF_CENTER_Z]}>
@@ -335,6 +340,28 @@ export function FieldScene({
       )}
     </>
   );
+}
+
+function SceneEnvironment() {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const roomScene = new RoomEnvironment();
+    const renderTarget = pmrem.fromScene(roomScene, 0.04);
+    scene.environment = renderTarget.texture;
+    scene.environmentIntensity = 0.45;
+
+    return () => {
+      scene.environment = null;
+      renderTarget.dispose();
+      roomScene.dispose();
+      pmrem.dispose();
+    };
+  }, [gl, scene]);
+
+  return null;
 }
 
 function DebugZonesOverlay() {
