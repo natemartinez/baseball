@@ -200,7 +200,18 @@ class GameEngine:
 
         # Domain managers
         self._stats_tracker = BatterStatsTracker()
+        self._pitcher_stats: Dict[str, Dict[str, int]] = {}
         self.mode_controller = ModeController(self)
+
+    def get_pitcher_stats(self, pitcher: Any = None) -> Dict[str, int]:
+        """Returns or initializes live pitching stats for a pitcher."""
+        target = pitcher if pitcher is not None else self.current_pitcher_obj()
+        base_pitcher = getattr(target, 'pitcher', target)
+        key = BatterStatsTracker.stats_key(base_pitcher)
+        return self._pitcher_stats.setdefault(
+            key,
+            {'strikeouts': 0, 'walks': 0, 'hits_allowed': 0, 'runs_allowed': 0},
+        )
 
     # ─── Read-only Field Lookups ──────────────────────────────────────────────
 
@@ -707,6 +718,18 @@ class GameEngine:
         })
 
         diff = self._compute_activity_diff(activity, pending.batter)
+        pitcher_line = self.get_pitcher_stats(pending.pitcher)
+        result_upper = str(getattr(activity, 'pitch_result', '') or '').upper()
+        if diff.advance_batter and result_upper == 'BALL':
+            pitcher_line['walks'] += 1
+        elif diff.advance_batter and result_upper in ('CALLED_STRIKE', 'SWINGING_STRIKE'):
+            pitcher_line['strikeouts'] += 1
+        elif result_upper in ('SINGLE', 'DOUBLE', 'TRIPLE', 'HOME_RUN'):
+            pitcher_line['hits_allowed'] += 1
+        runs_scored_on_play = sum((diff.score_delta or {}).values())
+        if runs_scored_on_play > 0:
+            pitcher_line['runs_allowed'] += int(runs_scored_on_play)
+
         defending_tracker = self._flow_by_team.get(self._defending_team_name())
         if defending_tracker is not None:
             defending_tracker.record_pitch(

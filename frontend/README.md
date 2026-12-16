@@ -13,42 +13,49 @@ The authoritative simulation engine and REST API live in the repository root
 frontend/
 ├── app/                        # Expo app root (TypeScript)
 │   ├── App.tsx / index.ts
-│   ├── assets/                 # static resources (images, fonts, app icon)
+│   ├── assets/                 # static resources (images, fonts)
+│   ├── scripts/                # test loader script
 │   └── src/
-│       ├── components/         # Scorebug, Diamond, MatchupCard, StrikeZoneGrid,
-│       │                       # PitchSelector, PitchOutcomeFeed, LineupDialog, ...
+│       ├── components/         # Scorebug, StrikeZoneGrid, PitchSelector, HUD, menus
 │       │   └── debug/          # Hit test launcher and error envelope banner
 │       ├── screens/            # BaseballSimScreen
-│       ├── services/           # HttpGameService, game math, strategy and physics helpers
+│       ├── services/           # HttpGameService, sessionId, game math, physics helpers
 │       ├── store/              # Zustand game store
 │       ├── theme/              # Design tokens
 │       └── types/              # API + gameday telemetry schemas
-├── docs/pitching-logic/        # 6-part physics / strategy specification
-├── pitching_logic.md           # Statcast physics spec & rules_config
-└── dev.sh                      # Boots the Python backend + Expo web together
+└── docs/pitching-logic/        # physics / strategy specification
 ```
 
 ### Static resources
 
-All static resources (images, fonts, the future app icon/splash) live under
-`frontend/app/assets/`. In `app.json`, reference them project-root-relative as
-`./assets/…` (for example `"icon": "./assets/icon.png"`).
+All static resources live under `frontend/app/assets/`. In `app.json`, reference
+them project-root-relative as `./assets/…` (for example `"icon": "./assets/icon.png"`).
 
 ## Run
 
 ```bash
-# From the repo root (recommended): boots Flask + Expo web
-./dev.sh            # or: npm run dev
+# From the repo root (recommended): boots Flask + Expo web together
+./scripts/dev.sh
 
 # Or just this client:
 cd frontend/app
 npm install
-npx expo start --web     # http://localhost:8081
+cp .env.example .env      # set EXPO_PUBLIC_API_URL if needed
+npx expo start --web      # http://localhost:8081
 ```
 
-The client always talks to the Flask API; there is no offline mode. On web it
-defaults to `http://localhost:5050` (see `app/.env.example`), so start the Python
-backend before playing.
+The client always talks to the Flask API; there is no offline mode. Web defaults
+to `http://localhost:5050`. Put frontend variables in `frontend/app/.env` (see
+`frontend/app/.env.example`); only `EXPO_PUBLIC_*` variables are inlined into the
+production bundle. Each browser tab/app launch sends a generated `X-Session-Id`
+header so visitors have isolated in-memory games.
+
+Production web build:
+
+```bash
+EXPO_PUBLIC_API_URL=https://your-api-domain.example.com npm run build:web
+# outputs to frontend/app/dist/ ; add the serving origin to backend CORS_ORIGINS
+```
 
 ## Physics & Documentation
 
@@ -64,9 +71,10 @@ The `docs/pitching-logic/` suite documents the simulation:
 ## Notes
 
 - The former standalone Node prototype (`server.js` / `db.js`) and the native
-  Android app (`app/`) were removed. The Python backend is authoritative and the
-  Expo client is the interactive frontend.
+  Android app were removed. The Python backend is authoritative and the Expo
+  client is the interactive frontend.
 - The Python backend is the only simulation engine. The former in-client mock
   engine and its runtime switch were removed.
-- The seed data lives in `backend/mock/mock_baseball_db.json`; the Python
-  seeder (`backend/database/seed.py`) loads it to populate SQLite.
+- Seed data lives in `backend/database/seed_data.json` with the supplementary
+  40-man roster in `backend/database/latest_rosters.json`; the Python seeder
+  (`backend/database/seed.py`) loads it into SQLite.

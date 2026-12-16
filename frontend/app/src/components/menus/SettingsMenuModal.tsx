@@ -43,11 +43,13 @@ export function SettingsMenuModal() {
     togglePitchFeed,
     toggleTrajectory,
     gamedayLog,
+    gameState,
     isPitching,
     controlMode,
     battingDrill,
     setBattingDrillOpen,
   } = useGameStore();
+  const isGameOver = Boolean(gameState?.game_over);
 
   function close() {
     toggleSettingsMenu(false);
@@ -94,12 +96,15 @@ export function SettingsMenuModal() {
       icon: '⏩',
       label: 'SIM AT-BAT',
       description:
-        controlMode === 'BATTING' || battingDrill?.active
-          ? 'Disabled in Batting Practice'
-          : 'Auto-play the current plate appearance',
+        isGameOver
+          ? 'Disabled — game is over'
+          : controlMode === 'BATTING' || battingDrill?.active
+            ? 'Disabled in Batting Practice'
+            : 'Auto-play the current plate appearance',
       accent: Colors.blue,
       disabled:
         isPitching ||
+        isGameOver ||
         controlMode === 'BATTING' ||
         Boolean(battingDrill?.active),
       pending: isPitching,

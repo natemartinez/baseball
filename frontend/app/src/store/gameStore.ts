@@ -348,7 +348,7 @@ const initialState: GameUiState = {
   isPlayerCardModalOpen: false,
   isBattedBallPaused: false,
   showDebugZones: false,
-  selectedPitchName: 'Spin Monster Sweeper',
+  selectedPitchName: '',
   selectedTargetZone: STRIKE_ZONES.HEART,
   isLineupDialogOpen: false,
   activeSeed: null,
@@ -409,7 +409,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         battingDrill: null,
         isBattingDrillOpen: false,
         practiceSaved: null,
-        selectedPitchName: s.selectedPitchName || firstPitch || 'Four-Seam Fastball',
+        selectedPitchName: firstPitch || s.selectedPitchName || 'Four-Seam Fastball',
         selectedTargetZone: s.selectedTargetZone || STRIKE_ZONES.HEART,
         pitcherStamina: {},
         pitcherConfidence: {},
@@ -463,8 +463,8 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         isTeamSelectionOpen: false,
         practiceSaved: null,
         loadingState: 'success',
-        selectedPitchName: s.selectedPitchName || firstPitch || 'Four-Seam Fastball',
-        selectedTargetZone: s.selectedTargetZone || STRIKE_ZONES.HEART,
+        selectedPitchName: firstPitch || 'Four-Seam Fastball',
+        selectedTargetZone: STRIKE_ZONES.HEART,
         pitcherStamina: {},
         pitcherConfidence: {},
         pitcherConsecutiveMisses: {},
@@ -548,7 +548,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         isBattingDrillOpen: false,
         practiceSaved: null,
         isPitching: false,
-        selectedPitchName: firstPitch || s.selectedPitchName || 'Four-Seam Fastball',
+        selectedPitchName: firstPitch || 'Four-Seam Fastball',
         selectedTargetZone: STRIKE_ZONES.HEART,
         pitcherStamina: {},
         pitcherConfidence: {},
@@ -746,7 +746,8 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   },
 
   async throwDrillPitch() {
-    const { battingDrill, isPitching, pitchPhase } = get();
+    const { battingDrill, isPitching, pitchPhase, gameState } = get();
+    if (gameState?.game_over) return;
     if (!battingDrill?.active || !battingDrill.playing) return;
     if (isPitching || pitchPhase !== 'IDLE') return;
     const entries = battingDrill.entries;
@@ -796,6 +797,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   // ─── Gameplay ──────────────────────────────────────────────────────────────
 
   async throwPitch(timingTier?: TimingTier, timingLabel?: string, pitchEffectiveness?: number) {
+    if (get().gameState?.game_over) return;
     if (get().battingDrill?.active) return;
     const {
       selectedPitchName,
@@ -991,7 +993,8 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   },
 
   async simAtBat() {
-    const { isPitching, pitchPhase, controlMode } = get();
+    const { isPitching, pitchPhase, controlMode, gameState } = get();
+    if (gameState?.game_over) return;
     if (isPitching || pitchPhase !== 'IDLE') return;
     if (controlMode !== 'PITCHING') return;
     set({ isPitching: true, errorMessage: null, errorEnvelope: null });

@@ -37,6 +37,7 @@ import {
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import type { IGameService } from './IGameService';
+import { getClientSessionId } from './sessionId';
 
 export function resolveApiBaseUrl(baseUrlOverride?: string): string {
   const envUrl = process.env['EXPO_PUBLIC_API_URL'] || process.env['API_BASE_URL'];
@@ -125,7 +126,10 @@ export class HttpGameService implements IGameService {
   private async get<T>(path: string): Promise<T> {
     const response = await fetch(this.url(path), {
       method: 'GET',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Session-Id': getClientSessionId(),
+      },
     });
     if (!response.ok) {
       throw await this.parseError(response);
@@ -136,7 +140,10 @@ export class HttpGameService implements IGameService {
   private async post<T>(path: string, body?: unknown): Promise<T> {
     const response = await fetch(this.url(path), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Session-Id': getClientSessionId(),
+      },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     if (!response.ok) {

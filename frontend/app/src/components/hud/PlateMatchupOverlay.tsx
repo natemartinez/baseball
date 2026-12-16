@@ -10,11 +10,11 @@ import {
 } from './plateMatchupState';
 
 interface PlateMatchupOverlayProps {
-  gameState?: AtBatKeyInput | null;
+  gameState?: (AtBatKeyInput & { game_over?: boolean }) | null;
 }
 
 export function PlateMatchupOverlay({ gameState }: PlateMatchupOverlayProps) {
-  const atBatKey = buildAtBatKey(gameState);
+  const atBatKey = gameState?.game_over ? null : buildAtBatKey(gameState);
   const [visible, setVisible] = useState(false);
   const quickInfoOpacity = useRef(new Animated.Value(0)).current;
   const winnerOpacity = useRef(new Animated.Value(0)).current;

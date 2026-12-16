@@ -7,6 +7,7 @@ import type {
   TeamLineup,
 } from '../../types/api';
 import { ScorebugWidget } from './ScorebugWidget';
+import { formatGameOverSummary } from './gameOverState';
 import { Colors } from '../../theme/colors';
 import type { ControlMode } from '../../store/gameStore';
 import type { GameCameraMode } from '../camera';
@@ -23,6 +24,7 @@ interface ScoreboardControlsWidgetProps {
   onToggleCameraMode?: () => void;
   onOpenTeamSelection?: () => void;
   onOpenPlayerCard?: () => void;
+  onNewGame?: () => void;
 }
 
 /**
@@ -43,8 +45,10 @@ export function ScoreboardControlsWidget({
   onToggleCameraMode,
   onOpenTeamSelection,
   onOpenPlayerCard,
+  onNewGame,
 }: ScoreboardControlsWidgetProps) {
   const gameOver = gameState?.game_over ?? false;
+  const gameOverSummary = gameOver ? formatGameOverSummary(gameState) : null;
   const resultColor = latestPitch
     ? pitchResultColor(latestPitch.pitch_result)
     : Colors.textMuted;
@@ -143,9 +147,36 @@ export function ScoreboardControlsWidget({
       )}
 
       {/* Game Over / Inactive Status */}
-      {gameOver && (
+      {gameOver && gameOverSummary && (
         <View style={styles.gameOverBanner}>
-          <Text style={styles.gameOverText}>GAME OVER • FINAL</Text>
+          <Text style={styles.gameOverText}>
+            FINAL • {gameOverSummary.winnerText}
+          </Text>
+          <Text style={styles.gameOverScoreText}>
+            {gameOverSummary.scoreLine}
+          </Text>
+          <View style={styles.gameOverActions}>
+            {onNewGame && (
+              <TouchableOpacity
+                onPress={onNewGame}
+                style={styles.newGameBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Start new game"
+              >
+                <Text style={styles.newGameBtnText}>NEW GAME</Text>
+              </TouchableOpacity>
+            )}
+            {onOpenTeamSelection && (
+              <TouchableOpacity
+                onPress={onOpenTeamSelection}
+                style={styles.gameOverTeamsBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Choose teams for new game"
+              >
+                <Text style={styles.gameOverTeamsBtnText}>SELECT TEAMS</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       )}
       {!gameState && (
@@ -274,6 +305,35 @@ const styles = StyleSheet.create({
   resultMeta: { fontSize: 10, color: Colors.textSecondary },
   inactiveBox: { backgroundColor: Colors.bgInput, borderRadius: 8, height: 44, alignItems: 'center', justifyContent: 'center' },
   inactiveText: { color: Colors.textMuted, fontSize: 12 },
-  gameOverBanner: { backgroundColor: 'rgba(239, 68, 68, 0.15)', borderRadius: 8, borderWidth: 1, borderColor: '#EF4444', height: 36, alignItems: 'center', justifyContent: 'center' },
-  gameOverText: { color: '#EF4444', fontSize: 12, fontWeight: '900', letterSpacing: 0.8 },
+  gameOverBanner: {
+    backgroundColor: 'rgba(15, 23, 42, 0.92)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#EF4444',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    maxWidth: 280,
+  },
+  gameOverText: { color: '#F87171', fontSize: 11, fontWeight: '900', letterSpacing: 0.8, textAlign: 'center' },
+  gameOverScoreText: { color: Colors.textPrimary, fontSize: 12, fontWeight: '800', textAlign: 'center' },
+  gameOverActions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+  newGameBtn: {
+    backgroundColor: Colors.green,
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  newGameBtnText: { color: '#052E16', fontSize: 10, fontWeight: '900', letterSpacing: 0.6 },
+  gameOverTeamsBtn: {
+    backgroundColor: Colors.bgInput,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: Colors.borderSecondary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  gameOverTeamsBtnText: { color: Colors.textPrimary, fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
 });

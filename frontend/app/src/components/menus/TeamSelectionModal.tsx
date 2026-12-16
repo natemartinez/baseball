@@ -15,7 +15,7 @@ import type { TeamDto } from '../../types/api';
 /**
  * TeamSelectionModal — Team and Matchup Selection Dialog.
  *
- * Provides the interactive bridge to browse all teams and their full player rosters,
+ * Provides the interactive bridge to inspect available teams and their full player rosters,
  * designate Home and Away teams, and initiate a new authoritative simulation via "Start Game".
  */
 export function TeamSelectionModal() {

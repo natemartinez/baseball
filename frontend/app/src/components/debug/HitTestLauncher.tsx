@@ -23,6 +23,7 @@ import {
 } from './hitPresets';
 import { FIELDERS, FIELDING_ZONES } from '../../services/fielders';
 import { resolveApiBaseUrl } from '../../services/HttpGameService';
+import { getClientSessionId } from '../../services/sessionId';
 import type { ActiveBattedBallData, GameCameraMode } from '../gamefield/types';
 import { useGameStore } from '../../store/gameStore';
 import { Colors } from '../../theme/colors';
@@ -164,7 +165,10 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
       try {
         const res = await fetch(`${resolveApiBaseUrl()}/api/debug/hit`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Id': getClientSessionId(),
+          },
           body: JSON.stringify(body),
         });
         if (res.ok) {

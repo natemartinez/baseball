@@ -3,24 +3,45 @@ Authoritative REST API Routes for Baseball Simulation.
 Provides strict contract parity with React Native Expo client and Android clients.
 """
 
+from contextlib import contextmanager
 import os
 import math
 
-from flask import Blueprint, jsonify, request
-from typing import Dict, Any, Optional, List, Tuple
+from flask import Blueprint, current_app, g, jsonify, request
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from backend.api.sessions import DEFAULT_SESSION_ID, SessionManager, SessionState, validate_session_id
 from backend.database.roster_store import roster_store
 from backend.engine.game_engine import GameEngine, PitchFlowError
 from backend.engine.game_engine.game_logic import ManagerOverrides
 
 api_bp = Blueprint('api', __name__)
 
-game_engine = None
-current_home_roster = None
-current_away_roster = None
-
 # Backward-compatible alias for route callers & tests
 get_all_teams = roster_store.get_all_teams
+
+
+def _get_session_manager() -> SessionManager:
+    manager = current_app.extensions.get('session_manager')
+    if manager is None:
+        manager = SessionManager()
+        current_app.extensions['session_manager'] = manager
+    return manager
+
+
+@api_bp.before_request
+def _validate_request_session():
+    try:
+        g.session_id = validate_session_id(request.headers.get('X-Session-Id'))
+    except ValueError as err:
+        return jsonify({'status': 'error', 'message': str(err)}), 400
+
+
+@contextmanager
+def _with_session() -> Iterator[SessionState]:
+    session_id = getattr(g, 'session_id', DEFAULT_SESSION_ID)
+    with _get_session_manager().checkout(session_id) as session:
+        yield session
 
 
 def load_team_roster(team_identifier: Any, season: int = 2026) -> dict:
@@ -37,23 +58,22 @@ def load_team_roster(team_identifier: Any, season: int = 2026) -> dict:
         'pitchers': {'starters': [], 'bullpen': []},
     }
 
-def get_or_create_engine() -> GameEngine:
-    global game_engine, current_home_roster, current_away_roster
-    if game_engine is None:
+def get_or_create_engine(session: SessionState) -> GameEngine:
+    if session.engine is None:
         teams = roster_store.get_all_teams()
         home_team = teams[0] if len(teams) > 0 else {'id': 1, 'name': 'New York Mets'}
         away_team = teams[1] if len(teams) > 1 else {'id': 2, 'name': 'New York Yankees'}
 
-        current_home_roster = load_team_roster(home_team['id'])
-        current_away_roster = load_team_roster(away_team['id'])
+        session.home_roster = load_team_roster(home_team['id'])
+        session.away_roster = load_team_roster(away_team['id'])
 
-        game_engine = GameEngine(
-            current_home_roster,
-            current_away_roster,
-            current_home_roster['team_name'],
-            current_away_roster['team_name'],
+        session.engine = GameEngine(
+            session.home_roster,
+            session.away_roster,
+            session.home_roster['team_name'],
+            session.away_roster['team_name'],
         )
-    return game_engine
+    return session.engine
 
 
 @api_bp.route('/')
@@ -69,17 +89,20 @@ def index():
 
 @api_bp.route('/api/health')
 def health():
+    session_id = getattr(g, 'session_id', DEFAULT_SESSION_ID)
+    session = _get_session_manager().peek(session_id)
     return jsonify({
         'status': 'ok',
         'engine': 'python-statcast-v4.8',
         'port': int(os.environ.get('PORT', '5050')),
-        'active_game': game_engine is not None
+        'active_game': bool(session is not None and session.engine is not None),
     })
 
 
 @api_bp.route('/api/state', methods=['GET'])
 def state():
-    return jsonify(_build_state_payload())
+    with _with_session() as session:
+        return jsonify(_build_state_payload(session=session))
 
 
 def _serialize_roster_lineup(team_id: Any, team_name: str, roster: Optional[dict]) -> dict:
@@ -145,12 +168,18 @@ def _serialize_roster_rotation(team_id: Any, team_name: str, roster: Optional[di
     }
 
 
-def _build_state_payload(engine=None):
-    engine = engine or get_or_create_engine()
+def _build_state_payload(engine=None, session: Optional[SessionState] = None):
+    if engine is None:
+        if session is not None:
+            engine = get_or_create_engine(session)
+        else:
+            with _with_session() as active_session:
+                return _build_state_payload(session=active_session)
+
     game_payload = engine.get_game_state_payload()
 
-    home_roster = getattr(engine, 'home_roster', None) or current_home_roster or {}
-    away_roster = getattr(engine, 'away_roster', None) or current_away_roster or {}
+    home_roster = getattr(engine, 'home_roster', None) or (session.home_roster if session else None) or {}
+    away_roster = getattr(engine, 'away_roster', None) or (session.away_roster if session else None) or {}
 
     home_name = (
         getattr(engine, 'home_name', None)
@@ -462,7 +491,6 @@ def _parse_swing_input(data: dict) -> Optional[Dict[str, Any]]:
 
 @api_bp.route('/api/start_game', methods=['POST'])
 def start_game():
-    global game_engine, current_home_roster, current_away_roster
     data = request.get_json(silent=True) or {}
     try:
         seed = _parse_seed(data)
@@ -474,18 +502,19 @@ def start_game():
     home_id = data.get('home_team_id') or data.get('home_team') or (teams[0]['id'] if teams else 1)
     away_id = data.get('away_team_id') or data.get('away_team') or (teams[1]['id'] if len(teams) > 1 else 2)
 
-    current_home_roster = load_team_roster(home_id)
-    current_away_roster = load_team_roster(away_id)
+    with _with_session() as session:
+        session.home_roster = load_team_roster(home_id)
+        session.away_roster = load_team_roster(away_id)
 
-    game_engine = GameEngine(
-        current_home_roster,
-        current_away_roster,
-        home_name=current_home_roster['team_name'],
-        away_name=current_away_roster['team_name'],
-        seed=seed,
-    )
-    payload = game_engine.get_game_state_payload()
-    return jsonify(payload)
+        session.engine = GameEngine(
+            session.home_roster,
+            session.away_roster,
+            home_name=session.home_roster['team_name'],
+            away_name=session.away_roster['team_name'],
+            seed=seed,
+        )
+        payload = session.engine.get_game_state_payload()
+        return jsonify(payload)
 
 
 @api_bp.route('/api/pitch', methods=['POST'])
@@ -496,57 +525,58 @@ def pitch():
     Clients should use POST /api/pitch/throw (Stage 1) followed by
     POST /api/pitch/resolve (Stage 2) instead.
     """
-    engine = get_or_create_engine()
     data = request.get_json(silent=True) or {}
     try:
         options = _parse_pitch_request(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
-    outcome = engine.pitch(
-        selection_mode=options['selection_mode'],
-        pitch_name=options['pitch_name'],
-        pitch_intent=options['pitch_intent'],
-        target_zone=options['target_zone'],
-        custom_target=options['custom_target'],
-        batter_approach=options['batter_approach'],
-        timing_tier=options.get('timing_tier'),
-        timing_label=options.get('timing_label'),
-        manager_override=options.get('manager_override'),
-    )
-    return _pitch_response(
-        outcome,
-        200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
-    )
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        outcome = engine.pitch(
+            selection_mode=options['selection_mode'],
+            pitch_name=options['pitch_name'],
+            pitch_intent=options['pitch_intent'],
+            target_zone=options['target_zone'],
+            custom_target=options['custom_target'],
+            batter_approach=options['batter_approach'],
+            timing_tier=options.get('timing_tier'),
+            timing_label=options.get('timing_label'),
+            manager_override=options.get('manager_override'),
+        )
+        return _pitch_response(
+            outcome,
+            200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
+        )
 
 
 @api_bp.route('/api/pitch/throw', methods=['POST'])
 def throw_pitch():
-    engine = get_or_create_engine()
     data = request.get_json(silent=True) or {}
     try:
         options = _parse_pitch_request(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
-    outcome = engine.throw_pitch(
-        selection_mode=options['selection_mode'],
-        pitch_name=options['pitch_name'],
-        pitch_intent=options['pitch_intent'],
-        target_zone=options['target_zone'],
-        custom_target=options['custom_target'],
-        timing_tier=options['timing_tier'],
-        timing_label=options['timing_label'],
-        pitch_effectiveness=options.get('pitch_effectiveness'),
-        manager_override=options.get('manager_override'),
-        batter_approach=options['batter_approach'],
-    )
-    return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        outcome = engine.throw_pitch(
+            selection_mode=options['selection_mode'],
+            pitch_name=options['pitch_name'],
+            pitch_intent=options['pitch_intent'],
+            target_zone=options['target_zone'],
+            custom_target=options['custom_target'],
+            timing_tier=options['timing_tier'],
+            timing_label=options['timing_label'],
+            pitch_effectiveness=options.get('pitch_effectiveness'),
+            manager_override=options.get('manager_override'),
+            batter_approach=options['batter_approach'],
+        )
+        return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
 
 
 @api_bp.route('/api/pitch/resolve', methods=['POST'])
 def resolve_pitch():
-    engine = get_or_create_engine()
     data = request.get_json(silent=True) or {}
     try:
         batter_decision = _parse_batter_decision(data)
@@ -555,61 +585,65 @@ def resolve_pitch():
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
-    outcome = engine.resolve_pitch(
-        batter_approach=batter_approach,
-        batter_decision=batter_decision,
-        contact=_parse_contact(data),
-        swing_input=_parse_swing_input(data),
-        manager_override=manager_override,
-    )
-    return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        outcome = engine.resolve_pitch(
+            batter_approach=batter_approach,
+            batter_decision=batter_decision,
+            contact=_parse_contact(data),
+            swing_input=_parse_swing_input(data),
+            manager_override=manager_override,
+        )
+        return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
 
 
 @api_bp.route('/api/mode', methods=['POST'])
 def set_game_mode():
-    engine = get_or_create_engine()
     data = request.get_json(silent=True) or {}
     mode = data.get('mode', 'NORMAL')
-    try:
-        engine.set_mode(mode)
-    except Exception as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 400
-    return jsonify(_build_state_payload(engine))
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        try:
+            engine.set_mode(mode)
+        except Exception as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 400
+        return jsonify(_build_state_payload(engine=engine, session=session))
 
 
 @api_bp.route('/api/practice/start', methods=['POST'])
 def start_practice():
-    engine = get_or_create_engine()
-    try:
-        engine.set_mode('PRACTICE')
-    except PitchFlowError as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 409
-    return jsonify(_build_state_payload(engine))
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        try:
+            engine.set_mode('PRACTICE')
+        except PitchFlowError as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 409
+        return jsonify(_build_state_payload(engine=engine, session=session))
 
 
 @api_bp.route('/api/practice/pitch/throw', methods=['POST'])
 def practice_throw_pitch():
-    engine = get_or_create_engine()
     data = request.get_json(silent=True) or {}
     try:
         options = _parse_practice_pitch_request(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
-    outcome = engine.mode_controller.throw_pitch(
-        pitch_name=options['pitch_name'],
-        target_zone=options['target_zone'],
-        custom_target=options['custom_target'],
-    )
-    return _pitch_response(
-        outcome,
-        200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
-    )
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        outcome = engine.mode_controller.throw_pitch(
+            pitch_name=options['pitch_name'],
+            target_zone=options['target_zone'],
+            custom_target=options['custom_target'],
+        )
+        return _pitch_response(
+            outcome,
+            200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
+        )
 
 
 @api_bp.route('/api/practice/pitch/resolve', methods=['POST'])
 def practice_resolve_pitch():
-    engine = get_or_create_engine()
     data = request.get_json(silent=True) or {}
     try:
         batter_decision = _parse_batter_decision(data)
@@ -617,41 +651,45 @@ def practice_resolve_pitch():
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
-    outcome = engine.mode_controller.resolve_pitch(
-        batter_approach=batter_approach,
-        batter_decision=batter_decision,
-        contact=_parse_contact(data),
-        swing_input=_parse_swing_input(data),
-    )
-    return _pitch_response(
-        outcome,
-        200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
-    )
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        outcome = engine.mode_controller.resolve_pitch(
+            batter_approach=batter_approach,
+            batter_decision=batter_decision,
+            contact=_parse_contact(data),
+            swing_input=_parse_swing_input(data),
+        )
+        return _pitch_response(
+            outcome,
+            200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
+        )
 
 
 @api_bp.route('/api/practice/end', methods=['POST'])
 def end_practice():
-    engine = get_or_create_engine()
-    engine.set_mode('NORMAL')
-    return jsonify(_build_state_payload(engine))
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        engine.set_mode('NORMAL')
+        return jsonify(_build_state_payload(engine=engine, session=session))
 
 
 @api_bp.route('/api/sim_at_bat', methods=['POST'])
 def sim_at_bat():
-    engine = get_or_create_engine()
-    outcome = engine.sim_at_bat()
-    return jsonify(outcome)
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        outcome = engine.sim_at_bat()
+        return jsonify(outcome)
 
 
-def _resolve_target_roster(team_param: Any) -> Optional[dict]:
+def _resolve_target_roster(team_param: Any, session: SessionState) -> Optional[dict]:
     """Resolves target team roster by DB team_id, team_name, or index."""
-    active_rosters = [r for r in [current_home_roster, current_away_roster] if r]
+    active_rosters = [r for r in [session.home_roster, session.away_roster] if r]
     if not active_rosters:
-        get_or_create_engine()
-        active_rosters = [r for r in [current_home_roster, current_away_roster] if r]
+        get_or_create_engine(session)
+        active_rosters = [r for r in [session.home_roster, session.away_roster] if r]
 
     if team_param is None:
-        return current_home_roster
+        return session.home_roster
     # Check by team_id
     for r in active_rosters:
         if str(r.get('team_id')) == str(team_param):
@@ -687,7 +725,6 @@ def reset():
     [DEPRECATED] Resets the game state.
     Redundant with POST /api/start_game. Clients should use POST /api/start_game instead.
     """
-    global game_engine, current_home_roster, current_away_roster
     data = request.get_json(silent=True) or {}
     try:
         seed = _parse_seed(data)
@@ -695,20 +732,21 @@ def reset():
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
     teams = roster_store.get_all_teams()
-    home_id = data.get('home_team_id') or (current_home_roster.get('team_id') if current_home_roster else (teams[0]['id'] if teams else 1))
-    away_id = data.get('away_team_id') or (current_away_roster.get('team_id') if current_away_roster else (teams[1]['id'] if len(teams) > 1 else 2))
+    with _with_session() as session:
+        home_id = data.get('home_team_id') or (session.home_roster.get('team_id') if session.home_roster else (teams[0]['id'] if teams else 1))
+        away_id = data.get('away_team_id') or (session.away_roster.get('team_id') if session.away_roster else (teams[1]['id'] if len(teams) > 1 else 2))
 
-    current_home_roster = load_team_roster(home_id)
-    current_away_roster = load_team_roster(away_id)
+        session.home_roster = load_team_roster(home_id)
+        session.away_roster = load_team_roster(away_id)
 
-    game_engine = GameEngine(
-        current_home_roster,
-        current_away_roster,
-        home_name=current_home_roster['team_name'],
-        away_name=current_away_roster['team_name'],
-        seed=seed,
-    )
-    return state()
+        session.engine = GameEngine(
+            session.home_roster,
+            session.away_roster,
+            home_name=session.home_roster['team_name'],
+            away_name=session.away_roster['team_name'],
+            seed=seed,
+        )
+        return jsonify(_build_state_payload(engine=session.engine, session=session))
 
 
 @api_bp.route('/api/swap_lineup', methods=['POST'])
@@ -718,29 +756,31 @@ def swap_lineup():
     pos1 = int(data.get('pos1', 1))
     pos2 = int(data.get('pos2', 2))
 
-    roster = _resolve_target_roster(team_param)
-    if not roster:
-        return jsonify({'error': f'Invalid team identifier: {team_param}'}), 400
+    with _with_session() as session:
+        roster = _resolve_target_roster(team_param, session)
+        if not roster:
+            return jsonify({'error': f'Invalid team identifier: {team_param}'}), 400
 
-    lineup = roster['position_players']
-    if min(pos1, pos2) < 1 or max(pos1, pos2) > len(lineup):
-        return jsonify({'error': 'Position index out of range.'}), 400
+        lineup = roster['position_players']
+        if min(pos1, pos2) < 1 or max(pos1, pos2) > len(lineup):
+            return jsonify({'error': 'Position index out of range.'}), 400
 
-    lineup[pos1 - 1], lineup[pos2 - 1] = lineup[pos2 - 1], lineup[pos1 - 1]
+        lineup[pos1 - 1], lineup[pos2 - 1] = lineup[pos2 - 1], lineup[pos1 - 1]
 
-    # Synchronize batting_order attributes if present
-    p1, p2 = lineup[pos1 - 1], lineup[pos2 - 1]
-    if hasattr(p1, 'batting_order') and hasattr(p2, 'batting_order'):
-        p1.batting_order, p2.batting_order = pos1, pos2
+        # Synchronize batting_order attributes if present
+        p1, p2 = lineup[pos1 - 1], lineup[pos2 - 1]
+        if hasattr(p1, 'batting_order') and hasattr(p2, 'batting_order'):
+            p1.batting_order, p2.batting_order = pos1, pos2
 
-    # Synchronize active game engine lineup
-    if game_engine:
-        if roster.get('team_name') == game_engine.home_name:
-            game_engine.home_lineup = [game_engine._ensure_player(p) for p in lineup]
-        elif roster.get('team_name') == game_engine.away_name:
-            game_engine.away_lineup = [game_engine._ensure_player(p) for p in lineup]
+        # Synchronize active game engine lineup
+        engine = session.engine
+        if engine:
+            if roster.get('team_name') == engine.home_name:
+                engine.home_lineup = [engine._ensure_player(p) for p in lineup]
+            elif roster.get('team_name') == engine.away_name:
+                engine.away_lineup = [engine._ensure_player(p) for p in lineup]
 
-    return jsonify({'status': 'swapped', 'team': roster['team_name']})
+        return jsonify({'status': 'swapped', 'team': roster['team_name']})
 
 
 @api_bp.route('/api/swap_rotation', methods=['POST'])
@@ -750,27 +790,31 @@ def swap_rotation():
     pos1 = int(data.get('pos1', 1))
     pos2 = int(data.get('pos2', 2))
 
-    roster = _resolve_target_roster(team_param)
-    if not roster:
-        return jsonify({'error': f'Invalid team identifier: {team_param}'}), 400
+    with _with_session() as session:
+        roster = _resolve_target_roster(team_param, session)
+        if not roster:
+            return jsonify({'error': f'Invalid team identifier: {team_param}'}), 400
 
-    rotation = roster['pitchers']['starters']
-    if len(rotation) < 2:
-        return jsonify({'error': 'Rotation must contain at least 2 starters to swap.'}), 400
+        rotation = roster['pitchers']['starters']
+        if len(rotation) < 2:
+            return jsonify({'error': 'Rotation must contain at least 2 starters to swap.'}), 400
 
-    if min(pos1, pos2) < 1 or max(pos1, pos2) > len(rotation):
-        return jsonify({'error': 'Rotation index out of range.'}), 400
+        if min(pos1, pos2) < 1 or max(pos1, pos2) > len(rotation):
+            return jsonify({'error': 'Rotation index out of range.'}), 400
 
-    rotation[pos1 - 1], rotation[pos2 - 1] = rotation[pos2 - 1], rotation[pos1 - 1]
+        rotation[pos1 - 1], rotation[pos2 - 1] = rotation[pos2 - 1], rotation[pos1 - 1]
 
-    # Synchronize active game engine pitcher
-    if game_engine and len(rotation) > 0:
-        if roster.get('team_name') == game_engine.home_name:
-            game_engine.home_pitcher = game_engine._ensure_player(rotation[0])
-        elif roster.get('team_name') == game_engine.away_name:
-            game_engine.away_pitcher = game_engine._ensure_player(rotation[0])
+        # Synchronize active game engine pitcher
+        engine = session.engine
+        if engine and len(rotation) > 0:
+            if roster.get('team_name') == engine.home_name:
+                engine.home_pitcher = engine._ensure_player(rotation[0])
+                engine.home_pitcher_state = None
+            elif roster.get('team_name') == engine.away_name:
+                engine.away_pitcher = engine._ensure_player(rotation[0])
+                engine.away_pitcher_state = None
 
-    return jsonify({'status': 'swapped', 'team': roster['team_name']})
+        return jsonify({'status': 'swapped', 'team': roster['team_name']})
 
 
 @api_bp.route('/api/teams', methods=['GET'])
@@ -894,8 +938,9 @@ def pitcher_info():
         except (ValueError, TypeError):
             return jsonify({'status': 'error', 'message': 'Invalid pitcher_id'}), 400
     else:
-        engine = get_or_create_engine()
-        pitcher = engine.current_pitcher_obj() if engine else None
+        with _with_session() as session:
+            engine = get_or_create_engine(session)
+            pitcher = engine.current_pitcher_obj() if engine else None
 
     if not pitcher:
         return jsonify({'status': 'error', 'message': 'Pitcher not found'}), 404
@@ -920,76 +965,86 @@ def pitcher_info():
     })
 
 
+def _is_debug_routes_enabled() -> bool:
+    if current_app.debug or current_app.testing:
+        return True
+    raw = os.environ.get('ENABLE_DEBUG_ROUTES', '').strip().lower()
+    return raw in ('1', 'true', 'yes')
+
+
 @api_bp.route('/api/debug/hit', methods=['POST'])
 def debug_hit():
     """Solve a debug hit from the authoritative PitchingEngine -> Bat -> Fielding pipeline."""
+    if not _is_debug_routes_enabled():
+        return jsonify({'status': 'error', 'message': 'Not found'}), 404
     payload = request.get_json(silent=True) or {}
-    engine = get_or_create_engine()
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
 
-    # Targeted (x, y) + launch_angle_deg mode for Mini-Field Picker
-    if all(k in payload for k in ('target_x_ft', 'target_y_ft', 'launch_angle_deg')):
-        try:
-            tx = float(payload['target_x_ft'])
-            ty = float(payload['target_y_ft'])
-            launch = float(payload['launch_angle_deg'])
-            raw_ev = payload.get('exit_velocity_mph')
-            ev_override = float(raw_ev) if raw_ev is not None else None
-        except (TypeError, ValueError):
+        # Targeted (x, y) + launch_angle_deg mode for Mini-Field Picker
+        if all(k in payload for k in ('target_x_ft', 'target_y_ft', 'launch_angle_deg')):
+            try:
+                tx = float(payload['target_x_ft'])
+                ty = float(payload['target_y_ft'])
+                launch = float(payload['launch_angle_deg'])
+                raw_ev = payload.get('exit_velocity_mph')
+                ev_override = float(raw_ev) if raw_ev is not None else None
+            except (TypeError, ValueError):
+                return jsonify({
+                    'status': 'error',
+                    'message': 'target_x_ft, target_y_ft, launch_angle_deg, and optional exit_velocity_mph must be numbers',
+                }), 400
+
+            from backend.engine.game_engine.orchestration.debug_hit import solve_targeted_debug_hit
+
+            result = solve_targeted_debug_hit(
+                engine,
+                target_x_ft=tx,
+                target_y_ft=ty,
+                launch_angle_deg=launch,
+                exit_velocity_mph=ev_override,
+            )
+            return jsonify({'status': 'success', **result})
+
+        # Raw physics probe mode only when all 3 explicit numbers are supplied
+        if all(k in payload for k in ('exit_velocity_mph', 'launch_angle_deg', 'spray_angle_deg')):
+            try:
+                ev = float(payload['exit_velocity_mph'])
+                launch = float(payload['launch_angle_deg'])
+                spray = float(payload['spray_angle_deg'])
+            except (TypeError, ValueError):
+                return jsonify({
+                    'status': 'error',
+                    'message': 'exit_velocity_mph, launch_angle_deg, and spray_angle_deg must be numbers',
+                }), 400
+
+            from backend.engine.batting_engine.contact.contact_outcome import resolve_contact_outcome
+            from backend.engine.game_engine.fielding_logic import ActiveDefense
+
+            defense = engine.get_active_defense() if engine is not None else ActiveDefense.default()
+            outcome = resolve_contact_outcome(ev, launch, spray, defense=defense)
+            if outcome is None or outcome.get('batted_ball') is None:
+                return jsonify({'status': 'error', 'message': 'Unable to solve batted ball trace'}), 400
             return jsonify({
-                'status': 'error',
-                'message': 'target_x_ft, target_y_ft, launch_angle_deg, and optional exit_velocity_mph must be numbers',
-            }), 400
+                'status': 'success',
+                'call': outcome['call'],
+                'description': outcome['description'],
+                'batted_ball': outcome['batted_ball'],
+            })
 
-        from backend.engine.game_engine.orchestration.debug_hit import solve_targeted_debug_hit
+        if engine is None:
+            return jsonify({'status': 'error', 'message': 'No active game engine available'}), 503
 
-        result = solve_targeted_debug_hit(
-            engine,
-            target_x_ft=tx,
-            target_y_ft=ty,
-            launch_angle_deg=launch,
-            exit_velocity_mph=ev_override,
-        )
+        raw_seed = payload.get('seed')
+        seed: int | None = None
+        if raw_seed is not None:
+            try:
+                seed = int(raw_seed)
+            except (TypeError, ValueError):
+                return jsonify({'status': 'error', 'message': 'seed must be an integer'}), 400
+
+        contact_bias = str(payload.get('contact_bias', 'auto') or 'auto')
+        from backend.engine.game_engine.orchestration.debug_hit import simulate_debug_hit
+
+        result = simulate_debug_hit(engine, contact_bias=contact_bias, seed=seed)
         return jsonify({'status': 'success', **result})
-
-    # Raw physics probe mode only when all 3 explicit numbers are supplied
-    if all(k in payload for k in ('exit_velocity_mph', 'launch_angle_deg', 'spray_angle_deg')):
-        try:
-            ev = float(payload['exit_velocity_mph'])
-            launch = float(payload['launch_angle_deg'])
-            spray = float(payload['spray_angle_deg'])
-        except (TypeError, ValueError):
-            return jsonify({
-                'status': 'error',
-                'message': 'exit_velocity_mph, launch_angle_deg, and spray_angle_deg must be numbers',
-            }), 400
-
-        from backend.engine.batting_engine.contact.contact_outcome import resolve_contact_outcome
-        from backend.engine.game_engine.fielding_logic import ActiveDefense
-
-        defense = engine.get_active_defense() if engine is not None else ActiveDefense.default()
-        outcome = resolve_contact_outcome(ev, launch, spray, defense=defense)
-        if outcome is None or outcome.get('batted_ball') is None:
-            return jsonify({'status': 'error', 'message': 'Unable to solve batted ball trace'}), 400
-        return jsonify({
-            'status': 'success',
-            'call': outcome['call'],
-            'description': outcome['description'],
-            'batted_ball': outcome['batted_ball'],
-        })
-
-    if engine is None:
-        return jsonify({'status': 'error', 'message': 'No active game engine available'}), 503
-
-    raw_seed = payload.get('seed')
-    seed: int | None = None
-    if raw_seed is not None:
-        try:
-            seed = int(raw_seed)
-        except (TypeError, ValueError):
-            return jsonify({'status': 'error', 'message': 'seed must be an integer'}), 400
-
-    contact_bias = str(payload.get('contact_bias', 'auto') or 'auto')
-    from backend.engine.game_engine.orchestration.debug_hit import simulate_debug_hit
-
-    result = simulate_debug_hit(engine, contact_bias=contact_bias, seed=seed)
-    return jsonify({'status': 'success', **result})

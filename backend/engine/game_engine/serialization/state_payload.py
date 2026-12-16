@@ -4,6 +4,7 @@ Game State Payload Serialization.
 Serializes the authoritative engine game state into the standard frontend JSON payload.
 """
 
+import math
 from typing import Any, Dict
 
 from backend.engine.batting_engine import (
@@ -11,6 +12,36 @@ from backend.engine.batting_engine import (
     normalize_traits,
 )
 from .arsenal_payload import build_arsenal_payload
+
+
+def _compute_win_probability(engine: Any) -> float:
+    """Computes home-team win probability from score, inning, half, outs, and runners."""
+    home_score = int(engine.score.get(engine.home_name, 0))
+    away_score = int(engine.score.get(engine.away_name, 0))
+    if getattr(engine, 'game_over', False):
+        if home_score > away_score:
+            return 1.0
+        if away_score > home_score:
+            return 0.0
+        return 0.5
+
+    run_diff = home_score - away_score
+    inning = max(1, int(getattr(engine, 'inning', 1) or 1))
+    leverage = 0.35 + 0.08 * min(inning, 9)
+
+    outs = max(0, min(3, int(getattr(engine, 'outs', 0) or 0)))
+    bases = getattr(engine, 'bases', {}) or {}
+    base_pressure = (
+        (0.12 if bases.get('first') else 0.0)
+        + (0.20 if bases.get('second') else 0.0)
+        + (0.28 if bases.get('third') else 0.0)
+    ) * ((3.0 - outs) / 3.0)
+
+    is_bottom = str(getattr(engine, 'top_bottom', 'TOP') or 'TOP').upper() == 'BOT'
+    half_adj = base_pressure if is_bottom else -base_pressure
+    logit = run_diff * leverage + half_adj
+    prob = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, logit))))
+    return round(max(0.01, min(0.99, prob)), 3)
 
 
 def build_state_payload(engine: Any) -> Dict[str, Any]:
@@ -94,6 +125,12 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
         else getattr(cur_p, 'control', 68)
     )
 
+    pitcher_stats = (
+        engine.get_pitcher_stats(cur_p)
+        if hasattr(engine, 'get_pitcher_stats')
+        else {'strikeouts': 0, 'walks': 0, 'hits_allowed': 0, 'runs_allowed': 0}
+    )
+
     payload = {
         'inning': engine.inning,
         'top_bottom': engine.top_bottom,
@@ -165,16 +202,16 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
             'arsenal': build_arsenal_payload(cur_p, active_state=cur_pitcher_state),
             'stats': {
                 'pitches_thrown': pitch_count,
-                'strikeouts': 6,
-                'walks': 1,
-                'hits_allowed': 3,
-                'runs_allowed': 1,
+                'strikeouts': int(pitcher_stats.get('strikeouts', 0)),
+                'walks': int(pitcher_stats.get('walks', 0)),
+                'hits_allowed': int(pitcher_stats.get('hits_allowed', 0)),
+                'runs_allowed': int(pitcher_stats.get('runs_allowed', 0)),
             },
         },
         'game_over': engine.game_over,
         'home_team': engine.home_name,
         'away_team': engine.away_name,
-        'win_probability': 0.52,
+        'win_probability': _compute_win_probability(engine),
     }
 
     strategies_by_team = getattr(engine, '_strategies_by_team', None)

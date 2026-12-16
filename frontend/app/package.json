@@ -8,6 +8,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "build": "tsc",
+    "build:web": "expo export --platform web",
     "test": "node --experimental-transform-types --loader ./scripts/test-loader.mjs --test"
   },
   "dependencies": {

@@ -79,6 +79,10 @@ export { isValidBattedBallTrace };
 const DEFAULT_RELEASE_EXTENSION: [number, number, number] = [-1.5, 6.0, -59.5];
 
 const RESULT_CAMERA_HOLD_MS = 1600;
+const SHOW_DEBUG_TOOLS =
+  (typeof __DEV__ !== 'undefined' && __DEV__) ||
+  process.env['EXPO_PUBLIC_ENABLE_DEBUG_TOOLS'] === 'true';
+const SHOW_PLATE_MATCHUP_OVERLAY = false;
 
 /**
  * BaseballSimScreen — Root screen of the simulation client.
@@ -741,6 +745,7 @@ export function BaseballSimScreen() {
   // Place the pitch selector beside the strike zone when the viewport leaves
   // enough room; otherwise keep the bottom footer as the narrow-screen fallback.
   const strikeZoneRight = screenWidth / 2 + scaledStrikeZoneWidth / 2;
+  const isGameOver = Boolean(gameState?.game_over);
   const sidePitchSelectorWidth = Math.min(
     SIDE_PITCH_SELECTOR_MAX_WIDTH,
     screenWidth - strikeZoneRight - 24,
@@ -827,6 +832,7 @@ export function BaseballSimScreen() {
             onOpenPlayerCard={() => togglePlayerCardModal(true)}
             onOpenSettings={() => toggleSettingsMenu(true)}
             onOpenTeamSelection={() => toggleTeamSelection(true)}
+            onNewGame={() => startNewGame()}
             activeSeed={activeSeed}
             controlMode={controlMode}
             onOpenBattingDrill={() => setBattingDrillOpen(true)}
@@ -845,7 +851,7 @@ export function BaseballSimScreen() {
           !battingMode && (
           <Animated.View
             style={[styles.pitchFooter, { opacity: fieldHudAnim }]}
-            pointerEvents={isPlayerCardModalOpen ? 'none' : 'auto'}
+            pointerEvents={isPlayerCardModalOpen || isGameOver ? 'none' : 'auto'}
           >
             <PitchSelectorWidget
               pitcher={currentPitcher}
@@ -856,6 +862,7 @@ export function BaseballSimScreen() {
               onThrowPitch={handleThrowPitch}
               onChargingProgress={handleChargingProgress}
               isActionPending={isPitchExecutionActive}
+              disabled={isGameOver}
               staminaPct={staminaPct}
               confidencePct={holisticConfidence}
               pitchEffectiveness={currentPitcherEffMap}
@@ -871,7 +878,7 @@ export function BaseballSimScreen() {
             styles.strikeZoneOverlay,
             { top: strikeZoneTop, opacity: fieldHudAnim },
           ]}
-          pointerEvents={isPlayerCardModalOpen ? 'none' : 'auto'}
+          pointerEvents={isPlayerCardModalOpen || isGameOver ? 'none' : 'auto'}
         >
           <View
             style={[
@@ -891,13 +898,13 @@ export function BaseballSimScreen() {
             >
               <StrikeZoneGridWidget
                 selectedZone={selectedTargetZone ?? ''}
-                onSelectZone={setSelectedTargetZone}
+                onSelectZone={isGameOver ? () => {} : setSelectedTargetZone}
                 currentBatter={currentBatter}
                 latestPitch={resultVisible ? latestPitch ?? pitchFeed[0] : null}
                 atBatPitches={currentAtBatPitches}
                 gloveTarget={battingMode ? null : gloveTarget}
                 commandRating={commandRating}
-                onSetGloveTarget={battingMode ? undefined : setGloveTarget}
+                onSetGloveTarget={battingMode || isGameOver ? undefined : setGloveTarget}
                 coordinateScaleX={strikeZoneScaleX}
                 coordinateScaleY={strikeZoneScaleY}
                 variant="field"
@@ -914,8 +921,12 @@ export function BaseballSimScreen() {
         </Animated.View>
       )}
 
-      {/* Plate Matchup Overlay — centered horizontally directly above the strike zone on new at-bats */}
-      {currentBatter && cameraMode === 'PITCH' && !isBattedBallCameraActive && (
+      {/* Plate Matchup Overlay — hidden until QuickPlayerInfo & MatchupWinner are implemented */}
+      {SHOW_PLATE_MATCHUP_OVERLAY &&
+        currentBatter &&
+        cameraMode === 'PITCH' &&
+        !isBattedBallCameraActive &&
+        !gameState?.game_over && (
         <View
           style={[
             styles.plateMatchupOverlay,
@@ -947,7 +958,7 @@ export function BaseballSimScreen() {
               opacity: fieldHudAnim,
             },
           ]}
-          pointerEvents={isPlayerCardModalOpen ? 'none' : 'auto'}
+          pointerEvents={isPlayerCardModalOpen || isGameOver ? 'none' : 'auto'}
         >
           <PitchSelectorWidget
             layout="vertical"
@@ -959,6 +970,7 @@ export function BaseballSimScreen() {
             onThrowPitch={handleThrowPitch}
             onChargingProgress={handleChargingProgress}
             isActionPending={isPitchExecutionActive}
+            disabled={isGameOver}
             staminaPct={staminaPct}
             confidencePct={holisticConfidence}
             pitchEffectiveness={currentPitcherEffMap}
@@ -1015,13 +1027,15 @@ export function BaseballSimScreen() {
       {/* Pitch Trajectory (3D) page */}
       <PitchTrajectoryModal />
 
-      {/* Plug-and-play hit debugger for camera and flight testing */}
-      <HitTestLauncher
-        onLaunchBattedBall={handleLaunchDebugBattedBall}
-        onSetCameraMode={handleSetDebugCameraMode}
-        onSetCameraHold={handleSetDebugCameraHold}
-        onReset={handleResetDebugHit}
-      />
+      {/* Plug-and-play hit debugger for camera and flight testing (dev/debug-flagged only) */}
+      {SHOW_DEBUG_TOOLS && (
+        <HitTestLauncher
+          onLaunchBattedBall={handleLaunchDebugBattedBall}
+          onSetCameraMode={handleSetDebugCameraMode}
+          onSetCameraHold={handleSetDebugCameraHold}
+          onReset={handleResetDebugHit}
+        />
+      )}
     </View>
   );
 }

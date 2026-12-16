@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import Svg, { Polygon } from 'react-native-svg';
 import { PLAYER_NAME_FONT } from '../../theme/fonts';
 import type { GameState, TeamLineup } from '../../types/api';
@@ -72,6 +72,7 @@ function extractSurname(name?: string, fallback = 'PLAYER'): string {
 export function ScorebugWidget({
   gameState,
   lineups = [],
+  onOpenPlayerCard,
 }: ScorebugWidgetProps) {
 
   // ─── Extract Game State Data with Safe Fallbacks ────────────────────────────
@@ -247,12 +248,27 @@ export function ScorebugWidget({
       {/* ── Lower Ribbon: Pitcher & Batter Data ───────────────────────────── */}
       <View style={styles.lowerRibbon}>
         {/* Pitcher Strip (Height ~20px, #E2E8F0) */}
-        <View style={styles.pitcherStrip}>
-          <Text style={styles.pitcherName} numberOfLines={1}>
-            {pitcherSurname}
-          </Text>
-          <Text style={styles.pitchCount}>P: {pitchesThrown}</Text>
-        </View>
+        {onOpenPlayerCard ? (
+          <TouchableOpacity
+            style={styles.pitcherStrip}
+            onPress={onOpenPlayerCard}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={`View pitcher card for ${currentPitcher?.name ?? pitcherSurname}`}
+          >
+            <Text style={styles.pitcherName} numberOfLines={1}>
+              {pitcherSurname}
+            </Text>
+            <Text style={styles.pitchCount}>P: {pitchesThrown}</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={styles.pitcherStrip}>
+            <Text style={styles.pitcherName} numberOfLines={1}>
+              {pitcherSurname}
+            </Text>
+            <Text style={styles.pitchCount}>P: {pitchesThrown}</Text>
+          </View>
+        )}
 
         {/* Batter Strip (Height ~18px, #FFFFFF) */}
         <View style={styles.batterStrip}>
