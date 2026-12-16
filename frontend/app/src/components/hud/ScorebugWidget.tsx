@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import React from 'react';
+import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Polygon } from 'react-native-svg';
+import { PLAYER_NAME_FONT } from '../../theme/fonts';
 import type { GameState, TeamLineup } from '../../types/api';
 import {
   formatMatchupPlayerInfo,
@@ -71,9 +72,7 @@ function extractSurname(name?: string, fallback = 'PLAYER'): string {
 export function ScorebugWidget({
   gameState,
   lineups = [],
-  onOpenPlayerCard,
 }: ScorebugWidgetProps) {
-  const [matchupExpanded, setMatchupExpanded] = useState(true);
 
   // ─── Extract Game State Data with Safe Fallbacks ────────────────────────────
 
@@ -142,14 +141,9 @@ export function ScorebugWidget({
     }
   }
 
-  const matchupInfo = formatMatchupPlayerInfo(
-    currentBatter,
-    currentPitcher,
-  );
-
   return (
     <View style={styles.scorebugWrap}>
-      {/* ── Main Scorebug Card with Toggle Button ── */}
+      {/* ── Main Scorebug Card ── */}
       <View style={styles.scorebugCardWithToggle}>
         <View style={styles.cardContainer}>
       {/* ── Upper Block: Teams & Situation (72px) ─────────────────────────── */}
@@ -270,101 +264,8 @@ export function ScorebugWidget({
           </Text>
         </View>
       </View>
-    </View>
-
-        {/* Toggle arrow straddling the scorebug's right border */}
-        <TouchableOpacity
-          style={styles.matchupToggle}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          onPress={() => setMatchupExpanded((v) => !v)}
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityLabel={
-            matchupExpanded ? 'Hide plate matchup preview' : 'Show plate matchup preview'
-          }
-        >
-          <Text style={styles.matchupToggleText}>{matchupExpanded ? '‹' : '›'}</Text>
-        </TouchableOpacity>
+        </View>
       </View>
-
-      {/* ── Side-by-Side Plate Matchup • Statcast Preview ──── */}
-      {matchupExpanded && (
-        <TouchableOpacity
-          style={styles.matchupPreview}
-          activeOpacity={0.8}
-          onPress={onOpenPlayerCard}
-          disabled={!onOpenPlayerCard}
-          accessibilityRole="button"
-          accessibilityLabel="Open player card modal for detailed plate matchup"
-          accessibilityState={{ disabled: !onOpenPlayerCard }}
-        >
-          {/* Header row */}
-          <View style={styles.matchupHeaderRow}>
-            <View style={styles.matchupHeaderLeft}>
-              <Text style={styles.matchupLabel}>PLATE MATCHUP</Text>
-              <Text style={styles.matchupSubLabel}>STATCAST PREVIEW</Text>
-            </View>
-            <View style={styles.matchupCardPill}>
-              <Text style={styles.matchupCardPillText}>CARD ↗</Text>
-            </View>
-          </View>
-
-          {/* Side-by-side columns: Batter (Left) & Pitcher (Right) */}
-          <View style={styles.matchupColumnsRow}>
-            {/* Batter Column */}
-            <View style={styles.matchupColumn}>
-              <View style={styles.playerRoleRow}>
-                <Text style={styles.matchupRole}>BATTER</Text>
-                {matchupInfo.batterMeta ? (
-                  <Text style={styles.playerMetaText} numberOfLines={1}>
-                    {matchupInfo.batterMeta}
-                  </Text>
-                ) : null}
-              </View>
-              <Text style={styles.matchupFullName} numberOfLines={1}>
-                {matchupInfo.batterName}
-              </Text>
-              <View style={styles.matchupStatRow}>
-                <MatchupStat label="PWR" value={matchupInfo.batterStats.pwr} />
-                <MatchupStat label="CON" value={matchupInfo.batterStats.con} />
-                <MatchupStat label="VIS" value={matchupInfo.batterStats.vis} />
-              </View>
-            </View>
-
-            {/* Vertical Divider */}
-            <View style={styles.matchupVerticalDivider} />
-
-            {/* Pitcher Column */}
-            <View style={styles.matchupColumn}>
-              <View style={styles.playerRoleRow}>
-                <Text style={styles.matchupRole}>PITCHER</Text>
-                {matchupInfo.pitcherMeta ? (
-                  <Text style={styles.playerMetaText} numberOfLines={1}>
-                    {matchupInfo.pitcherMeta}
-                  </Text>
-                ) : null}
-              </View>
-              <Text style={styles.matchupFullName} numberOfLines={1}>
-                {matchupInfo.pitcherName}
-              </Text>
-              <View style={styles.matchupStatRow}>
-                <MatchupStat label="CMD" value={matchupInfo.pitcherStats.cmd} />
-                <MatchupStat label="BRK" value={matchupInfo.pitcherStats.brk} />
-                <MatchupStat label="VEL" value={matchupInfo.pitcherStats.vel} />
-              </View>
-            </View>
-          </View>
-        </TouchableOpacity>
-      )}
-    </View>
-  );
-}
-
-function MatchupStat({ label, value }: { label: string; value?: number }) {
-  return (
-    <View style={styles.matchupStat}>
-      <Text style={styles.matchupStatValue}>{value ?? '--'}</Text>
-      <Text style={styles.matchupStatLabel}>{label}</Text>
     </View>
   );
 }
@@ -381,7 +282,8 @@ const styles = StyleSheet.create({
   },
   scorebugCardWithToggle: {
     position: 'relative',
-    width: 160,
+    minWidth: 160,
+    alignSelf: 'flex-start',
     height: 110,
     marginRight: 6,
   },
@@ -410,8 +312,8 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   cardContainer: {
-    // 10rem at a 16px root font-size
-    width: 160,
+    // Sizes to fit team/player content with 160px minimum floor
+    minWidth: 160,
     height: 110,
     backgroundColor: TOKENS.upperBg,
     borderRadius: 8,
@@ -564,8 +466,8 @@ const styles = StyleSheet.create({
     borderBottomColor: TOKENS.gridBorder,
   },
   teamCell: {
-    flex: 0.6,
-    paddingLeft: 8,
+    flex: 1,
+    paddingHorizontal: 8,
     justifyContent: 'center',
   },
   monogramBadge: {
@@ -586,7 +488,8 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.gridBorder,
   },
   scoreCell: {
-    flex: 0.4,
+    minWidth: 30,
+    paddingHorizontal: 6,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -594,6 +497,7 @@ const styles = StyleSheet.create({
     color: TOKENS.upperText,
     fontSize: 16,
     fontWeight: '900',
+    fontVariant: ['tabular-nums'],
     includeFontPadding: false,
   },
 
@@ -638,6 +542,7 @@ const styles = StyleSheet.create({
     color: TOKENS.upperText,
     fontSize: 14,
     fontWeight: '900',
+    fontVariant: ['tabular-nums'],
     includeFontPadding: false,
   },
 
@@ -692,12 +597,16 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.3,
+    fontFamily: PLAYER_NAME_FONT,
+    flexShrink: 1,
+    marginRight: 8,
   },
   pitchCount: {
     color: TOKENS.lowerText,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.3,
+    fontVariant: ['tabular-nums'],
   },
   batterStrip: {
     height: 18,
@@ -714,11 +623,15 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.3,
+    fontFamily: PLAYER_NAME_FONT,
+    flexShrink: 1,
+    marginRight: 8,
   },
   batterStat: {
     color: TOKENS.statsMuted,
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.2,
+    fontVariant: ['tabular-nums'],
   },
 });
