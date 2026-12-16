@@ -741,9 +741,12 @@ export function BaseballSimScreen() {
   // Place the pitch selector beside the strike zone when the viewport leaves
   // enough room; otherwise keep the bottom footer as the narrow-screen fallback.
   const strikeZoneRight = screenWidth / 2 + scaledStrikeZoneWidth / 2;
-  const sidePitchSelectorWidth = Math.min(260, screenWidth - strikeZoneRight - 24);
+  const sidePitchSelectorWidth = Math.min(
+    SIDE_PITCH_SELECTOR_MAX_WIDTH,
+    screenWidth - strikeZoneRight - 24,
+  );
   const showSidePitchSelector =
-    Boolean(currentPitcher) && sidePitchSelectorWidth >= 180;
+    Boolean(currentPitcher) && sidePitchSelectorWidth >= SIDE_PITCH_SELECTOR_MIN_WIDTH;
   const sidePitchSelectorTop = Math.max(12, strikeZoneTop - 12);
 
   return (
@@ -924,7 +927,8 @@ export function BaseballSimScreen() {
             {
               top: sidePitchSelectorTop,
               left: strikeZoneRight + 12,
-              width: sidePitchSelectorWidth,
+              minWidth: sidePitchSelectorWidth,
+              maxWidth: Math.max(sidePitchSelectorWidth, screenWidth - strikeZoneRight - 24),
               opacity: fieldHudAnim,
             },
           ]}
