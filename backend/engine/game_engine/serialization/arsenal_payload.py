@@ -107,6 +107,35 @@ DEFAULT_ARSENAL_PAYLOAD: List[Dict[str, Any]] = [
 ]
 
 
+def _build_menu_badge(
+    velocity_display: str,
+    velocity_mph: float,
+    velocity_min_mph: Optional[float] = None,
+    velocity_max_mph: Optional[float] = None,
+) -> Dict[str, str]:
+    """Derives the compact side-container badge dynamically from each pitch's velocity range."""
+    if velocity_display:
+        return {'label': 'VEL', 'value': str(velocity_display)}
+    if velocity_min_mph is not None and velocity_max_mph is not None:
+        return {
+            'label': 'VEL',
+            'value': f"{round(float(velocity_min_mph))}–{round(float(velocity_max_mph))} mph",
+        }
+    return {
+        'label': 'VEL',
+        'value': f"{round(float(velocity_mph) - 2.0)}–{round(float(velocity_mph) + 2.0)} mph",
+    }
+
+
+for _default_pitch in DEFAULT_ARSENAL_PAYLOAD:
+    _default_pitch['menu_badge'] = _build_menu_badge(
+        str(_default_pitch.get('velocity_display') or ''),
+        float(_default_pitch.get('velocity_mph', 94.0)),
+        _default_pitch.get('velocity_min_mph'),
+        _default_pitch.get('velocity_max_mph'),
+    )
+
+
 def arsenal_key(name: str) -> str:
     """Normalizes pitch names for metadata lookup and four-seam alias matching."""
     return str(name or '').strip().lower().replace('four-seam', '4-seam')
@@ -168,6 +197,22 @@ def build_arsenal_payload(
         m = metrics_by_name.get(name)
         max_radius = round(m.max_radius_inches, 3) if m else 3.0
         effectiveness = round(m.baseline_effectiveness, 1) if m else 80.0
+        vel_min = float(
+            item.get('velocity_min_mph')
+            or display.get('velocity_min_mph', velocity - 2.0)
+        )
+        vel_max = float(
+            item.get('velocity_max_mph')
+            or display.get('velocity_max_mph', velocity + 2.0)
+        )
+        vel_display = str(
+            item.get('velocity_display')
+            or f"{round(vel_min)}–{round(vel_max)} mph"
+        )
+        statcast_val = item.get('statcast') or display.get('statcast', {})
+        menu_badge = item.get('menu_badge') or _build_menu_badge(
+            vel_display, velocity, vel_min, vel_max
+        )
 
         payload.append({
             'id': str(item.get('id') or getattr(m, 'pitch_id', '') or arsenal_key(name)),
@@ -179,18 +224,9 @@ def build_arsenal_payload(
                 else 'FASTBALL'
             ),
             'velocity_mph': velocity,
-            'velocity_min_mph': float(
-                item.get('velocity_min_mph')
-                or display.get('velocity_min_mph', velocity - 2.0)
-            ),
-            'velocity_max_mph': float(
-                item.get('velocity_max_mph')
-                or display.get('velocity_max_mph', velocity + 2.0)
-            ),
-            'velocity_display': str(
-                item.get('velocity_display')
-                or f"{round(velocity - 2.0)}–{round(velocity + 2.0)} mph"
-            ),
+            'velocity_min_mph': vel_min,
+            'velocity_max_mph': vel_max,
+            'velocity_display': vel_display,
             'spin_rpm': spin,
             'spin_rate_rpm': spin,
             'spin_axis_deg': float(
@@ -226,7 +262,8 @@ def build_arsenal_payload(
                 item.get('tunnel_partners')
                 or (getattr(m, 'tunnel_partners', []) if m else [])
             ),
-            'statcast': item.get('statcast') or display.get('statcast', {}),
+            'statcast': statcast_val,
+            'menu_badge': menu_badge,
         })
     return payload or [dict(item) for item in DEFAULT_ARSENAL_PAYLOAD]
 

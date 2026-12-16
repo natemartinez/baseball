@@ -214,6 +214,7 @@ export interface PitchArsenalItem {
   induced_vertical_break_in?: number;
   tunnel_partners?: string[];
   statcast: StatcastMetrics;
+  menu_badge?: { label: string; value: string } | null;
 }
 
 export interface PitcherGameStats {
