@@ -367,12 +367,14 @@ class Player:
         position_raw = str(raw.get("position") or "DH").upper()
         arsenal_raw = raw.get("pitch_arsenal") or raw.get("arsenal") or []
         is_pitcher_like = position_raw in ("P", "SP", "RP", "CP") or bool(arsenal_raw)
+        throws_raw = raw.get("throws") or vitals.get("throws")
+        bats_raw = raw.get("bats") or vitals.get("bats")
         handedness = (
             raw.get("handedness")
-            or (vitals.get("throws") if is_pitcher_like else vitals.get("bats"))
-            or vitals.get("throws")
+            or (throws_raw if is_pitcher_like else bats_raw)
+            or throws_raw
             or vitals.get("handedness")
-            or raw.get("bats")
+            or bats_raw
         )
 
         # 1. Normalize ratings: list of dicts or direct map -> Dict[str, float]
