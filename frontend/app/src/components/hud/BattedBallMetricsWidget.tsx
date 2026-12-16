@@ -118,6 +118,7 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '900',
     letterSpacing: 0.2,
+    fontVariant: ['tabular-nums'],
   },
   metricValueCompact: {
     fontSize: 13,

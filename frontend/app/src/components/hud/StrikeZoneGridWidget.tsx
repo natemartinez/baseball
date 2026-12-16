@@ -1222,5 +1222,5 @@ const styles = StyleSheet.create({
   // Summary badge
   summaryBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0A0E13', borderRadius: 6, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 4, width: '100%' },
   summaryDot: { width: 8, height: 8, borderRadius: 4 },
-  summaryText: { flex: 1, fontSize: 11, fontWeight: '600', color: '#FFF' },
+  summaryText: { flex: 1, fontSize: 11, fontWeight: '600', color: '#FFF', fontVariant: ['tabular-nums'] },
 });
