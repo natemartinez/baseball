@@ -215,25 +215,25 @@ describe('PitchSelectorWidget State Manager Logic', () => {
     assert.deepStrictEqual(resolvePitchMenuBadge(fallbackVelo), { label: 'VEL', value: '83–87 mph' });
   });
 
-  it('maps pitch ratings to Bronze, Silver, Gold, Platinum, and Diamond text/border/bg/glow palettes', () => {
-    assert.strictEqual(getPitchMedalTier(55), 'BRONZE');
-    assert.strictEqual(getPitchMedalTier(65), 'SILVER');
-    assert.strictEqual(getPitchMedalTier(75), 'GOLD');
-    assert.strictEqual(getPitchMedalTier(85), 'PLATINUM');
+  it('maps pitch ratings to Common, Bronze, Silver, Gold, and Diamond text/border/bg/glow palettes', () => {
+    assert.strictEqual(getPitchMedalTier(55), 'COMMON');
+    assert.strictEqual(getPitchMedalTier(65), 'BRONZE');
+    assert.strictEqual(getPitchMedalTier(75), 'SILVER');
+    assert.strictEqual(getPitchMedalTier(85), 'GOLD');
     assert.strictEqual(getPitchMedalTier(95), 'DIAMOND');
 
-    assert.deepStrictEqual(getPitchMedalStyle(55), { tier: 'BRONZE', ...PITCH_MEDAL_PALETTE.BRONZE });
-    assert.deepStrictEqual(getPitchMedalStyle(65), { tier: 'SILVER', ...PITCH_MEDAL_PALETTE.SILVER });
-    assert.deepStrictEqual(getPitchMedalStyle(75), { tier: 'GOLD', ...PITCH_MEDAL_PALETTE.GOLD });
-    assert.deepStrictEqual(getPitchMedalStyle(85), { tier: 'PLATINUM', ...PITCH_MEDAL_PALETTE.PLATINUM });
+    assert.deepStrictEqual(getPitchMedalStyle(55), { tier: 'COMMON', ...PITCH_MEDAL_PALETTE.COMMON });
+    assert.deepStrictEqual(getPitchMedalStyle(65), { tier: 'BRONZE', ...PITCH_MEDAL_PALETTE.BRONZE });
+    assert.deepStrictEqual(getPitchMedalStyle(75), { tier: 'SILVER', ...PITCH_MEDAL_PALETTE.SILVER });
+    assert.deepStrictEqual(getPitchMedalStyle(85), { tier: 'GOLD', ...PITCH_MEDAL_PALETTE.GOLD });
     assert.deepStrictEqual(getPitchMedalStyle(95), { tier: 'DIAMOND', ...PITCH_MEDAL_PALETTE.DIAMOND });
     assert.ok(PITCH_MEDAL_PALETTE.DIAMOND.glow);
     assert.strictEqual(getPitchMedalBorderColor(95), PITCH_MEDAL_PALETTE.DIAMOND.border);
   });
 
   it('formats pitch level badge with rounded effective rating and tier label', () => {
-    assert.deepStrictEqual(formatPitchLevelBadge(84.4), { level: 84, tierLabel: 'PLATINUM' });
+    assert.deepStrictEqual(formatPitchLevelBadge(84.4), { level: 84, tierLabel: 'GOLD' });
     assert.deepStrictEqual(formatPitchLevelBadge(92.6), { level: 93, tierLabel: 'DIAMOND' });
-    assert.deepStrictEqual(formatPitchLevelBadge(58.2), { level: 58, tierLabel: 'BRONZE' });
+    assert.deepStrictEqual(formatPitchLevelBadge(58.2), { level: 58, tierLabel: 'COMMON' });
   });
 });

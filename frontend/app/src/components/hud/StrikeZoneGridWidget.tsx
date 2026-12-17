@@ -691,10 +691,9 @@ function GloveCloudOverlay({
             cy={cy}
             rx={rxBase}
             ry={ryBase}
-            stroke={tierAccentColor}
+            stroke="#FFD700"
             strokeWidth={1.5 / minScale}
-            strokeDasharray="4, 3"
-            fill="rgba(255, 255, 255, 0.05)"
+            fill="rgba(128, 128, 128, 0.25)"
           />
         )}
 

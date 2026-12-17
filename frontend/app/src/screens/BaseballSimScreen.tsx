@@ -598,7 +598,7 @@ export function BaseballSimScreen() {
   }, [pitcherId]);
 
   useEffect(() => {
-    if (pitchPhase === 'IDLE' && !isPitching) {
+    if (pitchPhase !== 'IDLE' || isPitching) {
       setPitchRadiusVisible(false);
     }
   }, [pitchPhase, isPitching]);
@@ -628,6 +628,7 @@ export function BaseballSimScreen() {
 
   const handleThrowPitch = useCallback(
     (timingTier: TimingTier, timingLabel: string) => {
+      setPitchRadiusVisible(false);
       void throwPitch(timingTier, timingLabel, activeEffectiveness);
     },
     [throwPitch, activeEffectiveness],
@@ -908,7 +909,9 @@ export function BaseballSimScreen() {
                 coordinateScaleX={strikeZoneScaleX}
                 coordinateScaleY={strikeZoneScaleY}
                 variant="field"
-                showPitchRadius={pitchRadiusVisible && !battingMode}
+                showPitchRadius={
+                  pitchRadiusVisible && pitchPhase === 'IDLE' && !isPitching && !battingMode
+                }
                 executionTelemetry={executionTelemetry}
                 chargingProgress={chargingProgress}
                 isCharging={isCharging}

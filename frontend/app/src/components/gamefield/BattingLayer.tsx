@@ -9,17 +9,24 @@ import {
   DEFAULT_BAT_SPEC,
   aimPivot,
   clamp,
-  computeCpuBatPose,
   computeHumanTimingOffsetMs,
-  swingDurationMs,
-  swingYawAt,
   type Vec3,
 } from './battingMath';
+import { BatterModel, type BatterModelHandle } from './BatterModel';
+import {
+  resolveBatterHelmetCenter,
+  resolveBatterHelmetRadius,
+  resolveBatterPlacement,
+  resolveBatterStanceHandle,
+} from './batterPlacement';
+import { solveBatterPose, type BatterPhase } from './batterPose';
 import { useThree } from './useThree';
 
 const DEFAULT_AIM: Vec3 = { x: 0, y: 2.5, z: 0 };
 const UI_TOP_BAND = 0.14;
 const UI_BOTTOM_BAND_PX = 170;
+const RECOVERY_DURATION_MS = 350;
+const CPU_LOAD_LEAD_MS = 140;
 
 /**
  * Unified Rapier-free 3D bat layer for both `BATTING` (interactive human
@@ -39,6 +46,7 @@ export function BattingLayer({
   batterSide,
   cpuSwingPlan,
   onSwingSubmit,
+  showBat = true,
 }: BattingLayerProps) {
   const camera = useThree((state) => state.camera);
   const gl = useThree((state) => state.gl);
@@ -52,11 +60,50 @@ export function BattingLayer({
         : { ...baseSpec, batter_side: resolvedSide },
     [baseSpec, resolvedSide],
   );
-  const sideSign = resolvedSide === 'L' ? -1 : 1;
   const sections =
     spec.sections.length > 0 ? spec.sections : DEFAULT_BAT_SPEC.sections;
+  const placement = useMemo(
+    () => resolveBatterPlacement(resolvedSide),
+    [resolvedSide],
+  );
+  const stanceHandlePos = useMemo(
+    () => resolveBatterStanceHandle(placement),
+    [placement],
+  );
+  const helmetCenter = useMemo(
+    () => resolveBatterHelmetCenter(placement),
+    [placement],
+  );
+  const helmetRadius = useMemo(() => resolveBatterHelmetRadius(), []);
+  const initialPose = useMemo(
+    () =>
+      solveBatterPose({
+        batterSide: resolvedSide,
+        phase: 'STANCE',
+        phaseProgress: 0,
+        clockSec: 0,
+        stanceHandlePos,
+        helmetCenter,
+        helmetRadius,
+        aimPivot: aimPivot(DEFAULT_AIM, spec),
+        contactYaw: spec.contact_angle_rad,
+        batLengthFt: spec.bat_length_ft,
+      }),
+    [resolvedSide, stanceHandlePos, helmetCenter, helmetRadius, spec],
+  );
+  const initialQuaternion = useMemo(
+    () =>
+      new THREE.Quaternion(
+        initialPose.batOrientationQuat.x,
+        initialPose.batOrientationQuat.y,
+        initialPose.batOrientationQuat.z,
+        initialPose.batOrientationQuat.w,
+      ),
+    [initialPose],
+  );
 
   const batGroupRef = useRef<THREE.Group>(null);
+  const batterRef = useRef<BatterModelHandle>(null);
   const reticleRef = useRef<THREE.Mesh>(null);
   const aimRef = useRef<Vec3>({ ...DEFAULT_AIM });
 
@@ -64,10 +111,11 @@ export function BattingLayer({
   const pressStartRef = useRef(0);
   const swingStartRef = useRef(0);
   const swingChargeRef = useRef(0);
-  const swingPivotRef = useRef<Vec3>(aimPivot(DEFAULT_AIM, spec));
   const swingingRef = useRef(false);
   const pitchStartMsRef = useRef(0);
   const lastFramePerfMsRef = useRef(0);
+  const recoveryStartRef = useRef<number | null>(null);
+  const cpuSwingRunningRef = useRef(false);
 
   // Reset swing state only when a new pitch starts while preserving aim.
   useEffect(() => {
@@ -75,10 +123,11 @@ export function BattingLayer({
     swingingRef.current = false;
     swingChargeRef.current = 0;
     chargeRef.current = 0;
+    recoveryStartRef.current = null;
+    cpuSwingRunningRef.current = false;
     const now = performance.now();
     pitchStartMsRef.current = activePitch ? now : 0;
     lastFramePerfMsRef.current = now;
-    swingPivotRef.current = aimPivot(aimRef.current, spec);
   }, [activePitch?.id, chargeRef]);
 
   // Cancel any in-progress pointer press once the pitch is no longer in flight or input disables.
@@ -90,13 +139,6 @@ export function BattingLayer({
       }
     }
   }, [inputEnabled, pitchPhase, chargeRef]);
-
-  // Keep pivot aligned with updated BatSpec without resetting in-flight clocks.
-  useEffect(() => {
-    if (!swingingRef.current) {
-      swingPivotRef.current = aimPivot(aimRef.current, spec);
-    }
-  }, [spec]);
 
   // Attach window pointer listeners only in interactive BATTING mode.
   useEffect(() => {
@@ -146,6 +188,7 @@ export function BattingLayer({
 
       updateAim(event);
       pressingRef.current = true;
+      recoveryStartRef.current = null;
       pressStartRef.current = performance.now();
       chargeRef.current = 0;
     };
@@ -158,7 +201,6 @@ export function BattingLayer({
       const charge = clamp((now - pressStartRef.current) / CHARGE_MS, 0, 1);
       swingStartRef.current = now;
       swingChargeRef.current = charge;
-      swingPivotRef.current = aimPivot(aimRef.current, spec);
       chargeRef.current = charge;
       swingingRef.current = true;
 
@@ -210,83 +252,162 @@ export function BattingLayer({
   useFrame(() => {
     const now = performance.now();
     lastFramePerfMsRef.current = now;
-    let pivot = aimPivot(inputEnabled ? aimRef.current : DEFAULT_AIM, spec);
-    let yaw = spec.contact_angle_rad;
 
-    if (swingingRef.current) {
-      const durationMs = Math.max(1, swingDurationMs(spec));
-      const progress = clamp(
-        (now - swingStartRef.current) / durationMs,
-        0,
-        1,
-      );
-      yaw = swingYawAt(progress, swingChargeRef.current, spec);
-      pivot = swingPivotRef.current;
+    const sweepMs = spec.sweep_s * 1000;
+    const dwellMs = spec.dwell_s * 1000;
+    const followMs = spec.follow_s * 1000;
+    const totalMs = Math.max(1, sweepMs + dwellMs + followMs);
 
-      if (progress >= 1) {
+    let swingElapsedMs: number | null = null;
+    let loadProgress: number | null = null;
+    let recoveryStartedThisFrame = false;
+
+    if (inputEnabled && swingingRef.current) {
+      const elapsed = now - swingStartRef.current;
+      if (elapsed >= totalMs) {
         swingingRef.current = false;
         chargeRef.current = 0;
+        recoveryStartedThisFrame = true;
+      } else {
+        swingElapsedMs = Math.max(0, elapsed);
       }
-    } else if (inputEnabled) {
-      if (pressingRef.current) {
-        const charge = clamp((now - pressStartRef.current) / CHARGE_MS, 0, 1);
-        chargeRef.current = charge;
-        yaw = spec.contact_angle_rad - (80 * Math.PI) / 180;
-        pivot = aimPivot(aimRef.current, spec);
-      }
+    }
 
-      if (reticleRef.current) {
-        reticleRef.current.position.set(aimRef.current.x, aimRef.current.y, 0.02);
-      }
-    } else if (activePitch && cpuSwingPlan) {
+    if (!inputEnabled && activePitch && cpuSwingPlan) {
       const elapsedMs = pitchElapsedRef
         ? pitchElapsedRef.current * 1000
         : now - pitchStartMsRef.current;
       const flightTimeMs = activePitch.flightTime * 1000;
-      const cpuPose = computeCpuBatPose(
-        elapsedMs,
-        flightTimeMs,
-        cpuSwingPlan,
-        spec,
-      );
-      pivot = cpuPose.pivot;
-      yaw = cpuPose.yaw;
+      if (cpuSwingPlan.should_swing) {
+        const swingStartMs =
+          flightTimeMs +
+          (cpuSwingPlan.timing_offset_ms ?? 0) -
+          (sweepMs + dwellMs / 2);
+        const delta = elapsedMs - swingStartMs;
+        if (delta >= 0 && delta < totalMs) {
+          swingElapsedMs = delta;
+          cpuSwingRunningRef.current = true;
+        } else if (delta >= totalMs) {
+          if (cpuSwingRunningRef.current) {
+            cpuSwingRunningRef.current = false;
+            recoveryStartedThisFrame = true;
+          }
+        } else if (delta > -CPU_LOAD_LEAD_MS) {
+          loadProgress = clamp(1 - -delta / CPU_LOAD_LEAD_MS, 0, 1);
+        }
+      } else if (cpuSwingRunningRef.current) {
+        cpuSwingRunningRef.current = false;
+        recoveryStartedThisFrame = true;
+      }
     }
+
+    if (recoveryStartedThisFrame) {
+      recoveryStartRef.current = now;
+    }
+
+    let phase: BatterPhase = 'STANCE';
+    let progress = 0;
+    if (swingElapsedMs != null) {
+      if (swingElapsedMs < sweepMs) {
+        phase = 'SWING_TRANSITION';
+        progress = swingElapsedMs / Math.max(1, sweepMs);
+      } else if (swingElapsedMs < sweepMs + dwellMs) {
+        phase = 'CONTACT_DWELL';
+        progress = (swingElapsedMs - sweepMs) / Math.max(1, dwellMs);
+      } else {
+        phase = 'FOLLOW_THROUGH';
+        progress = clamp(
+          (swingElapsedMs - sweepMs - dwellMs) / Math.max(1, followMs),
+          0,
+          1,
+        );
+      }
+    } else if (inputEnabled && pressingRef.current) {
+      phase = 'LOAD';
+      progress = clamp((now - pressStartRef.current) / CHARGE_MS, 0, 1);
+      chargeRef.current = progress;
+    } else if (loadProgress != null) {
+      phase = 'LOAD';
+      progress = loadProgress;
+    } else if (recoveryStartRef.current != null) {
+      const recoveryProgress =
+        (now - recoveryStartRef.current) / RECOVERY_DURATION_MS;
+      if (recoveryProgress < 1) {
+        phase = 'RECOVERY';
+        progress = recoveryProgress;
+      } else {
+        recoveryStartRef.current = null;
+      }
+    }
+
+    if (inputEnabled && reticleRef.current) {
+      reticleRef.current.position.set(aimRef.current.x, aimRef.current.y, 0.02);
+    }
+
+    const aimTarget: Vec3 = inputEnabled
+      ? aimRef.current
+      : cpuSwingPlan
+        ? { x: cpuSwingPlan.aim_x, y: cpuSwingPlan.aim_y, z: 0 }
+        : DEFAULT_AIM;
+    const contactPivot = aimPivot(aimTarget, spec);
+    const pose = solveBatterPose({
+      batterSide: resolvedSide,
+      phase,
+      phaseProgress: progress,
+      clockSec: now / 1000,
+      stanceHandlePos,
+      helmetCenter,
+      helmetRadius,
+      aimPivot: contactPivot,
+      contactYaw: spec.contact_angle_rad,
+      batLengthFt: spec.bat_length_ft,
+    });
+    batterRef.current?.applyPose(pose);
 
     const group = batGroupRef.current;
     if (group) {
-      group.position.set(pivot.x, pivot.y, pivot.z);
-      group.rotation.set(0, sideSign * yaw, 0);
+      group.position.set(
+        pose.batHandleWorldPos.x,
+        pose.batHandleWorldPos.y,
+        pose.batHandleWorldPos.z,
+      );
+      const q = pose.batOrientationQuat;
+      group.quaternion.set(q.x, q.y, q.z, q.w);
     }
   });
 
   const batVisible =
-    pitchPhase === 'IDLE' ||
-    pitchPhase === 'IN_FLIGHT' ||
-    pitchPhase === 'RESOLVING' ||
-    pitchPhase === 'REACTING';
-  const initialPivot = aimPivot(DEFAULT_AIM, spec);
+    showBat &&
+    (pitchPhase === 'IDLE' ||
+      pitchPhase === 'IN_FLIGHT' ||
+      pitchPhase === 'RESOLVING' ||
+      pitchPhase === 'REACTING');
 
   return (
     <>
+      <BatterModel ref={batterRef} batterSide={resolvedSide} />
+
       <group
         ref={batGroupRef}
         name="bat"
-        position={[initialPivot.x, initialPivot.y, initialPivot.z]}
-        rotation={[0, sideSign * spec.contact_angle_rad, 0]}
+        position={[
+          initialPose.batHandleWorldPos.x,
+          initialPose.batHandleWorldPos.y,
+          initialPose.batHandleWorldPos.z,
+        ]}
+        quaternion={initialQuaternion}
         visible={batVisible}
       >
         {sections.map((section, index) => (
           <mesh
             key={`bat-visual-${index}`}
-            position={[sideSign * (section.offset + section.length / 2), 0, 0]}
-            rotation={[0, 0, (sideSign * Math.PI) / 2]}
+            position={[0, section.offset + section.length / 2, 0]}
             castShadow={false}
           >
             <cylinderGeometry
               args={[
-                section.radiusStart,
                 section.radiusEnd,
+                section.radiusStart,
                 section.length,
                 12,
               ]}

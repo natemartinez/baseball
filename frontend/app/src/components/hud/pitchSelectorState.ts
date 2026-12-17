@@ -135,7 +135,7 @@ export function resolvePitchMenuBadge(item: {
   return { label: 'VEL', value: '--' };
 }
 
-export type PitchMedalTier = 'BRONZE' | 'SILVER' | 'GOLD' | 'PLATINUM' | 'DIAMOND';
+export type PitchMedalTier = 'COMMON' | 'BRONZE' | 'SILVER' | 'GOLD' | 'DIAMOND';
 
 export interface PitchMedalStyle {
   tier: PitchMedalTier;
@@ -146,6 +146,11 @@ export interface PitchMedalStyle {
 }
 
 export const PITCH_MEDAL_PALETTE: Record<PitchMedalTier, Omit<PitchMedalStyle, 'tier'>> = {
+  COMMON: {
+    text: '#9CA3AF',
+    border: 'rgba(107, 114, 128, 0.55)',
+    bg: 'rgba(75, 85, 99, 0.25)',
+  },
   BRONZE: {
     text: '#D97706',
     border: 'rgba(180, 83, 9, 0.5)',
@@ -161,11 +166,6 @@ export const PITCH_MEDAL_PALETTE: Record<PitchMedalTier, Omit<PitchMedalStyle, '
     border: 'rgba(234, 179, 8, 0.6)',
     bg: 'rgba(161, 98, 7, 0.25)',
   },
-  PLATINUM: {
-    text: '#F8FAFC',
-    border: '#a1b2c6ff',
-    bg: 'rgba(203, 213, 225, 0.18)',
-  },
   DIAMOND: {
     text: '#22D3EE',
     border: '#38BDF8',
@@ -176,10 +176,10 @@ export const PITCH_MEDAL_PALETTE: Record<PitchMedalTier, Omit<PitchMedalStyle, '
 
 export function getPitchMedalTier(rating: number): PitchMedalTier {
   if (rating >= 90) return 'DIAMOND';
-  if (rating >= 80) return 'PLATINUM';
-  if (rating >= 70) return 'GOLD';
-  if (rating >= 60) return 'SILVER';
-  return 'BRONZE';
+  if (rating >= 80) return 'GOLD';
+  if (rating >= 70) return 'SILVER';
+  if (rating >= 60) return 'BRONZE';
+  return 'COMMON';
 }
 
 export function getPitchMedalStyle(rating: number): PitchMedalStyle {

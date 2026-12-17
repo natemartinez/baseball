@@ -53,6 +53,7 @@ export interface BattingLayerProps {
   batterSide?: 'L' | 'R';
   cpuSwingPlan?: CpuSwingPlan | null;
   onSwingSubmit?: (swing: SwingInputPayload) => void;
+  showBat?: boolean;
 }
 
 export interface GameFieldProps {

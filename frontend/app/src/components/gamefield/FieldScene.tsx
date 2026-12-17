@@ -24,6 +24,7 @@ import { computePitchCompletionS } from './battingMath';
 import { FielderLayer } from './FielderLayer';
 import { FoulPoles } from './FoulPoles';
 import { PitchVisualizer } from './PitchVisualizer';
+import { Skybox } from './Skybox';
 import { WallDistanceMarkers } from './WallDistanceMarkers';
 import {
   BATTERS_BOX_LEFT_POS,
@@ -133,6 +134,7 @@ export function FieldScene({
     <>
       <GameCameraDirector mode={cameraMode} activeBattedBall={activeBattedBall} />
       <color attach="background" args={[BACKGROUND_COLOR]} />
+      <Skybox />
       <SceneEnvironment />
 
       <ambientLight intensity={0.45} />
@@ -302,19 +304,18 @@ export function FieldScene({
 
       <DebugZonesOverlay />
 
-      {cameraMode === 'PITCH' && (
-        <BattingLayer
-          activePitch={activePitch ?? null}
-          pitchPhase={pitchPhase}
-          inputEnabled={isBatting && battingInputEnabled}
-          chargeRef={chargeRef}
-          pitchElapsedRef={pitchElapsedRef}
-          batSpec={batSpec}
-          batterSide={batterSide}
-          cpuSwingPlan={cpuSwingPlan}
-          onSwingSubmit={onBattingSwingSubmit}
-        />
-      )}
+      <BattingLayer
+        activePitch={activePitch ?? null}
+        pitchPhase={pitchPhase}
+        inputEnabled={cameraMode === 'PITCH' && isBatting && battingInputEnabled}
+        chargeRef={chargeRef}
+        pitchElapsedRef={pitchElapsedRef}
+        batSpec={batSpec}
+        batterSide={batterSide}
+        cpuSwingPlan={cpuSwingPlan}
+        onSwingSubmit={onBattingSwingSubmit}
+        showBat={cameraMode === 'PITCH'}
+      />
 
       {activePitch && (
         <PitchVisualizer

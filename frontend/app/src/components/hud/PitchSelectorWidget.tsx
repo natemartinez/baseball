@@ -30,9 +30,9 @@ import {
   getAbilityTierColor,
 } from '../../services/gamedayMath';
 import {
-  formatPitchLevelBadge,
   formatShortPitchName,
   getPitchMedalStyle,
+  getPitchMedalTier,
   resolvePitchMenuBadge,
 } from './pitchSelectorState';
 import {
@@ -826,7 +826,7 @@ const ArsenalChip = React.memo(function ArsenalChip({
   const abilityTier = getAbilityTier(effCmd);
   const tierColor = getAbilityTierColor(abilityTier);
   const medalStyle = getPitchMedalStyle(effCmd);
-  const levelBadge = formatPitchLevelBadge(effCmd);
+  const tierLabel = getPitchMedalTier(effCmd);
 
   return (
     <TouchableOpacity
@@ -874,9 +874,8 @@ const ArsenalChip = React.memo(function ArsenalChip({
         </Text>
       </View>
 
-      {/* Pitch Level & Tier Badge Row */}
+      {/* Pitch Tier Badge Row */}
       <View style={styles.chipLevelRow}>
-        <Text style={styles.chipLevelText}>LVL {levelBadge.level}</Text>
         <View
           style={[
             styles.chipTierPill,
@@ -887,7 +886,7 @@ const ArsenalChip = React.memo(function ArsenalChip({
           ]}
         >
           <Text style={[styles.chipTierPillText, { color: medalStyle.text }]}>
-            {levelBadge.tierLabel}
+            {tierLabel}
           </Text>
         </View>
       </View>
