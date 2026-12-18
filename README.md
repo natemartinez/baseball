@@ -10,23 +10,14 @@ The engine is organized around one causal chain — **Strategy → Intent → Ex
 
 ```mermaid
 flowchart LR
-  Client["Expo Client"]
-  API["Flask API"]
-  GE["GameEngine\nstate + single commit"]
-  OR["PitchFlowOrchestrator"]
-  PE["PitchingEngine"]
-  BE["BattingEngine"]
-  FP["Fielding & Physics"]
-
-  Client -->|"1 · throw"| API --> GE --> OR --> PE
-  PE -->|"realized delivery"| OR -->|"pitch telemetry"| GE --> API -->|"animate pitch"| Client
-  Client -->|"2 · resolve"| API --> GE --> OR --> BE
-  BE -->|"contact"| OR
-  OR -->|"if in play"| FP -->|"play result"| OR
-  OR -->|"resolved activity"| GE -->|"StateDiff"| API --> Client
+  PE["PitchingEngine\ndelivery · strike/ball"] -->|"pitch path\n& plate location"| BE["BattingEngine\nswing/take · contact"]
+  BE -->|"contact\nEV · LA · spray"| FP["Fielding & Physics\nflight · intercept · play"]
+  BE -->|"whiff / foul"| GE["GameEngine\nstate manager"]
+  FP -->|"play result"| GE
+  GE -.->|"next pitch context"| PE
 ```
 
-`GameEngine` owns game state and the single commit. `PitchFlowOrchestrator` sequences the two phases and passes data between the pitching, batting, and fielding/physics engines; only the resolved result changes count, outs, bases, score, or lineup.
+`PitchFlowOrchestrator` sequences the pitch/resolve handoff, and `GameEngine` commits each resolved result as a single `StateDiff` update to count, outs, bases, score, and lineup.
 
 **Two-phase pitch contract:**
 - **Stage 1 (`POST /api/pitch/throw`)** runs `GameEngine → PitchFlowOrchestrator → PitchingEngine` and returns delivery telemetry. The client animates the ball and waits for the batter.
