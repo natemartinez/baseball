@@ -6,6 +6,7 @@ import {
   DEFAULT_BAT_RADIUS_FT,
   DEFAULT_CLEARANCE_MARGIN_FT,
   DEFAULT_TIP_MARGIN_FT,
+  STANCE_HANDS_RAISE_FT,
   TOP_HAND_SLIDE_MAX_FT,
   barrelDirectionFromQuat,
   evaluateHelmetClearance,
@@ -83,7 +84,10 @@ describe('batterPose vertical stance and clearance', () => {
       assert.equal(Math.sign(dir.x), side === 'R' ? -1 : 1, 'barrel tilts outward away from plate');
       assert.ok(Math.abs(dir.z) < 1e-6, 'stance tilt must not lean toward catcher');
       assert.ok(dir.y > Math.abs(dir.x));
-      assert.deepEqual(pose.batHandleWorldPos, input.stanceHandlePos);
+      assert.deepEqual(pose.batHandleWorldPos, {
+        ...input.stanceHandlePos,
+        y: input.stanceHandlePos.y + STANCE_HANDS_RAISE_FT,
+      });
       assert.equal(pose.handTargets.topHandSlideFt, 0);
       assert.deepEqual(pose.handTargets.bottomHand, pose.batHandleWorldPos);
     });
@@ -195,5 +199,45 @@ describe('batterPose swing transition and contact invariants', () => {
     assert.ok(Math.abs(rightDir.y - leftDir.y) < 1e-6);
     assert.ok(Math.abs(rightDir.x + leftDir.x) < 1e-6);
     assert.ok(Math.abs(right.batHandleWorldPos.x + left.batHandleWorldPos.x) < 1e-6);
+  });
+
+  it('keeps the body still while hands and bat subtly move before the pitch', () => {
+    for (const side of ['R', 'L'] as const) {
+      const a = solveBatterPose(makeInput(side, { phase: 'STANCE', clockSec: 0 }));
+      const b = solveBatterPose(makeInput(side, { phase: 'STANCE', clockSec: 0.7 }));
+      for (const pose of [a, b]) {
+        assert.equal(pose.torsoYaw, 0);
+        assert.equal(pose.torsoLean, 0);
+        assert.equal(pose.hipShift, 0);
+      }
+      const dx = b.batHandleWorldPos.x - a.batHandleWorldPos.x;
+      const dy = b.batHandleWorldPos.y - a.batHandleWorldPos.y;
+      const dz = b.batHandleWorldPos.z - a.batHandleWorldPos.z;
+      const motion = Math.hypot(dx, dy, dz);
+      assert.ok(motion > 0.004 && motion < 0.06, `expected subtle hand motion, got ${motion}`);
+      assert.deepEqual(b.handTargets.bottomHand, b.batHandleWorldPos);
+      assert.deepEqual(b.handTargets.topHand, b.batHandleWorldPos);
+    }
+  });
+
+  it('lifts hands up and away from the pitcher during pitch flight for both sides', () => {
+    for (const side of ['R', 'L'] as const) {
+      const idle = solveBatterPose(
+        makeInput(side, { phase: 'STANCE', clockSec: 0.7, pitchLift: 0 }),
+      );
+      const lifted = solveBatterPose(
+        makeInput(side, { phase: 'STANCE', clockSec: 0.7, pitchLift: 1 }),
+      );
+      assert.ok(lifted.batHandleWorldPos.y > idle.batHandleWorldPos.y + 0.05);
+      assert.ok(lifted.batHandleWorldPos.z > idle.batHandleWorldPos.z + 0.04);
+      assert.equal(lifted.torsoYaw, 0);
+      assert.equal(lifted.torsoLean, 0);
+      assert.equal(lifted.hipShift, 0);
+      assert.deepEqual(lifted.handTargets.bottomHand, lifted.batHandleWorldPos);
+      checkClearance(
+        makeInput(side, { phase: 'STANCE', clockSec: 0.7, pitchLift: 1 }),
+        true,
+      );
+    }
   });
 });

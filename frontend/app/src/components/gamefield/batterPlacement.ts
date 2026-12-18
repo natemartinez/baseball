@@ -33,6 +33,13 @@ export const BATTER_MESH_DIMENSIONS = {
     heightSegments: 12,
     position: [0, 5.18, 0] as [number, number, number],
   },
+  neck: {
+    radiusTop: 0.24,
+    radiusBottom: 0.3,
+    height: 0.5,
+    radialSegments: 10,
+    position: [0, 4.98, 0] as [number, number, number],
+  },
   helmet: {
     radius: 0.47,
     widthSegments: 12,
@@ -114,6 +121,16 @@ export function resolveBatterWorldHands(placement: BatterPlacement): {
  * The stance anchor is offset slightly toward the plate/back of the box so the
  * grip lines up with the default bat handle pivot.
  */
+/** World yaw that points the batter's head/cap forward axis toward the pitcher (-Z). */
+export const BATTER_HEAD_FACING_YAW = Math.PI;
+
+export function resolveBatterHeadLocalYaw(
+  placement: BatterPlacement,
+  torsoYaw = 0,
+): number {
+  return BATTER_HEAD_FACING_YAW - placement.rotationY - torsoYaw;
+}
+
 export function resolveBatterPlacement(side?: BatterSide | null): BatterPlacement {
   const resolvedSide: BatterSide = side === 'L' ? 'L' : 'R';
   const boxPos =

@@ -41,6 +41,8 @@ export interface BatterPoseInput {
   highFrontSideQuat?: Quat;
   /** Bat length used for clearance / follow-through geometry. */
   batLengthFt?: number;
+  /** Normalized 0..1 hand lift while a pitch is in flight. */
+  pitchLift?: number;
 }
 
 export interface BatterPoseOutput {
@@ -282,12 +284,25 @@ export function evaluateHelmetClearance(input: HelmetClearanceInput): HelmetClea
   return { ok, segmentDistanceFt, closestPoint, tip, tipClearanceFt };
 }
 
+/** Raises the idle hand grip above the waist so the arms sit upright instead of pointing down. */
+export const STANCE_HANDS_RAISE_FT = 0.85;
+
+/** Subtle idle hand/bat motion before the pitch. */
+export const IDLE_HANDS_SWAY_FT = 0.018;
+
+/** Hands lift up and back away from the pitcher during pitch flight. */
+export const HANDS_LIFT_HEIGHT_FT = 0.11;
+export const HANDS_LIFT_AWAY_FROM_PITCHER_FT = 0.09;
+
 function stanceBaseHandle(stanceHandlePos: Vec3, side: BatterSide, clockSec: number): Vec3 {
   const sway = Math.sin(clockSec * 1.8);
   return {
-    x: stanceHandlePos.x + outwardSign(side) * 0.004 * sway,
-    y: stanceHandlePos.y + 0.012 * sway,
-    z: stanceHandlePos.z,
+    x: stanceHandlePos.x + outwardSign(side) * 0.005 * Math.sin(clockSec * 2.1),
+    y:
+      stanceHandlePos.y +
+      STANCE_HANDS_RAISE_FT +
+      IDLE_HANDS_SWAY_FT * sway,
+    z: stanceHandlePos.z + 0.01 * Math.sin(clockSec * 1.4),
   };
 }
 
@@ -414,12 +429,20 @@ export function solveBatterPose(input: BatterPoseInput): BatterPoseOutput {
   let handle = baseStanceHandle;
   let quat = stanceQ;
   let topHandSlideFt = 0;
-  let torsoYaw = 0.015 * Math.sin(input.clockSec * 1.8);
-  let torsoLean = 0.01 * Math.sin(input.clockSec * 1.5);
-  let hipShift = 0.01 * Math.sin(input.clockSec * 1.2);
+  let torsoYaw = 0;
+  let torsoLean = 0;
+  let hipShift = 0;
 
   if (phase === 'STANCE') {
-    // Vertical, tilted outward away from plate/helmet.
+    // Body stays still; only the hands and bat subtly move before the pitch.
+    const lift = clamp(input.pitchLift ?? 0, 0, 1);
+    if (lift > 0) {
+      handle = addVec3(baseStanceHandle, {
+        x: 0,
+        y: HANDS_LIFT_HEIGHT_FT * lift,
+        z: HANDS_LIFT_AWAY_FROM_PITCHER_FT * lift,
+      });
+    }
   } else if (phase === 'LOAD') {
     const loadTilt = STANCE_TILT_RAD + (LOAD_TILT_RAD - STANCE_TILT_RAD) * p;
     const loadDir = normalizeVec3({
