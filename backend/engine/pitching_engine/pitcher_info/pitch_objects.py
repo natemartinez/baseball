@@ -120,16 +120,24 @@ DEFAULT_ARSENAL: List[Dict[str, Any]] = [
 # Horizontal break uses the RHP convention: positive = glove side (catcher's right).
 # Induced vertical break: positive = ride, negative = drop.
 DEFAULT_PITCH_MOVEMENT: List[Dict[str, Any]] = [
+    {'match': 'knuckle curve', 'hb': -7.0, 'ivb': -10.0},
     {'match': 'sweeper', 'hb': 18.2, 'ivb': 4.5},
-    {'match': 'gyro', 'hb': 5.5, 'ivb': -1.0},
+    {'match': 'slurve', 'hb': 10.0, 'ivb': -1.5},
+    {'match': 'gyro', 'hb': 4.5, 'ivb': 0.5},
     {'match': 'slider', 'hb': 5.5, 'ivb': -1.0},
     {'match': 'four', 'hb': -7.5, 'ivb': 16.0},
     {'match': '4-seam', 'hb': -7.5, 'ivb': 16.0},
     {'match': 'curve', 'hb': -8.0, 'ivb': -12.0},
+    {'match': 'two-seam', 'hb': -13.5, 'ivb': 5.5},
+    {'match': '2-seam', 'hb': -13.5, 'ivb': 5.5},
     {'match': 'sinker', 'hb': -14.0, 'ivb': 6.0},
+    {'match': 'circle change', 'hb': -11.0, 'ivb': 1.0},
     {'match': 'change', 'hb': -12.0, 'ivb': 2.0},
+    {'match': 'palm', 'hb': -10.0, 'ivb': 0.0},
     {'match': 'split', 'hb': -6.0, 'ivb': -2.0},
+    {'match': 'fork', 'hb': 2.0, 'ivb': 1.5},
     {'match': 'cutter', 'hb': 4.0, 'ivb': 6.0},
+    {'match': 'screw', 'hb': 12.0, 'ivb': 3.0},
 ]
 DEFAULT_MOVEMENT: Dict[str, float] = {'hb': -7.5, 'ivb': 16.0}
 

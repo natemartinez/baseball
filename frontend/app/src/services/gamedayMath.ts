@@ -495,15 +495,15 @@ export function getZoneNominalTarget(zoneName: string): { x: number; z: number; 
     case 'middle-away':
       return { x: 0.55, z: 2.50, category: 'SHADOW' };
     case 'lower-in':
-      return { x: -0.55, z: 1.85, category: 'SHADOW' };
+      return { x: -0.55, z: 1.70, category: 'SHADOW' };
     case 'lower-middle':
-      return { x: 0.00, z: 1.85, category: 'SHADOW' };
+      return { x: 0.00, z: 1.70, category: 'SHADOW' };
     case 'lower-away':
-      return { x: 0.55, z: 1.85, category: 'SHADOW' };
+      return { x: 0.55, z: 1.70, category: 'SHADOW' };
     case 'chase-high':
       return { x: 0.00, z: 3.85, category: 'CHASE' };
     case 'chase-low':
-      return { x: 0.00, z: 1.15, category: 'CHASE' };
+      return { x: 0.00, z: 1.05, category: 'CHASE' };
     case 'chase-in':
       return { x: -1.05, z: 2.50, category: 'CHASE' };
     case 'chase-away':
