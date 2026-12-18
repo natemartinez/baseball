@@ -19,6 +19,11 @@ docs/
 .superpowers/
 .worktrees/
 
+# Raw Statcast cache (derived profiles/calibration metadata are committed)
+data/raw/
+*.parquet
+*.tmp
+
 yahoo_api.py
 yahoo_auth.py
 .DS_Store
