@@ -9,6 +9,7 @@ import random
 from typing import Any, Dict, List, Optional
 
 from backend.database.roster_store import roster_store
+from backend.engine.models.lineup import select_starting_lineup
 from backend.engine.models.player import Player
 from backend.engine.models.team_strategy import NEUTRAL_TEAM_STRATEGY, TeamStrategyProfile
 from .geometry import StrikeZone, determine_situation_category
@@ -151,8 +152,12 @@ class GameEngine:
 
         raw_away_lineup = away_roster.get('position_players', [])[:]
         raw_home_lineup = home_roster.get('position_players', [])[:]
-        self.away_lineup = [self._ensure_player(p) for p in raw_away_lineup if p]
-        self.home_lineup = [self._ensure_player(p) for p in raw_home_lineup if p]
+        self.away_lineup = select_starting_lineup(
+            [self._ensure_player(p) for p in raw_away_lineup if p]
+        )
+        self.home_lineup = select_starting_lineup(
+            [self._ensure_player(p) for p in raw_home_lineup if p]
+        )
         self.away_batter_idx = 0
         self.home_batter_idx = 0
 
@@ -387,6 +392,12 @@ class GameEngine:
         else:
             self.home_batter_idx = (self.home_batter_idx + 1) % max(1, len(self.home_lineup))
         self.current_at_bat_pitches = []
+
+    def _batting_lineup(self) -> List[Any]:
+        return self.away_lineup if self.top_bottom == 'TOP' else self.home_lineup
+
+    def current_batter_idx(self) -> int:
+        return self.away_batter_idx if self.top_bottom == 'TOP' else self.home_batter_idx
 
     def _batting_score_diff(self) -> int:
         """Signed run differential for the team currently batting."""

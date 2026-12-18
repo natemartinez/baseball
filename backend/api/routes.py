@@ -105,26 +105,35 @@ def state():
         return jsonify(_build_state_payload(session=session))
 
 
-def _serialize_roster_lineup(team_id: Any, team_name: str, roster: Optional[dict]) -> dict:
+def _serialize_roster_lineup(
+    team_id: Any,
+    team_name: str,
+    roster: Optional[dict],
+    lineup_players_source: Optional[list] = None,
+) -> dict:
     lineup_players = []
-    if isinstance(roster, dict):
-        for order_idx, p in enumerate(roster.get('position_players', [])):
-            if not p:
-                continue
-            order_num = getattr(p, 'batting_order', None) or (order_idx + 1)
-            power_val = int(p.get_rating('Power', 80)) if hasattr(p, 'get_rating') else 80
-            contact_val = int(p.get_rating('Contact', 80)) if hasattr(p, 'get_rating') else 80
-            lineup_players.append({
-                'batting_order': order_num,
-                'player': {
-                    'id': getattr(p, 'id', order_idx + 1) or (order_idx + 1),
-                    'name': getattr(p, 'name', str(p)),
-                    'jersey_number': int(p.number) if hasattr(p, 'number') and str(p.number).isdigit() else 99,
-                    'position': getattr(p, 'position', 'DH'),
-                    'team': team_name,
-                },
-                'ratings': f"Power {power_val} / Contact {contact_val}"
-            })
+    source_players = (
+        lineup_players_source
+        if lineup_players_source is not None
+        else (roster.get('position_players', []) if isinstance(roster, dict) else [])
+    )
+    for order_idx, p in enumerate(source_players[:9]):
+        if not p:
+            continue
+        order_num = order_idx + 1
+        power_val = int(p.get_rating('Power', 80)) if hasattr(p, 'get_rating') else 80
+        contact_val = int(p.get_rating('Contact', 80)) if hasattr(p, 'get_rating') else 80
+        lineup_players.append({
+            'batting_order': order_num,
+            'player': {
+                'id': getattr(p, 'id', order_idx + 1) or (order_idx + 1),
+                'name': getattr(p, 'name', str(p)),
+                'jersey_number': int(p.number) if hasattr(p, 'number') and str(p.number).isdigit() else 99,
+                'position': getattr(p, 'position', 'DH'),
+                'team': team_name,
+            },
+            'ratings': f"Power {power_val} / Contact {contact_val}"
+        })
 
     return {
         'team_id': team_id,
@@ -208,9 +217,11 @@ def _build_state_payload(engine=None, session: Optional[SessionState] = None):
         (away_id, away_name, away_roster),
     ]
 
+    home_engine_lineup = getattr(engine, 'home_lineup', None)
+    away_engine_lineup = getattr(engine, 'away_lineup', None)
     lineups_data = [
-        _serialize_roster_lineup(team_id, team_name, roster)
-        for team_id, team_name, roster in active_teams
+        _serialize_roster_lineup(home_id, home_name, home_roster, home_engine_lineup),
+        _serialize_roster_lineup(away_id, away_name, away_roster, away_engine_lineup),
     ]
     rotations_data = [
         _serialize_roster_rotation(team_id, team_name, roster)
@@ -757,28 +768,42 @@ def swap_lineup():
     pos2 = int(data.get('pos2', 2))
 
     with _with_session() as session:
+        engine = session.engine or get_or_create_engine(session)
         roster = _resolve_target_roster(team_param, session)
         if not roster:
             return jsonify({'error': f'Invalid team identifier: {team_param}'}), 400
 
-        lineup = roster['position_players']
-        if min(pos1, pos2) < 1 or max(pos1, pos2) > len(lineup):
+        if roster.get('team_name') == engine.home_name:
+            lineup = engine.home_lineup
+        elif roster.get('team_name') == engine.away_name:
+            lineup = engine.away_lineup
+        else:
+            lineup = roster['position_players'][:9]
+
+        if (
+            len(lineup) < 2
+            or min(pos1, pos2) < 1
+            or max(pos1, pos2) > min(9, len(lineup))
+        ):
             return jsonify({'error': 'Position index out of range.'}), 400
 
         lineup[pos1 - 1], lineup[pos2 - 1] = lineup[pos2 - 1], lineup[pos1 - 1]
 
-        # Synchronize batting_order attributes if present
-        p1, p2 = lineup[pos1 - 1], lineup[pos2 - 1]
-        if hasattr(p1, 'batting_order') and hasattr(p2, 'batting_order'):
-            p1.batting_order, p2.batting_order = pos1, pos2
+        # Synchronize batting_order attributes 1..9
+        for index, player in enumerate(lineup[:9], start=1):
+            if hasattr(player, 'batting_order'):
+                player.batting_order = index
 
-        # Synchronize active game engine lineup
-        engine = session.engine
-        if engine:
-            if roster.get('team_name') == engine.home_name:
-                engine.home_lineup = [engine._ensure_player(p) for p in lineup]
-            elif roster.get('team_name') == engine.away_name:
-                engine.away_lineup = [engine._ensure_player(p) for p in lineup]
+        # Keep the roster's starter ordering in sync as well.
+        roster_lineup = roster.get('position_players', [])[:9]
+        if len(roster_lineup) >= max(pos1, pos2):
+            roster_lineup[pos1 - 1], roster_lineup[pos2 - 1] = (
+                roster_lineup[pos2 - 1],
+                roster_lineup[pos1 - 1],
+            )
+            for index, player in enumerate(roster_lineup, start=1):
+                if hasattr(player, 'batting_order'):
+                    player.batting_order = index
 
         return jsonify({'status': 'swapped', 'team': roster['team_name']})
 

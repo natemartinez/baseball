@@ -18,6 +18,7 @@ from backend.database.db import (
     get_all_teams as db_get_all_teams,
     get_team_roster_players as db_get_team_roster_players,
 )
+from backend.engine.models.lineup import order_roster_lineup
 from backend.engine.models.player import Player
 from backend.engine.models.team_strategy import (
     NEUTRAL_TEAM_STRATEGY,
@@ -293,19 +294,9 @@ class RosterStore:
                 starter_ids = {p.id for p in starters}
                 bullpen = [p for p in unique_pitchers if p.id not in starter_ids]
 
-                # Position players: sort and assign sequential batting order
-                ordered_pos = sorted(
-                    [p for p in pos_players if getattr(p, "batting_order", None) is not None and getattr(p, "batting_order", 999) < 999],
-                    key=lambda p: getattr(p, "batting_order", 999),
-                )
-                unordered_pos = [p for p in pos_players if p not in ordered_pos]
-                current_order = len(ordered_pos) + 1
-                for p in unordered_pos:
-                    p.batting_order = current_order
-                    current_order += 1
-                    ordered_pos.append(p)
-
-                position_players = ordered_pos
+                # Position players: select a nine-man starting lineup (1-9)
+                # and keep the remaining players as bench depth (10+).
+                position_players = order_roster_lineup(pos_players)
 
                 self._rosters[(t_id, season)] = {
                     "team_id": t_id,
