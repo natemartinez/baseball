@@ -1,10 +1,12 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   StyleSheet,
   Platform,
+  Animated,
+  Easing,
   type GestureResponderEvent,
 } from 'react-native';
 import Svg, {
@@ -69,6 +71,8 @@ interface StrikeZoneGridWidgetProps {
   variant?: 'field' | 'selector';
   /** Whether the pitch radius overlay is active (activated upon user pitch tap). */
   showPitchRadius?: boolean;
+  /** Strategy-recommended target position shown before a pitch is chosen. */
+  recommendedTarget?: { x: number; z: number } | null;
 
   // Milestone 4 R5 Telemetry & Reticle Props:
   executionTelemetry?: ExecutionTelemetry | null;
@@ -106,6 +110,7 @@ export function StrikeZoneGridWidget({
   coordinateScaleY = 1,
   variant = 'selector',
   showPitchRadius = false,
+  recommendedTarget,
   executionTelemetry,
   chargingProgress,
   isCharging = false,
@@ -165,6 +170,12 @@ export function StrikeZoneGridWidget({
 
           <FieldPitchDots
             pitches={numberedPitches}
+            scaleX={coordinateScaleX}
+            scaleY={coordinateScaleY}
+          />
+
+          <RecommendedTargetMarker
+            target={recommendedTarget ?? null}
             scaleX={coordinateScaleX}
             scaleY={coordinateScaleY}
           />
@@ -260,6 +271,11 @@ export function StrikeZoneGridWidget({
           markerScaleY={coordinateScaleY}
         />
       </View>
+      <RecommendedTargetMarker
+        target={recommendedTarget ?? null}
+        scaleX={coordinateScaleX}
+        scaleY={coordinateScaleY}
+      />
       {onSetGloveTarget && (
         <View
           style={StyleSheet.absoluteFill}
@@ -1003,6 +1019,99 @@ function ChaseZonePill({
   );
 }
 
+// ─── Strategy Recommended Target Marker ──────────────────────────────────────
+
+const RECOMMENDED_TARGET_SIZE = 20;
+
+function RecommendedTargetMarker({
+  target,
+  scaleX,
+  scaleY,
+}: {
+  target: { x: number; z: number } | null;
+  scaleX: number;
+  scaleY: number;
+}) {
+  const pulse = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!target) {
+      pulse.stopAnimation();
+      pulse.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ]),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      pulse.stopAnimation();
+    };
+  }, [target, pulse]);
+
+  if (!target) return null;
+
+  const px = statcastToGrid(target.x, target.z);
+  const sx = Math.max(scaleX, 0.01);
+  const sy = Math.max(scaleY, 0.01);
+  const slotWidth = RECOMMENDED_TARGET_SIZE / sx;
+  const slotHeight = RECOMMENDED_TARGET_SIZE / sy;
+  const opacity = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.55, 1],
+  });
+  const scale = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.9, 1.18],
+  });
+
+  return (
+    <View style={styles.fieldDotsOverlay} pointerEvents="none">
+      <View
+        style={[
+          styles.fieldDotSlot,
+          {
+            left: INNER_LEFT + px.x - slotWidth / 2,
+            top: INNER_TOP + px.y - slotHeight / 2,
+            width: slotWidth,
+            height: slotHeight,
+          },
+        ]}
+      >
+        <Animated.View
+          style={[
+            styles.recommendedTargetRing,
+            {
+              opacity,
+              transform: [
+                { scaleX: 1 / sx },
+                { scaleY: 1 / sy },
+                { scale },
+              ],
+            },
+          ]}
+        >
+          <View style={styles.recommendedTargetDot} />
+        </Animated.View>
+      </View>
+    </View>
+  );
+}
+
 // ─── Pitch Markers ────────────────────────────────────────────────────────────
 
 const PITCH_MARKER_SIZE = 18;
@@ -1139,6 +1248,22 @@ const styles = StyleSheet.create({
     position: 'absolute',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  recommendedTargetRing: {
+    width: RECOMMENDED_TARGET_SIZE,
+    height: RECOMMENDED_TARGET_SIZE,
+    borderRadius: RECOMMENDED_TARGET_SIZE / 2,
+    borderWidth: 2,
+    borderColor: '#10B981',
+    backgroundColor: 'rgba(16, 185, 129, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recommendedTargetDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#10B981',
   },
   // Grid outer box
   gridBox: {

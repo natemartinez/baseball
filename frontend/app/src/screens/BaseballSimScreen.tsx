@@ -26,8 +26,11 @@ import {
 import { PlateMatchupOverlay } from '../components/hud/PlateMatchupOverlay';
 import { computePlateMatchupTop } from '../components/hud/plateMatchupState';
 import {
+  resolveRecommendedTarget,
+  resolveSidePitchSelectorLayout,
   SIDE_PITCH_SELECTOR_MAX_WIDTH,
   SIDE_PITCH_SELECTOR_MIN_WIDTH,
+  type WidgetViewMode,
 } from '../components/hud/pitchSelectorState';
 import { GameField } from '../components/gamefield/GameField';
 import { resolveBatterSide } from '../components/gamefield/battingMath';
@@ -576,6 +579,8 @@ export function BaseballSimScreen() {
   }, []);
 
   const [pitchRadiusVisible, setPitchRadiusVisible] = useState(false);
+  const [pitchSelectorViewMode, setPitchSelectorViewMode] =
+    useState<WidgetViewMode>('chips');
 
   const handleSelectPitchName = useCallback(
     (name: string) => {
@@ -745,14 +750,37 @@ export function BaseballSimScreen() {
 
   // Place the pitch selector beside the strike zone when the viewport leaves
   // enough room; otherwise keep the bottom footer as the narrow-screen fallback.
+  const strikeZoneLeft = screenWidth / 2 - scaledStrikeZoneWidth / 2;
   const strikeZoneRight = screenWidth / 2 + scaledStrikeZoneWidth / 2;
-  const isGameOver = Boolean(gameState?.game_over);
-  const sidePitchSelectorWidth = Math.min(
-    SIDE_PITCH_SELECTOR_MAX_WIDTH,
-    screenWidth - strikeZoneRight - 24,
+  const resolvedBatterSide = resolveBatterSide(
+    currentBatter?.handedness,
+    currentPitcher?.throws,
   );
+  const isGameOver = Boolean(gameState?.game_over);
+
+  const recommendedTarget =
+    pitchSelectorViewMode === 'chips' &&
+    pitchPhase === 'IDLE' &&
+    !isGameOver &&
+    !isPitching &&
+    !battingMode &&
+    controlMode === 'PITCHING'
+      ? resolveRecommendedTarget(
+          gameState?.strategy_intent?.recommended_zone,
+          resolvedBatterSide,
+        )
+      : null;
+  const sidePitchSelectorLayout = resolveSidePitchSelectorLayout({
+    batterSide: resolvedBatterSide,
+    strikeZoneLeft,
+    strikeZoneRight,
+    screenWidth,
+    maxWidth: SIDE_PITCH_SELECTOR_MAX_WIDTH,
+    minWidth: SIDE_PITCH_SELECTOR_MIN_WIDTH,
+  });
+  const sidePitchSelectorWidth = sidePitchSelectorLayout.width;
   const showSidePitchSelector =
-    Boolean(currentPitcher) && sidePitchSelectorWidth >= SIDE_PITCH_SELECTOR_MIN_WIDTH;
+    Boolean(currentPitcher) && sidePitchSelectorLayout.show;
   const sidePitchSelectorTop = Math.max(12, strikeZoneTop - 12);
 
   return (
@@ -772,10 +800,7 @@ export function BaseballSimScreen() {
         battingInputEnabled={battingInputEnabled}
         battingChargeRef={battingChargeRef}
         batSpec={pendingThrow?.bat_spec}
-        batterSide={resolveBatterSide(
-          currentBatter?.handedness,
-          currentPitcher?.throws,
-        )}
+        batterSide={resolvedBatterSide}
         cpuSwingPlan={pendingThrow?.cpu_swing_plan}
         onBattingSwingSubmit={handleBattingSwingSubmit}
       />
@@ -858,7 +883,6 @@ export function BaseballSimScreen() {
               pitcher={currentPitcher}
               selectedPitchName={selectedPitchName}
               recommendedPitch={gameState?.strategy_intent?.recommended_pitch}
-              strategyIntent={gameState?.strategy_intent}
               onSelectPitchName={handleSelectPitchName}
               onThrowPitch={handleThrowPitch}
               onChargingProgress={handleChargingProgress}
@@ -867,6 +891,7 @@ export function BaseballSimScreen() {
               staminaPct={staminaPct}
               confidencePct={holisticConfidence}
               pitchEffectiveness={currentPitcherEffMap}
+              onViewModeChange={setPitchSelectorViewMode}
             />
           </Animated.View>
         )}
@@ -912,6 +937,7 @@ export function BaseballSimScreen() {
                 showPitchRadius={
                   pitchRadiusVisible && pitchPhase === 'IDLE' && !isPitching && !battingMode
                 }
+                recommendedTarget={recommendedTarget}
                 executionTelemetry={executionTelemetry}
                 chargingProgress={chargingProgress}
                 isCharging={isCharging}
@@ -955,9 +981,9 @@ export function BaseballSimScreen() {
             styles.pitchSelectorSide,
             {
               top: sidePitchSelectorTop,
-              left: strikeZoneRight + 12,
+              left: sidePitchSelectorLayout.left,
               minWidth: sidePitchSelectorWidth,
-              maxWidth: Math.max(sidePitchSelectorWidth, screenWidth - strikeZoneRight - 24),
+              maxWidth: sidePitchSelectorWidth,
               opacity: fieldHudAnim,
             },
           ]}
@@ -968,7 +994,6 @@ export function BaseballSimScreen() {
             pitcher={currentPitcher}
             selectedPitchName={selectedPitchName}
             recommendedPitch={gameState?.strategy_intent?.recommended_pitch}
-            strategyIntent={gameState?.strategy_intent}
             onSelectPitchName={handleSelectPitchName}
             onThrowPitch={handleThrowPitch}
             onChargingProgress={handleChargingProgress}
@@ -977,6 +1002,7 @@ export function BaseballSimScreen() {
             staminaPct={staminaPct}
             confidencePct={holisticConfidence}
             pitchEffectiveness={currentPitcherEffMap}
+            onViewModeChange={setPitchSelectorViewMode}
           />
         </Animated.View>
       )}

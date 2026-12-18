@@ -1,9 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { getAbilityTier, getAbilityTierColor } from '../../../services/gamedayMath.ts';
-import { calculateCombinedEffectiveCommand } from '../../../services/effectivenessModel.ts';
+import {
+  calculateCombinedEffectiveCommand,
+  computeBaselineEffectiveness,
+} from '../../../services/effectivenessModel.ts';
 import type { PitcherInfo } from '../../../types/api.ts';
 import {
+  buildPitchInfoRows,
+  resolveRecommendedTarget,
+  resolveSidePitchSelectorLayout,
   resolveInitialWidgetViewMode,
   resolveUpdatedWidgetViewMode,
   canSwitchOrSelectPitch,
@@ -235,5 +242,159 @@ describe('PitchSelectorWidget State Manager Logic', () => {
     assert.deepStrictEqual(formatPitchLevelBadge(84.4), { level: 84, tierLabel: 'GOLD' });
     assert.deepStrictEqual(formatPitchLevelBadge(92.6), { level: 93, tierLabel: 'DIAMOND' });
     assert.deepStrictEqual(formatPitchLevelBadge(58.2), { level: 58, tierLabel: 'COMMON' });
+  });
+
+  it('builds pitch info rows with level, tier, velocity, and break data', () => {
+    const arsenal: PitcherInfo['arsenal'] = [
+      {
+        name: '4-Seam Fastball',
+        velocity_mph: 96,
+        velocity_min_mph: 94,
+        velocity_max_mph: 98,
+        velocity_display: '94–98 mph',
+        spin_rpm: 2500,
+        break_rating: 89,
+        control_rating: 82,
+        command: 82,
+        horizontal_break_in: 6.2,
+        induced_vertical_break_in: 14.1,
+        statcast: { whiff_pct: 25, chase_pct: 24, gb_pct: 34, stuff_plus: 121, zone_pct: 55, run_value: -3 },
+        menu_badge: { label: 'VEL', value: '94–98 mph' },
+      },
+    ];
+    const rows = buildPitchInfoRows(arsenal, {
+      confidencePct: 50,
+      pitcherControl: 75,
+    });
+    assert.equal(rows.length, 1);
+    const row = rows[0];
+    const expectedEff = computeBaselineEffectiveness(96, 89, 2500, 82);
+    const expectedCmd = calculateCombinedEffectiveCommand(
+      82,
+      50,
+      expectedEff,
+      '4-Seam Fastball',
+    );
+    assert.equal(row.shortName, '4SFB');
+    assert.equal(row.level, Math.round(expectedCmd));
+    assert.equal(row.tier, getPitchMedalTier(expectedCmd));
+    assert.equal(row.borderColor, getPitchMedalBorderColor(expectedCmd));
+    assert.equal(row.velocityDisplay, '94–98 mph');
+    assert.equal(row.breakRating, 89);
+    assert.match(row.breakDisplay, /HB \+6\.2" \/ IVB \+14\.1"/);
+  });
+
+  it('keeps chip menu free of velocity/tier badges while keeping tier border and info toggle', () => {
+    const source = readFileSync(
+      new URL('../PitchSelectorWidget.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.doesNotMatch(source, /pitchSideContainer/);
+    assert.doesNotMatch(source, /chipTierPill/);
+    assert.doesNotMatch(source, /chipTierAccent/);
+    assert.doesNotMatch(source, /medalStyle\.bg/);
+    assert.match(source, /borderColor: medalStyle\.border/);
+    assert.match(source, /pitchInfoButton/);
+    assert.match(source, /PitchInfoPanel/);
+  });
+
+  it('resolves strategy recommended zones to specific Statcast target coordinates', () => {
+    assert.deepStrictEqual(resolveRecommendedTarget('lower_away'), { x: 0.55, z: 1.70 });
+    assert.deepStrictEqual(resolveRecommendedTarget('heart'), { x: 0, z: 2.5 });
+    assert.deepStrictEqual(resolveRecommendedTarget('chase-low'), { x: 0, z: 1.05 });
+    assert.equal(resolveRecommendedTarget(null), null);
+    assert.equal(resolveRecommendedTarget(''), null);
+    for (const zone of ['lower-in', 'lower-middle', 'lower-away']) {
+      const target = resolveRecommendedTarget(zone);
+      assert.ok(target);
+      assert.ok(target.z > 1.5 && target.z < 2.5, `${zone} should be in bottom half`);
+    }
+    const chaseLow = resolveRecommendedTarget('chase-low');
+    assert.ok(chaseLow && chaseLow.z < 1.5, 'chase-low should sit below the zone');
+  });
+
+  it('mirrors handedness-relative in/away targets for left-handed batters', () => {
+    assert.deepStrictEqual(resolveRecommendedTarget('lower_away', 'L'), { x: -0.55, z: 1.70 });
+    assert.deepStrictEqual(resolveRecommendedTarget('lower_in', 'L'), { x: 0.55, z: 1.70 });
+    assert.deepStrictEqual(resolveRecommendedTarget('lower_away', 'R'), { x: 0.55, z: 1.70 });
+    assert.deepStrictEqual(resolveRecommendedTarget('heart', 'L'), { x: 0, z: 2.5 });
+    assert.deepStrictEqual(resolveRecommendedTarget('chase_away', 'L'), { x: -1.05, z: 2.5 });
+  });
+
+  it('shows the recommended target only while the selector is in chips view', () => {
+    const screenSource = readFileSync(
+      new URL('../../../screens/BaseballSimScreen.tsx', import.meta.url),
+      'utf8',
+    );
+    const widgetSource = readFileSync(
+      new URL('../PitchSelectorWidget.tsx', import.meta.url),
+      'utf8',
+    );
+    const gridSource = readFileSync(
+      new URL('../StrikeZoneGridWidget.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.match(screenSource, /pitchSelectorViewMode === 'chips'/);
+    assert.match(screenSource, /resolveRecommendedTarget\(/);
+    assert.match(screenSource, /const resolvedBatterSide = resolveBatterSide\(/);
+    assert.match(screenSource, /recommendedTarget=\{recommendedTarget\}/);
+    assert.match(widgetSource, /onViewModeChange\?\.\(viewMode\)/);
+    assert.match(gridSource, /RecommendedTargetMarker/);
+    assert.match(gridSource, /RECOMMENDED_TARGET_SIZE/);
+  });
+
+  it('places the side pitch selector opposite the batter box for both handedness sides', () => {
+    const base = {
+      strikeZoneLeft: 400,
+      strikeZoneRight: 600,
+      screenWidth: 1000,
+      maxWidth: 240,
+      minWidth: 180,
+    };
+    const rightHanded = resolveSidePitchSelectorLayout({ ...base, batterSide: 'R' });
+    assert.equal(rightHanded.onLeft, false);
+    assert.equal(rightHanded.show, true);
+    assert.equal(rightHanded.left, 612);
+    assert.equal(rightHanded.width, 240);
+
+    const leftHanded = resolveSidePitchSelectorLayout({ ...base, batterSide: 'L' });
+    assert.equal(leftHanded.onLeft, true);
+    assert.equal(leftHanded.show, true);
+    assert.equal(leftHanded.left, 400 - 12 - leftHanded.width);
+    assert.equal(leftHanded.width, 240);
+
+    const narrowLeft = resolveSidePitchSelectorLayout({
+      ...base,
+      batterSide: 'L',
+      strikeZoneLeft: 150,
+      strikeZoneRight: 350,
+      screenWidth: 500,
+    });
+    assert.equal(narrowLeft.show, false);
+    assert.equal(narrowLeft.width, 126);
+  });
+
+  it('wires resolved batter handedness into side selector placement', () => {
+    const screenSource = readFileSync(
+      new URL('../../../screens/BaseballSimScreen.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.match(screenSource, /const resolvedBatterSide = resolveBatterSide\(/);
+    assert.match(screenSource, /resolveSidePitchSelectorLayout\(\{/);
+    assert.match(screenSource, /left: sidePitchSelectorLayout\.left/);
+  });
+
+  it('removes strategy summary and breathes green on the recommended pitch chip', () => {
+    const source = readFileSync(
+      new URL('../PitchSelectorWidget.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.doesNotMatch(source, /CollapsibleStrategySummary/);
+    assert.doesNotMatch(source, /StrategySummaryStrip/);
+    assert.doesNotMatch(source, /strategyIntent/);
+    assert.match(source, /recommendedPulse/);
+    assert.match(source, /recommendedPulseOverlay/);
+    assert.match(source, /#10B981/);
+    assert.match(source, /isRecommended &&/);
   });
 });

@@ -3,6 +3,13 @@
  * Pure state manager logic and transitions for PitchSelectorWidget.
  */
 
+import type { PitchArsenalItem } from '../../types/api';
+import { getZoneNominalTarget } from '../../services/gamedayMath';
+import {
+  calculateCombinedEffectiveCommand,
+  computeBaselineEffectiveness,
+} from '../../services/effectivenessModel';
+
 export const SIDE_PITCH_SELECTOR_PREVIOUS_WIDTH = 260;
 export const SIDE_PITCH_SELECTOR_MAX_WIDTH = Math.round(
   Math.round(SIDE_PITCH_SELECTOR_PREVIOUS_WIDTH * (1 - 0.33)) * 1.2,
@@ -199,4 +206,133 @@ export function formatPitchLevelBadge(rating: number): {
     level: Math.round(rating),
     tierLabel: getPitchMedalTier(rating),
   };
+}
+
+/**
+ * Resolves a strategy recommended_zone label to its specific nominal Statcast
+ * target. Zone labels are handedness-relative ("in"/"away" are relative to the
+ * batter), so left-handed batters mirror the horizontal coordinate.
+ */
+export function resolveRecommendedTarget(
+  zone: string | null | undefined,
+  batterSide: 'R' | 'L' = 'R',
+): { x: number; z: number } | null {
+  if (!zone) return null;
+  const normalized = String(zone).trim().toLowerCase().replace(/_/g, '-');
+  const nominal = getZoneNominalTarget(normalized);
+  if (!Number.isFinite(nominal.x) || !Number.isFinite(nominal.z)) return null;
+  return {
+    x: nominal.x === 0
+      ? 0
+      : batterSide === 'L'
+        ? -nominal.x
+        : nominal.x,
+    z: nominal.z,
+  };
+}
+
+export interface SidePitchSelectorLayoutInput {
+  batterSide: 'R' | 'L';
+  strikeZoneLeft: number;
+  strikeZoneRight: number;
+  screenWidth: number;
+  maxWidth: number;
+  minWidth: number;
+}
+
+export interface SidePitchSelectorLayout {
+  onLeft: boolean;
+  width: number;
+  left: number;
+  show: boolean;
+}
+
+/**
+ * Places the side pitch selector on the side opposite the batter's box:
+ * RHB (left box) -> selector on the right; LHB (right box) -> selector on the left.
+ */
+export function resolveSidePitchSelectorLayout(
+  input: SidePitchSelectorLayoutInput,
+): SidePitchSelectorLayout {
+  const onLeft = input.batterSide === 'L';
+  const availableWidth = onLeft
+    ? input.strikeZoneLeft - 24
+    : input.screenWidth - input.strikeZoneRight - 24;
+  const width = Math.max(0, Math.min(input.maxWidth, availableWidth));
+  const show = width >= input.minWidth;
+  const left = onLeft
+    ? Math.max(12, input.strikeZoneLeft - 12 - width)
+    : input.strikeZoneRight + 12;
+  return { onLeft, width, left, show };
+}
+
+export interface PitchInfoRow {
+  name: string;
+  shortName: string;
+  level: number;
+  tier: PitchMedalTier;
+  borderColor: string;
+  tierColor: string;
+  velocityDisplay: string;
+  breakRating: number;
+  breakDisplay: string;
+}
+
+/**
+ * Builds the info-panel rows using the same effective-command/tier math as
+ * the arsenal chip border colors, so the info button always matches the chip.
+ */
+export function buildPitchInfoRows(
+  arsenal: PitchArsenalItem[] | null | undefined,
+  options: {
+    pitchEffectiveness?: Record<string, number>;
+    confidencePct?: number;
+    pitcherControl?: number;
+  } = {},
+): PitchInfoRow[] {
+  const confidence = options.confidencePct ?? 50;
+  const fallbackControl = options.pitcherControl ?? 75;
+
+  return (arsenal ?? []).map((item) => {
+    const effectiveness =
+      options.pitchEffectiveness?.[item.name] ??
+      computeBaselineEffectiveness(
+        item.velocity_mph ?? 93,
+        item.break_rating ?? 75,
+        item.spin_rpm ?? 2400,
+        item.control_rating ?? 75,
+      );
+    const baseCmd = item.command ?? item.control_rating ?? fallbackControl;
+    const effCmd = calculateCombinedEffectiveCommand(
+      baseCmd,
+      confidence,
+      effectiveness,
+      item.id || item.name,
+    );
+    const tier = getPitchMedalTier(effCmd);
+    const medal = PITCH_MEDAL_PALETTE[tier];
+    const velocityDisplay = resolvePitchMenuBadge(item).value;
+    const breakRating = Math.round(item.break_rating ?? 0);
+    const hb = item.horizontal_break_in;
+    const ivb = item.induced_vertical_break_in;
+    const movement =
+      typeof hb === 'number' && typeof ivb === 'number'
+        ? `HB ${hb >= 0 ? '+' : ''}${hb.toFixed(1)}" / IVB ${ivb >= 0 ? '+' : ''}${ivb.toFixed(1)}"`
+        : '';
+    const breakDisplay = movement
+      ? `${breakRating} (${movement})`
+      : `${breakRating}`;
+
+    return {
+      name: item.name,
+      shortName: formatShortPitchName(item.name),
+      level: Math.round(effCmd),
+      tier,
+      borderColor: medal.border,
+      tierColor: medal.text,
+      velocityDisplay,
+      breakRating,
+      breakDisplay,
+    };
+  });
 }
