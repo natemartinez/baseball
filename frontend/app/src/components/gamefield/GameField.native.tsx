@@ -29,6 +29,7 @@ export const GameField = React.memo(function GameField({
   batterSide,
   cpuSwingPlan,
   onBattingSwingSubmit,
+  pitchPreview,
   battingUniform,
   fieldingUniform,
 }: GameFieldProps) {
@@ -61,6 +62,7 @@ export const GameField = React.memo(function GameField({
           batterSide={batterSide}
           cpuSwingPlan={cpuSwingPlan}
           onBattingSwingSubmit={onBattingSwingSubmit}
+          pitchPreview={pitchPreview}
           battingUniform={battingUniform}
           fieldingUniform={fieldingUniform}
         />

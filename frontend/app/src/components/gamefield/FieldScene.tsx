@@ -23,7 +23,9 @@ import { BattingLayer } from './BattingLayer';
 import { computePitchCompletionS } from './battingMath';
 import { FielderLayer } from './FielderLayer';
 import { FoulPoles } from './FoulPoles';
+import { PitchTrailPreview } from './PitchTrailPreview';
 import { PitchVisualizer } from './PitchVisualizer';
+import type { PitchTrailPreviewInput } from './pitchTrailProfile';
 import type { TeamUniform } from './teamUniforms';
 import { Skybox } from './Skybox';
 import { WallDistanceMarkers } from './WallDistanceMarkers';
@@ -81,6 +83,7 @@ export function FieldScene({
   batterSide,
   cpuSwingPlan,
   onBattingSwingSubmit,
+  pitchPreview,
   battingUniform,
   fieldingUniform,
 }: {
@@ -98,6 +101,7 @@ export function FieldScene({
   batterSide?: 'L' | 'R';
   cpuSwingPlan?: CpuSwingPlan | null;
   onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
+  pitchPreview?: PitchTrailPreviewInput | null;
   battingUniform?: TeamUniform;
   fieldingUniform?: TeamUniform;
 }) {
@@ -326,6 +330,12 @@ export function FieldScene({
         showBat={cameraMode === 'PITCH'}
         uniform={battingUniform}
       />
+
+      {pitchPreview &&
+        cameraMode === 'PITCH' &&
+        controlMode === 'PITCHING' &&
+        pitchPhase === 'IDLE' &&
+        !activePitch && <PitchTrailPreview preview={pitchPreview} />}
 
       {activePitch && (
         <PitchVisualizer

@@ -74,13 +74,13 @@ import {
   resolveHorizontalBreakInches,
   type PitcherHand,
 } from '../services/pitchTrajectory';
+import type { PitchTrailPreviewInput } from '../components/gamefield/pitchTrailProfile';
+import { resolvePitcherThrowingShoulder } from '../components/gamefield/pitcherRelease';
 import { resolveTeamUniform } from '../components/gamefield/teamUniforms';
 import { Colors } from '../theme/colors';
 
 import { isValidBattedBallTrace } from '../services/battedBallValidation';
 export { isValidBattedBallTrace };
-
-const DEFAULT_RELEASE_EXTENSION: [number, number, number] = [-1.5, 6.0, -59.5];
 
 const RESULT_CAMERA_HOLD_MS = 1600;
 const SHOW_DEBUG_TOOLS =
@@ -391,14 +391,9 @@ export function BaseballSimScreen() {
     const speedMph = execution.releaseSpeedMph ?? pitch.velocity_mph;
     const flightTime = speedMph > 0 ? 59.5 / (speedMph * 1.4667) : 0.414;
 
-    // Packet release uses [x, depth, height]; the 3D scene uses
-    // [x, height, -depth].
-    const livePitcherRelease = gameState?.current_pitcher?.release_point_ft;
-    const release: [number, number, number] = packet?.release
-      ? [packet.release.x, packet.release.z, -packet.release.y]
-      : livePitcherRelease
-        ? [livePitcherRelease.x, livePitcherRelease.z, -livePitcherRelease.y]
-        : DEFAULT_RELEASE_EXTENSION;
+    // The rendered pitch starts on the pitcher model's throwing shoulder so
+    // the live ball and selected-pitch preview share the same origin.
+    const release = resolvePitcherThrowingShoulder(pitcherHand);
 
     pitchSequence.current += 1;
     setActivePitch({
@@ -759,6 +754,23 @@ export function BaseballSimScreen() {
   );
   const isGameOver = Boolean(gameState?.game_over);
 
+  const previewPitcherHand: PitcherHand = currentPitcher?.throws === 'L' ? 'L' : 'R';
+  const previewRelease = resolvePitcherThrowingShoulder(previewPitcherHand);
+  const pitchPreview: PitchTrailPreviewInput | null =
+    selectedPitchItem &&
+    currentPitcher &&
+    controlMode === 'PITCHING' &&
+    pitchPhase === 'IDLE' &&
+    !isGameOver &&
+    !isPitching
+      ? {
+          pitch: selectedPitchItem,
+          pitcherHand: previewPitcherHand,
+          release: previewRelease,
+          target: { x: gloveTarget.x, z: gloveTarget.z },
+          effectiveness: activeEffectiveness,
+        }
+      : null;
   const homeTeamName = gameState?.home_team ?? 'New York Mets';
   const awayTeamName = gameState?.away_team ?? 'New York Yankees';
   const isHomeBatting = gameState?.top_bottom === 'BOT';
@@ -814,6 +826,7 @@ export function BaseballSimScreen() {
         batterSide={resolvedBatterSide}
         cpuSwingPlan={pendingThrow?.cpu_swing_plan}
         onBattingSwingSubmit={handleBattingSwingSubmit}
+        pitchPreview={pitchPreview}
         battingUniform={battingUniform}
         fieldingUniform={fieldingUniform}
       />
