@@ -10,6 +10,9 @@ import {
   StyleSheet,
 } from 'react-native';
 
+/** Default font-size multiplier for pitch buttons/chips (+33%). */
+const PITCH_BUTTON_FONT_SCALE = 1.33;
+
 /** Target charging sweet spot in milliseconds. */
 const TARGET_SWEET_SPOT_MS = 1000.0;
 /** Max charging hold duration before auto-release. */
@@ -25,7 +28,6 @@ import { Colors } from '../../theme/colors';
 import { PITCH_NAME_FONT } from '../../theme/fonts';
 import { evaluateChargingTiming } from '../../services/gamedayMath';
 import {
-  buildPitchInfoRows,
   formatShortPitchName,
   getPitchMedalStyle,
   type PitchInfoRow,
@@ -96,7 +98,7 @@ interface PitcherMetersSectionProps {
   layout?: 'horizontal' | 'vertical';
 }
 
-function PitcherMetersSection({
+export function PitcherMetersSection({
   staminaPct,
   confidencePct,
   layout = 'horizontal',
@@ -111,7 +113,7 @@ function PitcherMetersSection({
     <View style={isVertical ? styles.metersColumn : styles.metersRow}>
       {/* Stamina Meter */}
       <View
-        style={styles.meterContainer}
+        style={[styles.meterContainer, !isVertical && styles.meterContainerRow]}
         accessibilityRole="progressbar"
         accessibilityLabel="Pitcher stamina"
         accessibilityValue={{ min: 0, max: 100, now: Math.round(clampedStamina) }}
@@ -134,7 +136,7 @@ function PitcherMetersSection({
 
       {/* Confidence Meter (Mental) */}
       <View
-        style={styles.meterContainer}
+        style={[styles.meterContainer, !isVertical && styles.meterContainerRow]}
         accessibilityRole="progressbar"
         accessibilityLabel="Pitcher confidence"
         accessibilityValue={{ min: 0, max: 100, now: Math.round(clampedConfidence) }}
@@ -193,7 +195,6 @@ function PitchSelectorWidgetComponent({
   const [viewMode, setViewMode] = useState<WidgetViewMode>(() =>
     resolveInitialWidgetViewMode(selectedPitchName, pitchNames)
   );
-  const [showPitchInfo, setShowPitchInfo] = useState(false);
 
   useEffect(() => {
     onViewModeChange?.(viewMode);
@@ -346,16 +347,6 @@ function PitchSelectorWidgetComponent({
   }, [pitcher.arsenal, selectedPitchName, pitchEffectiveness, onChargingProgress, onThrowPitch]);
 
   const pitcherControl = pitcher.control ?? 75;
-  const pitchInfoRows = useMemo(
-    () =>
-      buildPitchInfoRows(pitcher.arsenal, {
-        pitchEffectiveness,
-        confidencePct,
-        pitcherControl,
-      }),
-    [pitcher.arsenal, pitchEffectiveness, confidencePct, pitcherControl],
-  );
-
   const chips = useMemo(() => {
     return (pitcher.arsenal ?? []).map((item) => {
       const itemEff =
@@ -430,36 +421,6 @@ function PitchSelectorWidgetComponent({
 
   return (
     <View style={[styles.container, isVertical && styles.containerVertical]}>
-
-      {/* Info toggle pinned to the top-right of the pitch menu */}
-      <View style={styles.pitchInfoHeaderRow}>
-        <TouchableOpacity
-          onPress={() => setShowPitchInfo((shown) => !shown)}
-          activeOpacity={0.75}
-          style={[
-            styles.pitchInfoButton,
-            showPitchInfo && styles.pitchInfoButtonActive,
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel={showPitchInfo ? 'Hide pitch info' : 'Show pitch info'}
-          accessibilityState={{ expanded: showPitchInfo }}
-        >
-          <Text style={styles.pitchInfoButtonText}>{showPitchInfo ? '×' : 'i'}</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Stamina & Confidence Status Bars Above the Pitches */}
-      <PitcherMetersSection
-        staminaPct={staminaPct}
-        confidencePct={confidencePct}
-        layout={layout}
-      />
-
-      {/* Pitches and pitch info are mutually exclusive views */}
-      {showPitchInfo ? (
-        <PitchInfoPanel rows={pitchInfoRows} />
-      ) : (
-        <>
           {/* Animated view switch container */}
           <Animated.View
             style={[
@@ -525,8 +486,6 @@ function PitchSelectorWidgetComponent({
               )
             )}
           </Animated.View>
-        </>
-      )}
     </View>
   );
 }
@@ -555,7 +514,7 @@ export const PitchSelectorWidget = React.memo(
   },
 );
 
-function PitchInfoPanel({ rows }: { rows: PitchInfoRow[] }) {
+export function PitchInfoPanel({ rows }: { rows: PitchInfoRow[] }) {
   if (rows.length === 0) return null;
   return (
     <View style={styles.pitchInfoPanel} accessibilityLabel="Pitch info">
@@ -799,12 +758,12 @@ const ArsenalChip = React.memo(function ArsenalChip({
 
       {/* Pitch Name */}
       <View style={styles.chipNameVeloRow}>
-        {isSelected && <View style={styles.arsenalDot} />}
+        <View style={styles.pitchNameCircle} />
         <Text
           style={[
             styles.arsenalName,
             {
-              fontWeight: isSelected ? '700' : '600',
+              fontWeight: '600',
               color: isSelected ? '#FFF' : Colors.textPrimary,
             },
           ]}
@@ -833,45 +792,17 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 14,
     gap: 10,
-    borderWidth: 1,
-    borderColor: Colors.borderPrimary,
   },
   containerVertical: {
     padding: 10,
     gap: 8,
-    backgroundColor: 'rgba(10, 18, 28, 0.92)',
-  },
-  pitchInfoHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    marginBottom: -4,
-  },
-  pitchInfoButton: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.28)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
-  },
-  pitchInfoButtonActive: {
-    borderColor: '#67E8F9',
-    backgroundColor: 'rgba(103, 232, 249, 0.16)',
-  },
-  pitchInfoButtonText: {
-    fontSize: 12,
-    fontWeight: '900',
-    color: Colors.textPrimary,
-    lineHeight: 14,
+    backgroundColor: 'transparent',
   },
   pitchInfoPanel: {
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.14)',
     borderRadius: 8,
-    backgroundColor: 'rgba(10, 18, 28, 0.88)',
+    backgroundColor: 'transparent',
     paddingHorizontal: 8,
     paddingVertical: 6,
     gap: 6,
@@ -938,13 +869,16 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   metersColumn: {
-    gap: 6,
+    width: '100%',
+    gap: 16,
     paddingVertical: 2,
     marginBottom: 4,
   },
   meterContainer: {
+    gap: 4,
+  },
+  meterContainerRow: {
     flex: 1,
-    gap: 3,
   },
   meterLabelRow: {
     flexDirection: 'row',
@@ -966,7 +900,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   meterTrack: {
-    height: 5,
+    height: 6,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderRadius: 3,
     overflow: 'hidden',
@@ -1027,13 +961,13 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   throwButtonText: {
-    fontSize: 13,
+    fontSize: 13 * PITCH_BUTTON_FONT_SCALE,
     fontWeight: '900',
     color: '#FFF',
     letterSpacing: 1.0,
   },
   throwButtonSubtext: {
-    fontSize: 9,
+    fontSize: 9 * PITCH_BUTTON_FONT_SCALE,
     fontWeight: '700',
     color: Colors.textMuted,
     letterSpacing: 0.4,
@@ -1051,11 +985,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
     alignItems: 'center',
-    minWidth: 132,
+    minWidth: 99,
     gap: 3,
   },
   arsenalChipVertical: {
-    width: '100%',
+    width: '75%',
+    alignSelf: 'center',
     minWidth: 0,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -1089,21 +1024,23 @@ const styles = StyleSheet.create({
     width: '100%',
     minWidth: 0,
   },
-  arsenalDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: Colors.yellow,
+  pitchNameCircle: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2.5,
+    borderColor: Colors.textSecondary,
+    backgroundColor: 'transparent',
     flexShrink: 0,
   },
   arsenalName: {
-    fontSize: 12,
+    fontSize: 12 * PITCH_BUTTON_FONT_SCALE,
     textAlign: 'center',
     fontFamily: PITCH_NAME_FONT,
     flexShrink: 1,
   },
   arsenalVelo: {
-    fontSize: 10.5,
+    fontSize: 10.5 * PITCH_BUTTON_FONT_SCALE,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
@@ -1119,7 +1056,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   gradeBannerText: {
-    fontSize: 8,
+    fontSize: 8 * PITCH_BUTTON_FONT_SCALE,
     fontWeight: '800',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
@@ -1181,7 +1118,7 @@ const styles = StyleSheet.create({
     opacity: 0.45,
   },
   changePitchButtonText: {
-    fontSize: 9,
+    fontSize: 9 * PITCH_BUTTON_FONT_SCALE,
     fontWeight: '800',
     color: '#93C5FD',
     letterSpacing: 0.5,

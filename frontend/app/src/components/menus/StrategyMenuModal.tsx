@@ -6,18 +6,17 @@ import { StrikeZoneGridWidget } from '../hud/StrikeZoneGridWidget';
 import { getZoneNominalTarget } from '../../services/gamedayMath';
 import { Colors } from '../../theme/colors';
 
+interface StrategyPanelProps {
+  embedded?: boolean;
+  onClose?: () => void;
+}
+
 /**
- * StrategyMenuModal — Overlay menu that hosts the AI Strategy & Pitch Decider.
- *
- * Visibility is controlled by the store's isStrategyMenuOpen / toggleStrategyMenu
- * (mirrors the GamedayDevMenuModal pattern). The current batter's strike zone is
- * shown at the top; when no strategy intent is available the modal shows an empty
- * state instead of the decider widget.
+ * AI Strategy & Pitch Decider content shared by the standalone modal and the
+ * grouped Settings & Controls Analytics tab.
  */
-export function StrategyMenuModal() {
+export function StrategyPanel({ embedded = false, onClose }: StrategyPanelProps) {
   const {
-    isStrategyMenuOpen,
-    toggleStrategyMenu,
     gameState,
     selectedPitchName,
     setSelectedPitchName,
@@ -45,6 +44,80 @@ export function StrategyMenuModal() {
   const gloveTarget = customTargetCoords ?? { x: defaultGlove.x, z: defaultGlove.z };
 
   return (
+    <View style={[styles.panel, embedded && styles.panelEmbedded]}>
+      {!embedded && (
+        <View style={styles.headerRow}>
+          <View style={styles.headerLeft}>
+            <View style={styles.radarDot} />
+            <Text style={styles.title}>STRATEGY MENU</Text>
+          </View>
+          {onClose && (
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeBtn}
+              accessibilityLabel="Close strategy menu"
+            >
+              <Text style={styles.closeBtnText}>✕ CLOSE</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={styles.bodyContent}
+        showsVerticalScrollIndicator={false}
+        nestedScrollEnabled
+      >
+        {/* Current batter's strike zone */}
+        {currentBatter && (
+          <StrikeZoneGridWidget
+            selectedZone={selectedTargetZone ?? ''}
+            onSelectZone={setSelectedTargetZone}
+            currentBatter={currentBatter}
+            latestPitch={latestPitch ?? pitchFeed[0]}
+            atBatPitches={currentAtBatPitches}
+            gloveTarget={gloveTarget}
+            commandRating={commandRating}
+            onSetGloveTarget={setGloveTarget}
+            variant="selector"
+            showPitchRadius={pitchRadiusVisible}
+          />
+        )}
+
+        {strategyIntent ? (
+          <StrategyDeciderWidget
+            strategyIntent={strategyIntent}
+            selectedPitchName={selectedPitchName}
+            onSelectPitchName={(name) => {
+              setSelectedPitchName(name);
+              setPitchRadiusVisible(true);
+            }}
+          />
+        ) : (
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyText}>
+              No strategy available. Load the game or press Reset to initialize.
+            </Text>
+          </View>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+/**
+ * StrategyMenuModal — Overlay menu that hosts the AI Strategy & Pitch Decider.
+ *
+ * Visibility is controlled by the store's isStrategyMenuOpen / toggleStrategyMenu
+ * (mirrors the GamedayDevMenuModal pattern). The current batter's strike zone is
+ * shown at the top; when no strategy intent is available the modal shows an empty
+ * state instead of the decider widget.
+ */
+export function StrategyMenuModal() {
+  const { isStrategyMenuOpen, toggleStrategyMenu } = useGameStore();
+
+  return (
     <Modal
       visible={isStrategyMenuOpen}
       transparent
@@ -57,58 +130,7 @@ export function StrategyMenuModal() {
         onPress={() => toggleStrategyMenu(false)}
       >
         <TouchableOpacity activeOpacity={1} style={styles.dialog}>
-          <View style={styles.headerRow}>
-            <View style={styles.headerLeft}>
-              <View style={styles.radarDot} />
-              <Text style={styles.title}>STRATEGY MENU</Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => toggleStrategyMenu(false)}
-              style={styles.closeBtn}
-              accessibilityLabel="Close strategy menu"
-            >
-              <Text style={styles.closeBtnText}>✕ CLOSE</Text>
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView
-            style={styles.body}
-            contentContainerStyle={styles.bodyContent}
-            showsVerticalScrollIndicator={false}
-          >
-            {/* Current batter's strike zone */}
-            {currentBatter && (
-              <StrikeZoneGridWidget
-                selectedZone={selectedTargetZone ?? ''}
-                onSelectZone={setSelectedTargetZone}
-                currentBatter={currentBatter}
-                latestPitch={latestPitch ?? pitchFeed[0]}
-                atBatPitches={currentAtBatPitches}
-                gloveTarget={gloveTarget}
-                commandRating={commandRating}
-                onSetGloveTarget={setGloveTarget}
-                variant="selector"
-                showPitchRadius={pitchRadiusVisible}
-              />
-            )}
-
-            {strategyIntent ? (
-              <StrategyDeciderWidget
-                strategyIntent={strategyIntent}
-                selectedPitchName={selectedPitchName}
-                onSelectPitchName={(name) => {
-                  setSelectedPitchName(name);
-                  setPitchRadiusVisible(true);
-                }}
-              />
-            ) : (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyText}>
-                  No strategy available. Load the game or press Reset to initialize.
-                </Text>
-              </View>
-            )}
-          </ScrollView>
+          <StrategyPanel onClose={() => toggleStrategyMenu(false)} />
         </TouchableOpacity>
       </TouchableOpacity>
     </Modal>
@@ -135,6 +157,12 @@ const styles = StyleSheet.create({
     gap: 10,
     borderWidth: 1,
     borderColor: Colors.borderPrimary,
+  },
+  panel: {
+    gap: 10,
+  },
+  panelEmbedded: {
+    flexShrink: 1,
   },
   headerRow: {
     flexDirection: 'row',

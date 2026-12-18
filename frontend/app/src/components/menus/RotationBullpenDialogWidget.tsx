@@ -10,6 +10,13 @@ import {
 import type { TeamRotation, PlayerSummary } from '../../types/api';
 import { Colors } from '../../theme/colors';
 
+interface RotationBullpenPanelProps {
+  rotations: TeamRotation[];
+  onSwapRotation: (teamId: number, pos1: number, pos2: number) => void;
+  onDismiss?: () => void;
+  embedded?: boolean;
+}
+
 interface RotationBullpenDialogWidgetProps {
   rotations: TeamRotation[];
   visible: boolean;
@@ -18,16 +25,15 @@ interface RotationBullpenDialogWidgetProps {
 }
 
 /**
- * Rotation & Bullpen Management Dialog
- * Visualizes each team's starting rotation (with order-swap support backed by
- * POST /api/swap_rotation) and the bullpen depth chart.
+ * Rotation & bullpen content shared by the standalone modal and the grouped
+ * Settings & Controls Roster tab.
  */
-export function RotationBullpenDialogWidget({
+export function RotationBullpenPanel({
   rotations,
-  visible,
   onSwapRotation,
   onDismiss,
-}: RotationBullpenDialogWidgetProps) {
+  embedded = false,
+}: RotationBullpenPanelProps) {
   const [selectedTeamTab, setSelectedTeamTab] = useState(0);
   const [selectedFirstPos, setSelectedFirstPos] = useState<number | null>(null);
   const [selectedSecondPos, setSelectedSecondPos] = useState<number | null>(null);
@@ -69,7 +75,7 @@ export function RotationBullpenDialogWidget({
   function handleDismiss() {
     setSelectedFirstPos(null);
     setSelectedSecondPos(null);
-    onDismiss();
+    if (onDismiss) onDismiss();
   }
 
   const swapReady = canSwap && selectedFirstPos !== null && selectedSecondPos !== null;
@@ -82,92 +88,124 @@ export function RotationBullpenDialogWidget({
         : 'Tap two starters to reorder the rotation';
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleDismiss}>
-      <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={handleDismiss}>
-        <TouchableOpacity activeOpacity={1} style={styles.dialog}>
+    <View style={[styles.panel, embedded && styles.panelEmbedded]}>
+      {!embedded && (
+        <>
           <Text style={styles.title}>ROTATION & BULLPEN</Text>
           <Text style={styles.subtitle}>
             Tap two starters to reorder (POST /api/swap_rotation)
           </Text>
+        </>
+      )}
 
-          {/* Team tabs */}
-          <View style={styles.tabRow}>
-            {rotations.map((rotation, idx) => (
-              <TouchableOpacity
-                key={rotation.team_id}
-                onPress={() => handleTabChange(idx)}
-                style={[styles.tab, selectedTeamTab === idx && styles.tabActive]}
-              >
-                <Text style={[styles.tabText, selectedTeamTab === idx && styles.tabTextActive]}>
-                  {rotation.team_name}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+      {/* Team tabs */}
+      <View style={styles.tabRow}>
+        {rotations.map((rotation, idx) => (
+          <TouchableOpacity
+            key={rotation.team_id}
+            onPress={() => handleTabChange(idx)}
+            style={[styles.tab, selectedTeamTab === idx && styles.tabActive]}
+          >
+            <Text style={[styles.tabText, selectedTeamTab === idx && styles.tabTextActive]}>
+              {rotation.team_name}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
 
-          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
-            {activeRotation ? (
-              <>
-                <Text style={styles.sectionLabel}>STARTING ROTATION</Text>
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={styles.bodyContent}
+        nestedScrollEnabled
+      >
+        {activeRotation ? (
+          <>
+            <Text style={styles.sectionLabel}>STARTING ROTATION</Text>
 
-                <View style={styles.hintPill}>
-                  <Text style={[styles.hintText, swapReady && { color: Colors.amberLight }]}>
-                    {swapHint}
-                  </Text>
-                </View>
+            <View style={styles.hintPill}>
+              <Text style={[styles.hintText, swapReady && { color: Colors.amberLight }]}>
+                {swapHint}
+              </Text>
+            </View>
 
-                {activeRotation.starters.map((pitcher, idx) => {
-                  const pos = idx + 1;
-                  const isHighlighted = selectedFirstPos === pos || selectedSecondPos === pos;
-                  return (
-                    <PitcherRow
-                      key={`sp-${pitcher.id}-${idx}`}
-                      pitcher={pitcher}
-                      badge={`SP${pos}`}
-                      badgeColor={isHighlighted ? Colors.blue : Colors.metsBlue}
-                      highlighted={isHighlighted}
-                      onPress={() => handleStarterTap(pos)}
-                    />
-                  );
-                })}
+            {activeRotation.starters.map((pitcher, idx) => {
+              const pos = idx + 1;
+              const isHighlighted = selectedFirstPos === pos || selectedSecondPos === pos;
+              return (
+                <PitcherRow
+                  key={`sp-${pitcher.id}-${idx}`}
+                  pitcher={pitcher}
+                  badge={`SP${pos}`}
+                  badgeColor={isHighlighted ? Colors.blue : Colors.metsBlue}
+                  highlighted={isHighlighted}
+                  onPress={() => handleStarterTap(pos)}
+                />
+              );
+            })}
 
-                <Text style={[styles.sectionLabel, styles.bullpenLabel]}>BULLPEN</Text>
-                {activeRotation.bullpen && activeRotation.bullpen.length > 0 ? (
-                  activeRotation.bullpen.map((pitcher, idx) => (
-                    <PitcherRow
-                      key={`rp-${pitcher.id}-${idx}`}
-                      pitcher={pitcher}
-                      badge={pitcher.position}
-                      badgeColor={Colors.amber}
-                      highlighted={false}
-                    />
-                  ))
-                ) : (
-                  <View style={styles.emptyBullpen}>
-                    <Text style={styles.emptyBullpenText}>No bullpen data available.</Text>
-                  </View>
-                )}
-              </>
+            <Text style={[styles.sectionLabel, styles.bullpenLabel]}>BULLPEN</Text>
+            {activeRotation.bullpen && activeRotation.bullpen.length > 0 ? (
+              activeRotation.bullpen.map((pitcher, idx) => (
+                <PitcherRow
+                  key={`rp-${pitcher.id}-${idx}`}
+                  pitcher={pitcher}
+                  badge={pitcher.position}
+                  badgeColor={Colors.amber}
+                  highlighted={false}
+                />
+              ))
             ) : (
               <View style={styles.emptyBullpen}>
-                <Text style={styles.emptyBullpenText}>No rotation data available.</Text>
+                <Text style={styles.emptyBullpenText}>No bullpen data available.</Text>
               </View>
             )}
-          </ScrollView>
-
-          {/* Buttons */}
-          <View style={styles.buttonRow}>
-            <TouchableOpacity onPress={handleDismiss} style={styles.cancelBtn}>
-              <Text style={styles.cancelText}>Close</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={handleConfirmSwap}
-              disabled={!swapReady}
-              style={[styles.confirmBtn, !swapReady && styles.confirmBtnDisabled]}
-            >
-              <Text style={styles.confirmText}>Confirm Swap</Text>
-            </TouchableOpacity>
+          </>
+        ) : (
+          <View style={styles.emptyBullpen}>
+            <Text style={styles.emptyBullpenText}>No rotation data available.</Text>
           </View>
+        )}
+      </ScrollView>
+
+      {/* Buttons */}
+      <View style={styles.buttonRow}>
+        {onDismiss && !embedded && (
+          <TouchableOpacity onPress={handleDismiss} style={styles.cancelBtn}>
+            <Text style={styles.cancelText}>Close</Text>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity
+          onPress={handleConfirmSwap}
+          disabled={!swapReady}
+          style={[styles.confirmBtn, !swapReady && styles.confirmBtnDisabled]}
+        >
+          <Text style={styles.confirmText}>Confirm Swap</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Rotation & Bullpen Management Dialog
+ * Visualizes each team's starting rotation (with order-swap support backed by
+ * POST /api/swap_rotation) and the bullpen depth chart.
+ */
+export function RotationBullpenDialogWidget({
+  rotations,
+  visible,
+  onSwapRotation,
+  onDismiss,
+}: RotationBullpenDialogWidgetProps) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss}>
+      <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={onDismiss}>
+        <TouchableOpacity activeOpacity={1} style={styles.dialog}>
+          <RotationBullpenPanel
+            rotations={rotations}
+            onSwapRotation={onSwapRotation}
+            onDismiss={onDismiss}
+          />
         </TouchableOpacity>
       </TouchableOpacity>
     </Modal>
@@ -245,6 +283,8 @@ function PitcherRow({
 const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center', padding: 16 },
   dialog: { backgroundColor: Colors.bgSurface, borderRadius: 16, width: '100%', maxWidth: 480, maxHeight: '88%', padding: 16, gap: 10 },
+  panel: { gap: 10 },
+  panelEmbedded: { flexShrink: 1 },
   title: { fontSize: 16, fontWeight: '900', color: '#FFF' },
   subtitle: { fontSize: 11, color: Colors.textSecondary },
   tabRow: { flexDirection: 'row', backgroundColor: Colors.bgInput, borderRadius: 8, overflow: 'hidden' },

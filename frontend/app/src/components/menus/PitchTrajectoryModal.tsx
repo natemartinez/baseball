@@ -11,6 +11,61 @@ import { useGameStore } from '../../store/gameStore';
 import { PitchTrajectoryWidget } from './PitchTrajectoryWidget';
 import { Colors } from '../../theme/colors';
 
+interface TrajectoryPanelProps {
+  embedded?: boolean;
+  onClose?: () => void;
+}
+
+/**
+ * 3D pitch trajectory content shared by the standalone modal and the grouped
+ * Settings & Controls Analytics tab.
+ */
+export function TrajectoryPanel({ embedded = false, onClose }: TrajectoryPanelProps) {
+  const { latestPitch, gameState } = useGameStore();
+  const [replayToken, setReplayToken] = useState(0);
+  const { width } = useWindowDimensions();
+  const availableWidth = embedded ? width - 96 : width - 80;
+  const chartWidth = Math.min(360, Math.max(240, availableWidth));
+
+  return (
+    <View style={[styles.panel, embedded && styles.panelEmbedded]}>
+      {!embedded && (
+        <View style={styles.headerRow}>
+          <View style={styles.headerLeft}>
+            <View style={styles.dot} />
+            <Text style={styles.title}>PITCH TRAJECTORY</Text>
+          </View>
+          {onClose && (
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeBtn}
+              accessibilityLabel="Close pitch trajectory"
+            >
+              <Text style={styles.closeBtnText}>✕ CLOSE</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      <PitchTrajectoryWidget
+        pitch={latestPitch}
+        throws={gameState?.current_pitcher?.throws ?? 'R'}
+        width={chartWidth}
+        replayToken={replayToken}
+      />
+
+      <TouchableOpacity
+        onPress={() => setReplayToken((t) => t + 1)}
+        disabled={!latestPitch}
+        activeOpacity={0.8}
+        style={[styles.replayBtn, !latestPitch && styles.replayBtnDisabled]}
+      >
+        <Text style={styles.replayBtnText}>REPLAY PITCH</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 /**
  * PitchTrajectoryModal — Full page hosting the 3D pitch-path viewer.
  *
@@ -19,11 +74,7 @@ import { Colors } from '../../theme/colors';
  * pitch.
  */
 export function PitchTrajectoryModal() {
-  const { isTrajectoryOpen, toggleTrajectory, latestPitch, gameState } =
-    useGameStore();
-  const [replayToken, setReplayToken] = useState(0);
-  const { width } = useWindowDimensions();
-  const chartWidth = Math.min(360, Math.max(260, width - 80));
+  const { isTrajectoryOpen, toggleTrajectory } = useGameStore();
 
   function close() {
     toggleTrajectory(false);
@@ -38,35 +89,7 @@ export function PitchTrajectoryModal() {
     >
       <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={close}>
         <TouchableOpacity activeOpacity={1} style={styles.dialog}>
-          <View style={styles.headerRow}>
-            <View style={styles.headerLeft}>
-              <View style={styles.dot} />
-              <Text style={styles.title}>PITCH TRAJECTORY</Text>
-            </View>
-            <TouchableOpacity
-              onPress={close}
-              style={styles.closeBtn}
-              accessibilityLabel="Close pitch trajectory"
-            >
-              <Text style={styles.closeBtnText}>✕ CLOSE</Text>
-            </TouchableOpacity>
-          </View>
-
-          <PitchTrajectoryWidget
-            pitch={latestPitch}
-            throws={gameState?.current_pitcher?.throws ?? 'R'}
-            width={chartWidth}
-            replayToken={replayToken}
-          />
-
-          <TouchableOpacity
-            onPress={() => setReplayToken((t) => t + 1)}
-            disabled={!latestPitch}
-            activeOpacity={0.8}
-            style={[styles.replayBtn, !latestPitch && styles.replayBtnDisabled]}
-          >
-            <Text style={styles.replayBtnText}>REPLAY PITCH</Text>
-          </TouchableOpacity>
+          <TrajectoryPanel onClose={close} />
         </TouchableOpacity>
       </TouchableOpacity>
     </Modal>
@@ -91,6 +114,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.borderPrimary,
     alignItems: 'center',
+  },
+  panel: {
+    width: '100%',
+    alignItems: 'center',
+    gap: 12,
+  },
+  panelEmbedded: {
+    flexShrink: 1,
   },
   headerRow: {
     width: '100%',

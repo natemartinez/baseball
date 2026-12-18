@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Platform, useWindowDimensions } from 'react-native';
 import Svg, { Polygon } from 'react-native-svg';
 import { PLAYER_NAME_FONT } from '../../theme/fonts';
 import type { GameState, TeamLineup } from '../../types/api';
@@ -7,6 +7,11 @@ import {
   formatMatchupPlayerInfo,
   type FormattedMatchupPlayerInfo,
 } from './scorebugMatchupState';
+import {
+  SCOREBUG_DESKTOP_SCALE,
+  isDesktopScorebug,
+  scorebugScaledSize,
+} from './scorebugScale';
 
 export { formatMatchupPlayerInfo, type FormattedMatchupPlayerInfo };
 
@@ -74,6 +79,15 @@ export function ScorebugWidget({
   lineups = [],
   onOpenPlayerCard,
 }: ScorebugWidgetProps) {
+  const { width: viewportWidth } = useWindowDimensions();
+  const desktopScale = isDesktopScorebug(Platform.OS, viewportWidth);
+  const scaledCard = scorebugScaledSize(160, 110);
+  const desktopFrameStyle = desktopScale
+    ? {
+        marginRight: 6 + (scaledCard.width - 160),
+        marginBottom: scaledCard.height - 110,
+      }
+    : null;
 
   // ─── Extract Game State Data with Safe Fallbacks ────────────────────────────
 
@@ -145,7 +159,13 @@ export function ScorebugWidget({
   return (
     <View style={styles.scorebugWrap}>
       {/* ── Main Scorebug Card ── */}
-      <View style={styles.scorebugCardWithToggle}>
+      <View style={[styles.scorebugCardWithToggle, desktopFrameStyle]}>
+        <View
+          style={[
+            styles.scorebugCardScale,
+            desktopScale && styles.scorebugCardScaleDesktop,
+          ]}
+        >
         <View style={styles.cardContainer}>
       {/* ── Upper Block: Teams & Situation (72px) ─────────────────────────── */}
       <View style={styles.upperBlock}>
@@ -281,6 +301,7 @@ export function ScorebugWidget({
         </View>
       </View>
         </View>
+        </View>
       </View>
     </View>
   );
@@ -302,6 +323,14 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     height: 110,
     marginRight: 6,
+  },
+  scorebugCardScale: {
+    width: '100%',
+    height: '100%',
+  },
+  scorebugCardScaleDesktop: {
+    transform: [{ scale: SCOREBUG_DESKTOP_SCALE }],
+    transformOrigin: 'top left',
   },
   matchupToggle: {
     position: 'absolute',

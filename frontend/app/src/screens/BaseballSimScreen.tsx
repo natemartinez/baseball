@@ -30,6 +30,7 @@ import {
   resolveSidePitchSelectorLayout,
   SIDE_PITCH_SELECTOR_MAX_WIDTH,
   SIDE_PITCH_SELECTOR_MIN_WIDTH,
+  buildPitchInfoRows,
   type WidgetViewMode,
 } from '../components/hud/pitchSelectorState';
 import { GameField } from '../components/gamefield/GameField';
@@ -55,7 +56,7 @@ import type {
 } from '../types/api';
 import { LineupDialogWidget } from '../components/menus/LineupDialogWidget';
 import { RotationBullpenDialogWidget } from '../components/menus/RotationBullpenDialogWidget';
-import { PitchSelectorWidget } from '../components/hud/PitchSelectorWidget';
+import { PitchSelectorWidget, PitcherMetersSection, PitchInfoPanel } from '../components/hud/PitchSelectorWidget';
 import { StrategyMenuModal } from '../components/menus/StrategyMenuModal';
 import { PitchFeedModal } from '../components/menus/PitchFeedModal';
 import { PitchTrajectoryModal } from '../components/menus/PitchTrajectoryModal';
@@ -577,6 +578,7 @@ export function BaseballSimScreen() {
   const [pitchRadiusVisible, setPitchRadiusVisible] = useState(false);
   const [pitchSelectorViewMode, setPitchSelectorViewMode] =
     useState<WidgetViewMode>('chips');
+  const [showPitchInfo, setShowPitchInfo] = useState(false);
 
   const handleSelectPitchName = useCallback(
     (name: string) => {
@@ -615,6 +617,15 @@ export function BaseballSimScreen() {
   const holisticConfidence = currentPitcherConfMap['overall'] ?? 50;
 
   const currentPitcherEffMap = currentPitcherId ? (pitcherEffectiveness[currentPitcherId] ?? {}) : {};
+  const pitchInfoRows = useMemo(
+    () =>
+      buildPitchInfoRows(currentPitcher?.arsenal, {
+        pitchEffectiveness: currentPitcherEffMap,
+        confidencePct: holisticConfidence,
+        pitcherControl: currentPitcher?.control ?? 75,
+      }),
+    [currentPitcher?.arsenal, currentPitcherEffMap, holisticConfidence, currentPitcher?.control],
+  );
   const activeEffectiveness =
     selectedPitchName && currentPitcherEffMap[selectedPitchName] != null
       ? currentPitcherEffMap[selectedPitchName]
@@ -831,6 +842,9 @@ export function BaseballSimScreen() {
         fieldingUniform={fieldingUniform}
       />
 
+      {/* All gameplay HUD is hidden while the Settings menu is open. */}
+      {!isSettingsMenuOpen && (
+        <>
       {/* Reaction beat: SWING/TAKE appears at the plate before the reveal. */}
       {reactionDecision && (
         <View pointerEvents="none" style={styles.reactionOverlay}>
@@ -1033,6 +1047,54 @@ export function BaseballSimScreen() {
         </Animated.View>
       )}
 
+      {/* Pitcher stamina & confidence — bottom-left, side by side */}
+      {currentPitcher && (
+        <Animated.View
+          pointerEvents="box-none"
+          style={[styles.pitcherMetersOverlay, { opacity: fieldHudAnim }]}
+        >
+          <View
+            pointerEvents={showPitchInfo ? 'auto' : 'none'}
+            style={styles.pitcherMetersContent}
+          >
+            <Text style={styles.pitcherMetersName} numberOfLines={1}>
+              {currentPitcher.name}
+            </Text>
+            {showPitchInfo ? (
+              <ScrollView
+                style={styles.pitcherInfoScroll}
+                contentContainerStyle={styles.pitcherInfoScrollContent}
+                showsVerticalScrollIndicator={false}
+                nestedScrollEnabled
+              >
+                <PitchInfoPanel rows={pitchInfoRows} />
+              </ScrollView>
+            ) : (
+              <PitcherMetersSection
+                staminaPct={staminaPct}
+                confidencePct={holisticConfidence}
+                layout="vertical"
+              />
+            )}
+          </View>
+          <TouchableOpacity
+            onPress={() => setShowPitchInfo((shown) => !shown)}
+            activeOpacity={0.75}
+            style={[
+              styles.pitchMetersInfoButton,
+              showPitchInfo && styles.pitchMetersInfoButtonActive,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={showPitchInfo ? 'Hide pitch info' : 'Show pitch info'}
+            accessibilityState={{ expanded: showPitchInfo }}
+          >
+            <Text style={styles.pitchMetersInfoButtonText}>
+              {showPitchInfo ? '×' : 'i'}
+            </Text>
+          </TouchableOpacity>
+        </Animated.View>
+      )}
+
       <BattingDrillHud />
 
       <SwingMeterWidget
@@ -1044,6 +1106,8 @@ export function BaseballSimScreen() {
           !isBattedBallCameraActive
         }
       />
+        </>
+      )}
 
       {/* Lineup Dialog */}
       <LineupDialogWidget
@@ -1083,7 +1147,7 @@ export function BaseballSimScreen() {
       <PitchTrajectoryModal />
 
       {/* Plug-and-play hit debugger for camera and flight testing (dev/debug-flagged only) */}
-      {SHOW_DEBUG_TOOLS && (
+      {SHOW_DEBUG_TOOLS && !isSettingsMenuOpen && (
         <HitTestLauncher
           onLaunchBattedBall={handleLaunchDebugBattedBall}
           onSetCameraMode={handleSetDebugCameraMode}
@@ -1137,6 +1201,65 @@ const styles = StyleSheet.create({
   pitchSelectorSide: {
     position: 'absolute',
     zIndex: 10,
+  },
+  pitcherMetersOverlay: {
+    position: 'absolute',
+    left: 12,
+    bottom: 12,
+    marginBottom: 30,
+    width: 300,
+    height: 200,
+    zIndex: 14,
+    backgroundColor: '#16181D',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#2B2F38',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    justifyContent: 'flex-start',
+    boxShadow: '0px 3px 5px rgba(0,0,0,0.35)',
+    elevation: 6,
+  },
+  pitcherMetersContent: {
+    width: '100%',
+    flex: 1,
+    gap: 12,
+  },
+  pitcherInfoScroll: {
+    flex: 1,
+  },
+  pitcherInfoScrollContent: {
+    paddingBottom: 4,
+  },
+  pitcherMetersName: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    paddingRight: 32,
+  },
+  pitchMetersInfoButton: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+  },
+  pitchMetersInfoButtonActive: {
+    borderColor: '#67E8F9',
+    backgroundColor: 'rgba(103, 232, 249, 0.16)',
+  },
+  pitchMetersInfoButtonText: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: Colors.textPrimary,
+    lineHeight: 14,
   },
   reactionOverlay: {
     position: 'absolute',

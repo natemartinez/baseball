@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -11,147 +11,195 @@ import {
 } from 'react-native';
 import { useGameStore } from '../../store/gameStore';
 import { Colors } from '../../theme/colors';
+import { LineupPanel } from './LineupDialogWidget';
+import { RotationBullpenPanel } from './RotationBullpenDialogWidget';
+import { PitchFeedPanel } from './PitchFeedModal';
+import { StrategyPanel } from './StrategyMenuModal';
+import { TrajectoryPanel } from './PitchTrajectoryModal';
+import { BoxScorePanel } from './BoxScorePanel';
+import {
+  RESET_GAME_ACTIONS,
+  SETTINGS_MENU_GROUPS,
+  SHOW_BATTING_PRACTICE,
+  type SettingsGroupId,
+  type SettingsMenuGroup,
+  type SettingsPanelId,
+} from './settingsMenuModel';
 
-interface SettingsMenuItem {
-  key: string;
-  icon: string;
-  label: string;
-  description: string;
-  accent: string;
-  disabled?: boolean;
-  pending?: boolean;
-  onPress: () => void;
+const ACCENT_BY_KEY: Record<SettingsMenuGroup['accentKey'], string> = {
+  amber: Colors.amber,
+  blue: Colors.blue,
+  cyan: Colors.cyan,
+  redLight: Colors.redLight,
+};
+
+function groupChildren(group: SettingsMenuGroup) {
+  return group.tabs;
 }
 
 /**
- * SettingsMenuModal — Central hub for game controls and management screens.
+ * SettingsMenuModal — clean inline tree for game controls and management screens.
  *
- * Visibility is controlled by the store's isSettingsMenuOpen / toggleSettingsMenu
- * (mirrors the StrategyMenuModal pattern). Holds the AI Strategy & Pitch Decider,
- * Sim At-Bat, Reset Game, Lineups, and Rotation/Bullpen entries.
+ * Parent rows expand to reveal indented child links (no subtitle paths or tab
+ * bars); clicking a child renders that panel inline below the list. Reset Game
+ * expands directly into a confirmation with Restart Current / New Matchup.
+ * Batting Practice remains in code behind SHOW_BATTING_PRACTICE and existing
+ * store/modal plumbing remains mounted.
  */
 export function SettingsMenuModal() {
   const {
     isSettingsMenuOpen,
     toggleSettingsMenu,
-    toggleStrategyMenu,
-    simAtBat,
     resetGame,
     toggleTeamSelection,
-    setLineupDialogOpen,
-    setRotationDialogOpen,
-    togglePitchFeed,
-    toggleTrajectory,
     gamedayLog,
-    gameState,
+    lineups,
+    rotations,
+    swapLineup,
+    swapRotation,
     isPitching,
-    controlMode,
     battingDrill,
     setBattingDrillOpen,
   } = useGameStore();
-  const isGameOver = Boolean(gameState?.game_over);
+
+  const [expandedGroup, setExpandedGroup] = useState<SettingsGroupId | null>(null);
+  const [selectedPanel, setSelectedPanel] = useState<SettingsPanelId | null>(null);
+
+  useEffect(() => {
+    if (!isSettingsMenuOpen) {
+      setExpandedGroup(null);
+      setSelectedPanel(null);
+    }
+  }, [isSettingsMenuOpen]);
 
   function close() {
+    setExpandedGroup(null);
+    setSelectedPanel(null);
     toggleSettingsMenu(false);
   }
 
-  function run(action: () => void) {
-    close();
-    action();
+  function panelBelongsToGroup(groupId: SettingsGroupId, panelId: SettingsPanelId | null): boolean {
+    if (panelId === null) return false;
+    if (groupId === 'reset') return panelId === 'reset';
+    const group = SETTINGS_MENU_GROUPS.find((entry) => entry.id === groupId);
+    return Boolean(group?.tabs.some((tab) => tab.id === panelId));
   }
 
-  const items: SettingsMenuItem[] = [
-    {
-      key: 'team-selection',
-      icon: '⚾',
-      label: 'SELECT TEAMS & START GAME',
-      description: 'Choose Home & Away matchups and view team rosters',
-      accent: Colors.green,
-      onPress: () => run(() => toggleTeamSelection(true)),
-    },
-    {
-      key: 'strategy-decider',
-      icon: '🎯',
-      label: 'AI STRATEGY & PITCH DECIDER',
-      description: 'Rationale, ranked pitch weights & recommended target',
-      accent: Colors.amber,
-      onPress: () => run(() => toggleStrategyMenu(true)),
-    },
-    {
-      key: 'batting-practice',
-      icon: '🏏',
-      label: battingDrill?.active ? 'BATTING DRILL' : 'BATTING PRACTICE',
-      description:
-        Platform.OS !== 'web'
-          ? 'Web only'
-          : battingDrill?.active
-            ? 'Pause / edit the current drill playlist'
-            : 'Build a pitch/location playlist for the AI',
-      accent: Colors.gameday.accentCyan,
-      disabled: Platform.OS !== 'web',
-      onPress: () => run(() => setBattingDrillOpen(true)),
-    },
-    {
-      key: 'sim-at-bat',
-      icon: '⏩',
-      label: 'SIM AT-BAT',
-      description:
-        isGameOver
-          ? 'Disabled — game is over'
-          : controlMode === 'BATTING' || battingDrill?.active
-            ? 'Disabled in Batting Practice'
-            : 'Auto-play the current plate appearance',
-      accent: Colors.blue,
-      disabled:
-        isPitching ||
-        isGameOver ||
-        controlMode === 'BATTING' ||
-        Boolean(battingDrill?.active),
-      pending: isPitching,
-      onPress: () => run(() => simAtBat()),
-    },
-    {
-      key: 'reset-game',
-      icon: '↺',
-      label: 'RESET GAME',
-      description: 'Restart with fresh rosters, score, and count',
-      accent: Colors.redLight,
-      disabled: isPitching,
-      onPress: () => run(() => resetGame()),
-    },
-    {
-      key: 'lineups',
-      icon: '📋',
-      label: 'LINEUPS & ROSTER',
-      description: 'Batting order and defensive alignment swaps',
-      accent: Colors.amber,
-      onPress: () => run(() => setLineupDialogOpen(true)),
-    },
-    {
-      key: 'rotation-bullpen',
-      icon: '🔄',
-      label: 'ROTATION & BULLPEN',
-      description: 'Starting rotation order and bullpen depth chart',
-      accent: Colors.greenLight,
-      onPress: () => run(() => setRotationDialogOpen(true)),
-    },
-    {
-      key: 'pitch-feed',
-      icon: '📊',
-      label: 'PITCH-BY-PITCH FEED',
-      description: 'Statcast telemetry & play-by-play log',
-      accent: Colors.blueLight,
-      onPress: () => run(() => togglePitchFeed(true)),
-    },
-    {
-      key: 'pitch-trajectory',
-      icon: '🎞️',
-      label: 'PITCH TRAJECTORY (3D)',
-      description: 'Pitch path from the mound to the plate',
-      accent: Colors.cyan,
-      onPress: () => run(() => toggleTrajectory(true)),
-    },
-  ];
+  function toggleParent(groupId: SettingsGroupId) {
+    if (groupId === 'reset') {
+      setExpandedGroup(null);
+      setSelectedPanel((current) => (current === 'reset' ? null : 'reset'));
+      return;
+    }
+    if (expandedGroup === groupId) {
+      setExpandedGroup(null);
+      setSelectedPanel((current) =>
+        panelBelongsToGroup(groupId, current) ? null : current,
+      );
+      return;
+    }
+    setExpandedGroup(groupId);
+    setSelectedPanel(null);
+  }
+
+  function handleRestartCurrent() {
+    if (isPitching) return;
+    close();
+    void resetGame();
+  }
+
+  function handleNewMatchup() {
+    close();
+    toggleTeamSelection(true);
+  }
+
+  function renderSelectedPanel(panelId: SettingsPanelId) {
+    switch (panelId) {
+      case 'lineups':
+        return <LineupPanel lineups={lineups} onSwapLineup={swapLineup} embedded />;
+      case 'rotation':
+        return <RotationBullpenPanel rotations={rotations} onSwapRotation={swapRotation} embedded />;
+      case 'boxscore':
+        return <BoxScorePanel />;
+      case 'feed':
+        return <PitchFeedPanel embedded />;
+      case 'trajectory':
+        return <TrajectoryPanel embedded />;
+      case 'strategy':
+        return <StrategyPanel embedded />;
+      case 'reset':
+        return renderResetConfirm();
+      default:
+        return null;
+    }
+  }
+
+  function renderResetConfirm() {
+    return (
+      <View style={styles.resetCard}>
+        <Text style={styles.resetTitle}>RESET GAME?</Text>
+        <Text style={styles.resetDescription}>
+          Choose an action. Restarting clears the current score, count, and
+          play-by-play log for this matchup.
+        </Text>
+
+        <TouchableOpacity
+          onPress={handleRestartCurrent}
+          disabled={isPitching}
+          activeOpacity={0.75}
+          style={[
+            styles.resetAction,
+            styles.restartAction,
+            isPitching && styles.treeRowDisabled,
+          ]}
+          accessibilityLabel={RESET_GAME_ACTIONS[0].label}
+        >
+          <Text style={styles.restartActionTitle}>{RESET_GAME_ACTIONS[0].label}</Text>
+          <Text style={styles.resetActionText}>
+            {isPitching
+              ? 'Wait for the current pitch to finish'
+              : 'Start the same matchup over from a fresh scorebug'}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handleNewMatchup}
+          activeOpacity={0.75}
+          style={[styles.resetAction, styles.matchupAction]}
+          accessibilityLabel={RESET_GAME_ACTIONS[1].label}
+        >
+          <Text style={styles.matchupActionTitle}>{RESET_GAME_ACTIONS[1].label}</Text>
+          <Text style={styles.resetActionText}>
+            Open team selection to pick home & away teams and start fresh
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={() => setSelectedPanel(null)}
+          activeOpacity={0.75}
+          style={styles.resetCancel}
+        >
+          <Text style={styles.resetCancelText}>Cancel</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const optionalBattingRow = SHOW_BATTING_PRACTICE ? (
+    <TouchableOpacity
+      onPress={() => {
+        close();
+        setBattingDrillOpen(true);
+      }}
+      disabled={Platform.OS !== 'web'}
+      activeOpacity={0.75}
+      style={[styles.treeRow, Platform.OS !== 'web' && styles.treeRowDisabled]}
+    >
+      <Text style={[styles.parentLabel, { color: Colors.gameday.accentCyan }]}>
+        {battingDrill?.active ? 'BATTING DRILL' : 'BATTING PRACTICE'}
+      </Text>
+    </TouchableOpacity>
+  ) : null;
 
   return (
     <Modal
@@ -164,33 +212,86 @@ export function SettingsMenuModal() {
         <TouchableOpacity activeOpacity={1} style={styles.dialog}>
           {/* Header */}
           <View style={styles.headerRow}>
-            <View style={styles.headerLeft}>
-              <Text style={styles.headerIcon}>⚙️</Text>
-              <View>
-                <Text style={styles.title}>SETTINGS & CONTROLS</Text>
-                <Text style={[styles.modeLabel, { color: Colors.greenLight }]}>
-                  LIVE FLASK API
-                </Text>
-              </View>
-            </View>
+            <View style={styles.headerLeft} />
             <TouchableOpacity
               onPress={close}
               style={styles.closeBtn}
               accessibilityLabel="Close settings menu"
             >
-              <Text style={styles.closeBtnText}>✕ CLOSE</Text>
+              <Text style={styles.closeBtnText}>CLOSE</Text>
             </TouchableOpacity>
           </View>
 
-          {/* Menu Items */}
           <ScrollView
             style={styles.body}
             contentContainerStyle={styles.bodyContent}
             showsVerticalScrollIndicator={false}
+            nestedScrollEnabled
           >
-            {items.map((item) => (
-              <SettingsMenuRow key={item.key} item={item} />
-            ))}
+            {SETTINGS_MENU_GROUPS.map((group) => {
+              const accent = ACCENT_BY_KEY[group.accentKey];
+              const children = groupChildren(group);
+              const hasChildren = children.length > 0;
+              const isExpanded = expandedGroup === group.id;
+              const groupPanelSelected = panelBelongsToGroup(group.id, selectedPanel);
+              const isResetOpen = group.id === 'reset' && selectedPanel === 'reset';
+
+              return (
+                <View key={group.id} style={styles.groupBlock}>
+                  <TouchableOpacity
+                    onPress={() => toggleParent(group.id)}
+                    activeOpacity={0.75}
+                    style={styles.treeRow}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: hasChildren ? isExpanded : isResetOpen }}
+                  >
+                    <Text style={[styles.parentLabel, { color: accent }]}>
+                      {group.label}
+                    </Text>
+                    {hasChildren ? (
+                      <Text style={[styles.disclosure, { color: accent }]}>
+                        {isExpanded ? '▼' : '▶'}
+                      </Text>
+                    ) : null}
+                  </TouchableOpacity>
+
+                  {hasChildren && isExpanded && (
+                    <View style={styles.childList}>
+                      {children.map((child) => {
+                        const active = selectedPanel === child.id;
+                        return (
+                          <TouchableOpacity
+                            key={child.id}
+                            onPress={() => setSelectedPanel(child.id as SettingsPanelId)}
+                            activeOpacity={0.75}
+                            style={[styles.childRow, active && styles.childRowActive]}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                          >
+                            <Text
+                              style={[
+                                styles.childLabel,
+                                active && { color: accent, fontWeight: '800' },
+                              ]}
+                            >
+                              {child.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  {groupPanelSelected && selectedPanel && (
+                    <View style={styles.inlinePanel}>
+                      {renderSelectedPanel(selectedPanel)}
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+
+            {optionalBattingRow}
 
             {gamedayLog.length > 0 && (
               <Text style={styles.footerMeta}>
@@ -201,38 +302,6 @@ export function SettingsMenuModal() {
         </TouchableOpacity>
       </TouchableOpacity>
     </Modal>
-  );
-}
-
-// ─── Menu Row ────────────────────────────────────────────────────────────────
-
-function SettingsMenuRow({ item }: { item: SettingsMenuItem }) {
-  return (
-    <TouchableOpacity
-      onPress={item.onPress}
-      disabled={item.disabled}
-      activeOpacity={0.75}
-      style={[
-        styles.row,
-        { borderColor: item.accent },
-        item.disabled && styles.rowDisabled,
-      ]}
-    >
-      <View style={[styles.iconWrap, { backgroundColor: `${item.accent}22` }]}>
-        <Text style={styles.icon}>{item.icon}</Text>
-      </View>
-
-      <View style={styles.rowTextGroup}>
-        <Text style={[styles.rowLabel, { color: item.accent }]}>{item.label}</Text>
-        <Text style={styles.rowDescription}>{item.description}</Text>
-      </View>
-
-      {item.pending ? (
-        <ActivityIndicator size="small" color={item.accent} />
-      ) : (
-        <Text style={styles.chevron}>›</Text>
-      )}
-    </TouchableOpacity>
   );
 }
 
@@ -251,9 +320,9 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     width: '100%',
     maxWidth: 480,
-    maxHeight: '88%',
+    maxHeight: '90%',
     padding: 14,
-    gap: 10,
+    gap: 8,
     borderWidth: 1,
     borderColor: Colors.borderPrimary,
   },
@@ -263,24 +332,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  headerIcon: {
-    fontSize: 18,
-  },
-  title: {
-    fontSize: 13,
-    fontWeight: '900',
-    color: '#FFF',
-    letterSpacing: 1.0,
-  },
-  modeLabel: {
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-    marginTop: 1,
+    flex: 1,
   },
   closeBtn: {
     paddingHorizontal: 8,
@@ -298,54 +350,127 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   bodyContent: {
-    gap: 8,
+    gap: 2,
     paddingBottom: 4,
   },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: Colors.bgCard,
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-  },
-  rowDisabled: {
-    opacity: 0.45,
-  },
-  iconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  icon: {
-    fontSize: 17,
-  },
-  rowTextGroup: {
-    flex: 1,
+  groupBlock: {
     gap: 2,
   },
-  rowLabel: {
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 0.6,
+  treeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 11,
+    borderRadius: 8,
+    backgroundColor: Colors.bgCard,
   },
-  rowDescription: {
-    fontSize: 11,
+  treeRowDisabled: {
+    opacity: 0.45,
+  },
+  parentLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  disclosure: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  childList: {
+    marginLeft: 12,
+    paddingLeft: 12,
+    borderLeftWidth: 1,
+    borderLeftColor: Colors.borderSecondary,
+    paddingVertical: 2,
+  },
+  childRow: {
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+  },
+  childRowActive: {
+    backgroundColor: Colors.bgInput,
+  },
+  childLabel: {
+    fontSize: 12,
+    fontWeight: '600',
     color: Colors.textSecondary,
   },
-  chevron: {
-    fontSize: 22,
-    color: Colors.textMuted,
-    fontWeight: '700',
+  inlinePanel: {
+    marginLeft: 12,
+    marginTop: 4,
+    marginBottom: 6,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.borderPrimary,
+    backgroundColor: Colors.bgCard,
+    gap: 8,
   },
   footerMeta: {
     fontSize: 10,
     color: Colors.textMuted,
     textAlign: 'center',
-    marginTop: 2,
+    marginTop: 6,
+  },
+  resetCard: {
+    gap: 10,
+  },
+  resetTitle: {
+    fontSize: 13,
+    fontWeight: '900',
+    color: Colors.redLight,
+    letterSpacing: 0.8,
+  },
+  resetDescription: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    lineHeight: 16,
+  },
+  resetAction: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    gap: 3,
+  },
+  restartAction: {
+    borderColor: Colors.redLight,
+    backgroundColor: 'rgba(255, 82, 82, 0.10)',
+  },
+  matchupAction: {
+    borderColor: Colors.blue,
+    backgroundColor: 'rgba(64, 196, 255, 0.10)',
+  },
+  restartActionTitle: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: Colors.redLight,
+    letterSpacing: 0.5,
+  },
+  matchupActionTitle: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: Colors.blue,
+    letterSpacing: 0.5,
+  },
+  resetActionText: {
+    fontSize: 10,
+    color: Colors.textSecondary,
+  },
+  resetCancel: {
+    alignSelf: 'flex-end',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.borderSecondary,
+  },
+  resetCancelText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: Colors.textSecondary,
+    letterSpacing: 0.4,
   },
 });

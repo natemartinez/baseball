@@ -354,6 +354,45 @@ export interface ActiveDefensePayload {
   fielders: Record<string, ActiveDefenseFielder>;
 }
 
+export interface BoxScoreBatterLine {
+  batting_order: number;
+  id: number;
+  name: string;
+  jersey_number: number;
+  position: string;
+  team: string;
+  at_bats: number;
+  hits: number;
+  rbis: number;
+  home_runs: number;
+}
+
+export interface BoxScorePitcherLine {
+  id: number;
+  name: string;
+  jersey_number: number;
+  position: string;
+  team: string;
+  pitches_thrown: number;
+  strikeouts: number;
+  walks: number;
+  hits_allowed: number;
+  runs_allowed: number;
+}
+
+export interface TeamBoxScore {
+  team_name: string;
+  runs: number;
+  hits: number;
+  batters: BoxScoreBatterLine[];
+  pitchers: BoxScorePitcherLine[];
+}
+
+export interface BoxScore {
+  away: TeamBoxScore;
+  home: TeamBoxScore;
+}
+
 export interface GameState {
   inning: number;
   top_bottom: 'TOP' | 'BOT';
@@ -371,6 +410,7 @@ export interface GameState {
   strategy_intent?: StrategyIntentDecision;
   team_strategies?: Record<string, TeamStrategyProfile>;
   active_defense?: ActiveDefensePayload;
+  box_score?: BoxScore;
 }
 
 export type BattedBallSample = [number, number, number, number?];

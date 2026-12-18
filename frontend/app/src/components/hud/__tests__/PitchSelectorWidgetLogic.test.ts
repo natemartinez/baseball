@@ -294,8 +294,12 @@ describe('PitchSelectorWidget State Manager Logic', () => {
     assert.doesNotMatch(source, /chipTierAccent/);
     assert.doesNotMatch(source, /medalStyle\.bg/);
     assert.match(source, /borderColor: medalStyle\.border/);
-    assert.match(source, /pitchInfoButton/);
     assert.match(source, /PitchInfoPanel/);
+    const screenSource = readFileSync(
+      new URL('../../../screens/BaseballSimScreen.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.match(screenSource, /pitchMetersInfoButton/);
   });
 
   it('resolves strategy recommended zones to specific Statcast target coordinates', () => {

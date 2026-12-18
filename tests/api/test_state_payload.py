@@ -43,6 +43,7 @@ def test_returns_required_keys():
         'current_batter',
         'current_pitcher',
         'game_over',
+        'box_score',
     ):
         assert key in payload, f"Missing key: {key}"
 
@@ -51,3 +52,10 @@ def test_score_shape():
     payload = build_state_payload(_mock_engine())
     assert payload['score'] == {'home': 2, 'away': 1}
 
+
+
+def test_box_score_has_away_and_home_sections():
+    payload = build_state_payload(_mock_engine())
+    assert set(payload['box_score'].keys()) == {'away', 'home'}
+    assert payload['box_score']['away']['team_name'] == 'Away'
+    assert payload['box_score']['home']['team_name'] == 'Home'

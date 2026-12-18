@@ -51,3 +51,25 @@ def test_pitcher_stats_and_win_probability_update_with_live_events():
         assert updated['win_probability'] > 0.5
     elif away_score > home_score:
         assert updated['win_probability'] < 0.5
+
+
+def test_state_payload_box_score_tracks_lineups_and_stats():
+    from backend.api.routes import load_team_roster
+    from backend.engine.game_engine.main import GameEngine
+
+    home = load_team_roster(1)
+    away = load_team_roster(2)
+    engine = GameEngine(home, away, seed=123)
+    initial = engine.get_game_state_payload()
+    box = initial['box_score']
+    assert box['home']['team_name'] == initial['home_team']
+    assert box['away']['team_name'] == initial['away_team']
+    assert len(box['home']['batters']) == 9
+    assert len(box['away']['batters']) == 9
+    assert [b['batting_order'] for b in box['away']['batters']] == list(range(1, 10))
+    assert box['home']['pitchers']
+    assert box['away']['pitchers']
+    assert box['home']['runs'] == initial['score']['home']
+    assert box['away']['runs'] == initial['score']['away']
+    # Reading the box score must not create stats entries for every lineup batter.
+    assert len(engine._stats_tracker.all_stats()) <= 1

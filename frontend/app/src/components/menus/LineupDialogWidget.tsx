@@ -6,10 +6,16 @@ import {
   Modal,
   FlatList,
   StyleSheet,
-  ScrollView,
 } from 'react-native';
 import type { TeamLineup, LineupPlayer } from '../../types/api';
 import { Colors } from '../../theme/colors';
+
+interface LineupPanelProps {
+  lineups: TeamLineup[];
+  onSwapLineup: (teamId: number, pos1: number, pos2: number) => void;
+  onDismiss?: () => void;
+  embedded?: boolean;
+}
 
 interface LineupDialogWidgetProps {
   lineups: TeamLineup[];
@@ -19,17 +25,15 @@ interface LineupDialogWidgetProps {
 }
 
 /**
- * Lineup Management Dialog
- * Visualizes 9-man batting orders and supports POST /api/swap_lineup.
- *
- * Ported from LineupDialogWidget.kt.
+ * Lineup management content shared by the standalone modal and the grouped
+ * Settings & Controls Roster tab.
  */
-export function LineupDialogWidget({
+export function LineupPanel({
   lineups,
-  visible,
   onSwapLineup,
   onDismiss,
-}: LineupDialogWidgetProps) {
+  embedded = false,
+}: LineupPanelProps) {
   const [selectedTeamTab, setSelectedTeamTab] = useState(0);
   const [selectedFirstPos, setSelectedFirstPos] = useState<number | null>(null);
   const [selectedSecondPos, setSelectedSecondPos] = useState<number | null>(null);
@@ -75,6 +79,97 @@ export function LineupDialogWidget({
   const swapReady = selectedFirstPos !== null && selectedSecondPos !== null;
 
   return (
+    <View style={[styles.panel, embedded && styles.panelEmbedded]}>
+      {!embedded && (
+        <>
+          <Text style={styles.title}>ROSTER & BATTING ORDER</Text>
+          <Text style={styles.subtitle}>
+            Tap two positions to swap batting orders (POST /api/swap_lineup)
+          </Text>
+        </>
+      )}
+
+      {/* Team tabs */}
+      <View style={styles.tabRow}>
+        {lineups.map((lineup, idx) => (
+          <TouchableOpacity
+            key={lineup.team_id}
+            onPress={() => handleTabChange(idx)}
+            style={[styles.tab, selectedTeamTab === idx && styles.tabActive]}
+          >
+            <Text style={[styles.tabText, selectedTeamTab === idx && styles.tabTextActive]}>
+              {lineup.team_name}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {/* Swap hint pill */}
+      <View style={styles.hintPill}>
+        <Text style={[styles.hintText, swapReady && { color: Colors.amberLight }]}>
+          {swapHint}
+        </Text>
+      </View>
+
+      {/* Lineup list */}
+      {activeLineup ? (
+        <FlatList
+          data={activeLineup.lineup}
+          keyExtractor={(item) => String(item.batting_order)}
+          style={styles.lineupList}
+          contentContainerStyle={{ gap: 4 }}
+          nestedScrollEnabled
+          renderItem={({ item }) => {
+            const isPos1 = selectedFirstPos === item.batting_order;
+            const isPos2 = selectedSecondPos === item.batting_order;
+            const isHighlighted = isPos1 || isPos2;
+            return (
+              <LineupRowItem
+                item={item}
+                isHighlighted={isHighlighted}
+                onPress={() => handlePlayerTap(item.batting_order)}
+              />
+            );
+          }}
+        />
+      ) : (
+        <View style={styles.emptyBox}>
+          <Text style={styles.emptyText}>No lineup data available.</Text>
+        </View>
+      )}
+
+      {/* Buttons */}
+      <View style={styles.buttonRow}>
+        {onDismiss && !embedded && (
+          <TouchableOpacity onPress={onDismiss} style={styles.cancelBtn}>
+            <Text style={styles.cancelText}>Close</Text>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity
+          onPress={handleConfirmSwap}
+          disabled={!swapReady}
+          style={[styles.confirmBtn, !swapReady && styles.confirmBtnDisabled]}
+        >
+          <Text style={styles.confirmText}>Confirm Swap</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Lineup Management Dialog
+ * Visualizes 9-man batting orders and supports POST /api/swap_lineup.
+ *
+ * Ported from LineupDialogWidget.kt.
+ */
+export function LineupDialogWidget({
+  lineups,
+  visible,
+  onSwapLineup,
+  onDismiss,
+}: LineupDialogWidgetProps) {
+  return (
     <Modal
       visible={visible}
       transparent
@@ -83,69 +178,11 @@ export function LineupDialogWidget({
     >
       <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={onDismiss}>
         <TouchableOpacity activeOpacity={1} style={styles.dialog}>
-          {/* Title */}
-          <Text style={styles.title}>ROSTER & BATTING ORDER</Text>
-          <Text style={styles.subtitle}>
-            Tap two positions to swap batting orders (POST /api/swap_lineup)
-          </Text>
-
-          {/* Team tabs */}
-          <View style={styles.tabRow}>
-            {lineups.map((lineup, idx) => (
-              <TouchableOpacity
-                key={lineup.team_id}
-                onPress={() => handleTabChange(idx)}
-                style={[styles.tab, selectedTeamTab === idx && styles.tabActive]}
-              >
-                <Text style={[styles.tabText, selectedTeamTab === idx && styles.tabTextActive]}>
-                  {lineup.team_name}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          {/* Swap hint pill */}
-          <View style={styles.hintPill}>
-            <Text style={[styles.hintText, swapReady && { color: Colors.amberLight }]}>
-              {swapHint}
-            </Text>
-          </View>
-
-          {/* Lineup list */}
-          {activeLineup && (
-            <FlatList
-              data={activeLineup.lineup}
-              keyExtractor={(item) => String(item.batting_order)}
-              style={styles.lineupList}
-              contentContainerStyle={{ gap: 4 }}
-              renderItem={({ item }) => {
-                const isPos1 = selectedFirstPos === item.batting_order;
-                const isPos2 = selectedSecondPos === item.batting_order;
-                const isHighlighted = isPos1 || isPos2;
-                return (
-                  <LineupRowItem
-                    item={item}
-                    isHighlighted={isHighlighted}
-                    onPress={() => handlePlayerTap(item.batting_order)}
-                  />
-                );
-              }}
-            />
-          )}
-
-          {/* Buttons */}
-          <View style={styles.buttonRow}>
-            <TouchableOpacity onPress={onDismiss} style={styles.cancelBtn}>
-              <Text style={styles.cancelText}>Close</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={handleConfirmSwap}
-              disabled={!swapReady}
-              style={[styles.confirmBtn, !swapReady && styles.confirmBtnDisabled]}
-            >
-              <Text style={styles.confirmText}>Confirm Swap</Text>
-            </TouchableOpacity>
-          </View>
+          <LineupPanel
+            lineups={lineups}
+            onSwapLineup={onSwapLineup}
+            onDismiss={onDismiss}
+          />
         </TouchableOpacity>
       </TouchableOpacity>
     </Modal>
@@ -198,6 +235,8 @@ function LineupRowItem({
 const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center', padding: 16 },
   dialog: { backgroundColor: Colors.bgSurface, borderRadius: 16, width: '100%', maxWidth: 480, padding: 16, gap: 10 },
+  panel: { gap: 10 },
+  panelEmbedded: { flexShrink: 1 },
   title: { fontSize: 16, fontWeight: '900', color: '#FFF' },
   subtitle: { fontSize: 11, color: Colors.textSecondary },
   tabRow: { flexDirection: 'row', backgroundColor: Colors.bgInput, borderRadius: 8, overflow: 'hidden' },
@@ -222,4 +261,6 @@ const styles = StyleSheet.create({
   confirmBtn: { backgroundColor: Colors.green, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 8 },
   confirmBtnDisabled: { opacity: 0.4 },
   confirmText: { color: '#000', fontWeight: '900', fontSize: 13 },
+  emptyBox: { backgroundColor: Colors.bgInput, borderRadius: 8, padding: 16, alignItems: 'center' },
+  emptyText: { color: Colors.textMuted, fontSize: 11, fontStyle: 'italic' },
 });

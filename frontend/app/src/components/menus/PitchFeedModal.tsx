@@ -4,6 +4,65 @@ import { useGameStore } from '../../store/gameStore';
 import { PitchFeedItemCard } from './PitchOutcomeFeedWidget';
 import { Colors } from '../../theme/colors';
 
+interface PitchFeedPanelProps {
+  embedded?: boolean;
+  onClose?: () => void;
+}
+
+/**
+ * Pitch-by-pitch feed content shared by the standalone modal and the grouped
+ * Settings & Controls Box Score tab.
+ */
+export function PitchFeedPanel({ embedded = false, onClose }: PitchFeedPanelProps) {
+  const { pitchFeed } = useGameStore();
+
+  return (
+    <View style={[styles.panel, embedded && styles.panelEmbedded]}>
+      <View style={styles.headerRow}>
+        <View style={styles.headerLeft}>
+          <View style={styles.radarDot} />
+          <Text style={styles.title}>PITCH-BY-PITCH FEED</Text>
+        </View>
+        <View style={styles.headerRight}>
+          <Text style={styles.countLabel}>{pitchFeed.length} logged</Text>
+          {!embedded && onClose && (
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeBtn}
+              accessibilityLabel="Close pitch feed"
+            >
+              <Text style={styles.closeBtnText}>✕ CLOSE</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </View>
+
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={styles.bodyContent}
+        showsVerticalScrollIndicator={false}
+        nestedScrollEnabled
+      >
+        {pitchFeed.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyText}>
+              Ready for first pitch. Press 'Throw Pitch' or 'Sim At-Bat'.
+            </Text>
+          </View>
+        ) : (
+          pitchFeed.map((item, index) => (
+            <PitchFeedItemCard
+              key={`${pitchFeed.length - index}-${item.pitch_name}-${index}`}
+              pitch={item}
+              pitchIndex={pitchFeed.length - index}
+            />
+          ))
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
 /**
  * PitchFeedModal — Full page hosting the Pitch-by-Pitch feed & Statcast telemetry.
  *
@@ -12,7 +71,7 @@ import { Colors } from '../../theme/colors';
  * on the main screen.
  */
 export function PitchFeedModal() {
-  const { isPitchFeedOpen, togglePitchFeed, pitchFeed } = useGameStore();
+  const { isPitchFeedOpen, togglePitchFeed } = useGameStore();
 
   function close() {
     togglePitchFeed(false);
@@ -27,44 +86,7 @@ export function PitchFeedModal() {
     >
       <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={close}>
         <TouchableOpacity activeOpacity={1} style={styles.dialog}>
-          <View style={styles.headerRow}>
-            <View style={styles.headerLeft}>
-              <View style={styles.radarDot} />
-              <Text style={styles.title}>PITCH-BY-PITCH FEED</Text>
-            </View>
-            <View style={styles.headerRight}>
-              <Text style={styles.countLabel}>{pitchFeed.length} logged</Text>
-              <TouchableOpacity
-                onPress={close}
-                style={styles.closeBtn}
-                accessibilityLabel="Close pitch feed"
-              >
-                <Text style={styles.closeBtnText}>✕ CLOSE</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <ScrollView
-            style={styles.body}
-            contentContainerStyle={styles.bodyContent}
-            showsVerticalScrollIndicator={false}
-          >
-            {pitchFeed.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyText}>
-                  Ready for first pitch. Press 'Throw Pitch' or 'Sim At-Bat'.
-                </Text>
-              </View>
-            ) : (
-              pitchFeed.map((item, index) => (
-                <PitchFeedItemCard
-                  key={`${pitchFeed.length - index}-${item.pitch_name}-${index}`}
-                  pitch={item}
-                  pitchIndex={pitchFeed.length - index}
-                />
-              ))
-            )}
-          </ScrollView>
+          <PitchFeedPanel onClose={close} />
         </TouchableOpacity>
       </TouchableOpacity>
     </Modal>
@@ -91,6 +113,12 @@ const styles = StyleSheet.create({
     gap: 10,
     borderWidth: 1,
     borderColor: Colors.borderPrimary,
+  },
+  panel: {
+    gap: 10,
+  },
+  panelEmbedded: {
+    flexShrink: 1,
   },
   headerRow: {
     flexDirection: 'row',

@@ -44,6 +44,105 @@ def _compute_win_probability(engine: Any) -> float:
     return round(max(0.01, min(0.99, prob)), 3)
 
 
+def _build_box_score(engine: Any, away_name: str, home_name: str) -> Dict[str, Any]:
+    """Serializes team batting/pitching box-score lines from engine trackers."""
+    tracker = getattr(engine, '_stats_tracker', None)
+
+    def _meta(player: Any, team_name: str) -> Dict[str, Any]:
+        base = getattr(player, 'batter', player)
+        jersey = getattr(base, 'number', getattr(base, 'jersey_number', 99))
+        return {
+            'id': int(getattr(base, 'id', 0) or 0),
+            'name': getattr(base, 'name', 'Player') or 'Player',
+            'jersey_number': int(jersey) if str(jersey).isdigit() else 99,
+            'position': getattr(base, 'position', '') or '',
+            'team': team_name,
+        }
+
+    def _batter_lines(lineup_key: str, team_name: str) -> list:
+        raw_lineup = getattr(engine, lineup_key, None)
+        if not isinstance(raw_lineup, (list, tuple)):
+            return []
+        lines = []
+        for idx, batter in enumerate(raw_lineup):
+            if batter is None:
+                continue
+            meta = _meta(batter, team_name)
+            stats: Dict[str, Any] = {}
+            if tracker is not None and isinstance(getattr(tracker, '_stats', None), dict):
+                try:
+                    stats_map = tracker.all_stats()
+                    if isinstance(stats_map, dict):
+                        key = tracker.stats_key(batter)
+                        raw_line = stats_map.get(key, {})
+                        if isinstance(raw_line, dict):
+                            stats = dict(raw_line)
+                except Exception:
+                    stats = {}
+            lines.append({
+                'batting_order': idx + 1,
+                **meta,
+                'at_bats': int(stats.get('at_bats', 0) or 0),
+                'hits': int(stats.get('hits', 0) or 0),
+                'rbis': int(stats.get('rbis', 0) or 0),
+                'home_runs': int(stats.get('home_runs', 0) or 0),
+            })
+        return lines
+
+    def _pitcher_lines(pitcher_attr: str, team_name: str) -> list:
+        pitcher = getattr(engine, pitcher_attr, None)
+        if pitcher is None:
+            return []
+        stats: Dict[str, Any] = {}
+        pitcher_map = getattr(engine, '_pitcher_stats', None)
+        if isinstance(pitcher_map, dict):
+            stats_key = None
+            if tracker is not None and hasattr(tracker, 'stats_key'):
+                try:
+                    stats_key = tracker.stats_key(getattr(pitcher, 'pitcher', pitcher))
+                except Exception:
+                    stats_key = None
+            raw_stats = pitcher_map.get(stats_key, {}) if stats_key else {}
+            if isinstance(raw_stats, dict):
+                stats = dict(raw_stats)
+        elif hasattr(engine, 'get_pitcher_stats') and not isinstance(engine, type(None)):
+            try:
+                stats = dict(engine.get_pitcher_stats(pitcher))
+            except Exception:
+                stats = {}
+        meta = _meta(pitcher, team_name)
+        return [{
+            **meta,
+            'pitches_thrown': int(
+                (getattr(engine, 'pitch_count_away', 0) if pitcher_attr.startswith('away') else getattr(engine, 'pitch_count_home', 0)) or 0
+            ),
+            'strikeouts': int(stats.get('strikeouts', 0) or 0),
+            'walks': int(stats.get('walks', 0) or 0),
+            'hits_allowed': int(stats.get('hits_allowed', 0) or 0),
+            'runs_allowed': int(stats.get('runs_allowed', 0) or 0),
+        }]
+
+    away_batters = _batter_lines('away_lineup', away_name)
+    home_batters = _batter_lines('home_lineup', home_name)
+    score = getattr(engine, 'score', {}) or {}
+    return {
+        'away': {
+            'team_name': away_name,
+            'runs': int(score.get(away_name, 0) or 0),
+            'hits': sum(line['hits'] for line in away_batters),
+            'batters': away_batters,
+            'pitchers': _pitcher_lines('away_pitcher', away_name),
+        },
+        'home': {
+            'team_name': home_name,
+            'runs': int(score.get(home_name, 0) or 0),
+            'hits': sum(line['hits'] for line in home_batters),
+            'batters': home_batters,
+            'pitchers': _pitcher_lines('home_pitcher', home_name),
+        },
+    }
+
+
 def build_state_payload(engine: Any) -> Dict[str, Any]:
     """
     Constructs the authoritative client payload representing the current game state,
@@ -212,6 +311,7 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
         'home_team': engine.home_name,
         'away_team': engine.away_name,
         'win_probability': _compute_win_probability(engine),
+        'box_score': _build_box_score(engine, engine.away_name, engine.home_name),
     }
 
     strategies_by_team = getattr(engine, '_strategies_by_team', None)
