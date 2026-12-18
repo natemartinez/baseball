@@ -662,7 +662,7 @@ class Player:
         if s.isdigit():
             return int(s)
         import re
-        match = re.match(r"^(\d+)['\-](\d+)$", s)
+        match = re.match(r"^(\d+)\s*['\-]\s*(\d+)$", s)
         if match:
             feet = int(match.group(1))
             inches = int(match.group(2))

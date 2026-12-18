@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 
-from backend.database.roster_store import roster_store
+from backend.database.db import get_player
 from backend.engine.game_engine import GameEngine
 from backend.engine.game_engine.game_logic.base_running import advance_on_hit, advance_on_walk
 
@@ -58,11 +58,20 @@ def test_walk_bases_loaded_scores_run():
 
 def test_sac_fly_scores_runner_from_third_on_deep_flyout():
     """Bullseye: deep outfield flyout with < 2 outs scores runner tagging from 3rd."""
-    # Arrange
-    roster_store.warmup()
-    home = roster_store.get_roster(1)
-    away = roster_store.get_roster(2)
-    game = GameEngine(home, away, home['team_name'], away['team_name'], seed=2)
+    # Arrange: deterministic McLean (P) vs Judge (RF) matchup
+    pitcher = get_player(1)
+    batter = get_player(2)
+    home = {
+        'name': 'Home',
+        'position_players': [batter],
+        'pitchers': {'starters': [pitcher], 'bullpen': []},
+    }
+    away = {
+        'name': 'Away',
+        'position_players': [batter],
+        'pitchers': {'starters': [pitcher], 'bullpen': []},
+    }
+    game = GameEngine(home, away, 'Home', 'Away', seed=2)
     game.bases = {'first': None, 'second': None, 'third': dict(RUNNER_A)}
     game.outs = 0
 

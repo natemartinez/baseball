@@ -5,6 +5,8 @@ and New York Mets with complete Statcast ratings, pitch arsenals, and trait prof
 """
 
 import argparse
+import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -14,26 +16,213 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from backend.database.db import DB_PATH, add_player, init_db
+from backend.database.db import (
+    DB_PATH,
+    add_player,
+    get_metadata,
+    init_db,
+    set_metadata,
+)
 
 LEAGUE_AVG_SLG = 0.400
 
-SEED_DATA_PATH = ROOT_DIR / 'backend' / 'database' / 'seed_data.json'
+SEED_DATA_PATH = ROOT_DIR / 'backend' / 'database' / 'seed_data_2026.json'
+CURATED_SEED_DATA_PATH = ROOT_DIR / 'backend' / 'database' / 'seed_data.json'
+STATCAST_PROFILES_PATH = ROOT_DIR / 'backend' / 'database' / 'statcast_profiles.json'
 
 
-def load_players_seed() -> list:
-    """Loads authoritative players from seed_data.json."""
+def _seed_document(seed_path=None) -> dict:
+    path = Path(seed_path) if seed_path is not None else Path(SEED_DATA_PATH)
+    if not path.exists():
+        return {}
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        print(f'Warning: Failed to load from {path}: {e}')
+        return {}
+
+
+def active_seed_identity(seed_path=None) -> dict:
+    """Returns version + checksum identity for the active seed seed file."""
+    path = Path(seed_path) if seed_path is not None else Path(SEED_DATA_PATH)
+    if not path.exists():
+        return {'version': None, 'checksum': None, 'path': str(path)}
+    raw = path.read_bytes()
+    data = {}
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except Exception:
+        data = {}
+    return {
+        'version': str(data.get('version') or ''),
+        'checksum': hashlib.sha256(raw).hexdigest(),
+        'path': str(path),
+    }
+
+
+def is_seed_current(season: int = 2026) -> bool:
+    """True when SQLite metadata matches the active seed file identity."""
+    identity = active_seed_identity()
+    if not identity.get('checksum'):
+        return False
+    stored_version = get_metadata('seed_version')
+    stored_checksum = get_metadata('seed_checksum')
+    stored_season = get_metadata('seed_season')
+    return (
+        stored_version == identity.get('version')
+        and stored_checksum == identity.get('checksum')
+        and stored_season == str(season)
+    )
+
+
+def _record_seed_metadata(season: int, profiles_applied: bool = False) -> None:
+    identity = active_seed_identity()
+    set_metadata('seed_version', identity.get('version') or '')
+    set_metadata('seed_checksum', identity.get('checksum') or '')
+    set_metadata('seed_season', str(season))
+    set_metadata('seed_path', identity.get('path') or '')
+    set_metadata('seed_profiles_applied', '1' if profiles_applied else '0')
+
+
+def _normalize_player_name(name) -> str:
+    return ' '.join(str(name or '').strip().lower().split())
+
+
+def load_profiles(profiles_path=None) -> list:
+    """Loads generated Statcast profile records from a profiles artifact."""
+    path = Path(profiles_path) if profiles_path else STATCAST_PROFILES_PATH
+    with open(path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return list(data.get('players', []))
+    return []
+
+
+def merge_players_seed(base_players: list, profile_players: list) -> list:
+    """
+    Merges generated Statcast profiles into base seed player records.
+
+    Matching is by MLBAM id (if present on both sides) or normalized name.
+    Base identity fields (id, team, jersey, position/role, handedness) are
+    preserved for existing seed players; performance fields from statcast
+    profiles override them, while fallback profiles only fill missing fields.
+    """
+    merged = [copy.deepcopy(p) for p in (base_players or [])]
+    by_name = {}
+    by_mlb_id = {}
+    for idx, player in enumerate(merged):
+        by_name[_normalize_player_name(player.get('name'))] = idx
+        for key in ('mlb_id', 'id'):
+            if player.get(key) is not None:
+                by_mlb_id[player.get(key)] = idx
+
+    for raw_profile in profile_players or []:
+        if not isinstance(raw_profile, dict):
+            continue
+        profile = copy.deepcopy(raw_profile)
+        match_idx = None
+        if profile.get('mlb_id') is not None:
+            match_idx = by_mlb_id.get(profile.get('mlb_id'))
+        if match_idx is None:
+            match_idx = by_name.get(_normalize_player_name(profile.get('name')))
+
+        identity_keys = ('name', 'team', 'position', 'role', 'jersey_number', 'throws', 'bats')
+        is_fallback = str(profile.get('source') or '').lower() == 'fallback'
+
+        if match_idx is not None:
+            base = merged[match_idx]
+            if is_fallback:
+                # Fallback profiles never overwrite curated data; only fill gaps.
+                for key, value in profile.items():
+                    if key in ('id', 'profile_source', 'profile_confidence', 'mlb_id'):
+                        continue
+                    if base.get(key) in (None, '', [], {}):
+                        base[key] = value
+            else:
+                for key, value in profile.items():
+                    if key in ('id', 'profile_source', 'profile_confidence', 'mlb_id') or key in identity_keys:
+                        continue
+                    if key in ('ratings', 'season_stats'):
+                        base_val = base.get(key)
+                        if not isinstance(base_val, dict):
+                            base_val = {}
+                        merged_map = dict(base_val)
+                        if isinstance(value, dict):
+                            merged_map.update(value)
+                        base[key] = merged_map
+                    elif key == 'arsenal' and isinstance(value, list) and value:
+                        base[key] = value
+                    elif key == 'hot_zones' and isinstance(value, list) and value:
+                        base[key] = value
+                    elif key == 'traits' and isinstance(value, list) and value:
+                        base[key] = value
+                    elif value is not None:
+                        base[key] = value
+                for key in identity_keys:
+                    if base.get(key) in (None, '') and profile.get(key) is not None:
+                        base[key] = profile.get(key)
+            if profile.get('mlb_id') is not None:
+                base['mlb_id'] = profile.get('mlb_id')
+            base['profile_source'] = profile.get('source')
+            base['profile_confidence'] = profile.get('confidence')
+            if profile.get('fallback_fields'):
+                base['profile_fallback_fields'] = list(profile.get('fallback_fields'))
+            continue
+
+        # New player not present in the base seed fixture.
+        record = profile
+        record.pop('profile_source', None)
+        record.pop('profile_confidence', None)
+        if record.get('id') is None:
+            record['id'] = record.get('mlb_id')
+        if record.get('role') in ('starter', 'pitcher') and not record.get('arsenal'):
+            record['role'] = 'pitcher'
+        merged.append(record)
+        new_idx = len(merged) - 1
+        by_name[_normalize_player_name(record.get('name'))] = new_idx
+        for key in ('mlb_id', 'id'):
+            if record.get(key) is not None:
+                by_mlb_id[record.get(key)] = new_idx
+
+    return merged
+
+
+def load_players_seed(profiles_path=None, use_statcast_profiles: bool = False) -> list:
+    """Loads authoritative 2026 players from seed_data_2026.json, optionally merged with profiles."""
+    base_players = []
     if SEED_DATA_PATH.exists():
         try:
-            with open(SEED_DATA_PATH, 'r') as f:
+            with open(SEED_DATA_PATH, 'r', encoding='utf-8') as f:
                 data = json.load(f)
             players = data.get('players', [])
             if players:
-                return players
+                base_players = players
         except Exception as e:
             print(f'Warning: Failed to load from {SEED_DATA_PATH}: {e}')
 
-    return []
+    resolved_profiles = None
+    if profiles_path:
+        resolved_profiles = Path(profiles_path)
+    elif use_statcast_profiles:
+        resolved_profiles = STATCAST_PROFILES_PATH
+
+    if resolved_profiles is not None:
+        if not resolved_profiles.exists():
+            raise FileNotFoundError(
+                f'Statcast profiles file not found: {resolved_profiles}. '
+                'Run scripts/build_player_profiles.py first.'
+            )
+        profile_players = load_profiles(resolved_profiles)
+        base_players = merge_players_seed(base_players, profile_players)
+        print(
+            f'Loaded {len(profile_players)} Statcast profile record(s) from {resolved_profiles}'
+        )
+
+    return base_players
 
 
 def reset_database() -> None:
@@ -45,7 +234,12 @@ def reset_database() -> None:
             print(f'Removed: {target.name}')
 
 
-def run_seed(fresh: bool = False, season: int = 2026) -> None:
+def run_seed(
+    fresh: bool = False,
+    season: int = 2026,
+    profiles_path=None,
+    use_statcast_profiles: bool = False,
+) -> None:
     if fresh:
         print('Resetting database...')
         reset_database()
@@ -53,11 +247,15 @@ def run_seed(fresh: bool = False, season: int = 2026) -> None:
     print('Initializing database schema...')
     init_db()
 
-    raw_players = load_players_seed()
+    raw_players = load_players_seed(
+        profiles_path=profiles_path,
+        use_statcast_profiles=use_statcast_profiles,
+    )
     if not raw_players:
         raise RuntimeError(
             f'No player seed data found at {SEED_DATA_PATH}. '
-            'Ensure the seed data file (backend/database/seed_data.json) is present.'
+            'Run `python3 scripts/build_seed_2026.py` to generate '
+            'backend/database/seed_data_2026.json from latest_rosters.json.'
         )
     print(f'Seeding {len(raw_players)} players for season {season}...')
 
@@ -94,6 +292,7 @@ def run_seed(fresh: bool = False, season: int = 2026) -> None:
         jersey_num_int = int(jersey_num) if str(jersey_num).isdigit() else 99
 
         motion_bio = p.get('motion_bio') or {}
+        vitals = p.get('vitals') or {}
         raw_ratings = p.get('ratings', {})
         arsenal = p.get('arsenal', [])
         season_stats = p.get('season_stats', {})
@@ -152,6 +351,7 @@ def run_seed(fresh: bool = False, season: int = 2026) -> None:
             throws=throws,
             bats=bats,
             motion_bio=motion_bio,
+            vitals=vitals,
             ratings=raw_ratings,
             arsenal=arsenal,
             pitch_arsenal=arsenal,
@@ -168,6 +368,10 @@ def run_seed(fresh: bool = False, season: int = 2026) -> None:
         order_str = f' [#{batting_order}]' if batting_order else ''
         print(f'  + {action} [{pid}] #{jersey_num_int} {p.get("name")} ({pos}){order_str} -> {team_full} ({role})')
 
+    _record_seed_metadata(
+        season=season,
+        profiles_applied=bool(profiles_path or use_statcast_profiles),
+    )
     print('Database seeding completed successfully.')
 
 
@@ -175,5 +379,21 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--fresh', action='store_true')
     parser.add_argument('--season', type=int, default=2026)
+    parser.add_argument(
+        '--profiles',
+        type=str,
+        default=None,
+        help='Path to a generated statcast_profiles.json to merge into seed records',
+    )
+    parser.add_argument(
+        '--use-statcast-profiles',
+        action='store_true',
+        help='Merge backend/database/statcast_profiles.json if present',
+    )
     args = parser.parse_args()
-    run_seed(fresh=args.fresh, season=args.season)
+    run_seed(
+        fresh=args.fresh,
+        season=args.season,
+        profiles_path=args.profiles,
+        use_statcast_profiles=args.use_statcast_profiles,
+    )

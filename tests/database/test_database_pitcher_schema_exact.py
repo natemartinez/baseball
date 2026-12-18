@@ -3,7 +3,7 @@
 Unit Test Suite: Database Pitcher Schema Exact Parity with Authoritative Seed Data.
 
 Validates that backend/database (SQLite storage, queries, and _row_to_dict)
-matches the pitcher JSON schema seen in backend/database/seed_data.json exactly,
+matches the pitcher JSON schema seen in backend/database/seed_data_2026.json exactly,
 key-for-key, type-for-type, and value-for-value.
 """
 
@@ -17,7 +17,7 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 from backend.database.db import get_player, get_team_roster, init_db
 from backend.engine.models.player import Player
 
-SEED_DATA_PATH = ROOT_DIR / "backend" / "database" / "seed_data.json"
+SEED_DATA_PATH = ROOT_DIR / "backend" / "database" / "seed_data_2026.json"
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +29,7 @@ def seed_pitchers():
         p for p in data.get("players", [])
         if p.get("position") in ("P", "SP", "RP", "CP") or p.get("role") in ("pitcher", "starter")
     ]
-    assert len(pitchers) == 4, f"Expected 4 pitchers in seed DB, found {len(pitchers)}"
+    assert len(pitchers) >= 30, f"Expected full 2026 pitching staffs in seed DB, found {len(pitchers)}"
     return pitchers
 
 
@@ -97,7 +97,7 @@ def test_pitcher_hydration_and_statcast_rating_aliases():
     assert mclean.id == 101
     assert mclean.name == "Nolan McLean"
     assert mclean.is_pitcher is True
-    assert mclean.jersey_number == 56
+    assert mclean.jersey_number == 26  # official 2026 roster snapshot
     assert mclean.throws == "R"
     assert mclean.bats == "R"
 
@@ -120,11 +120,11 @@ def test_pitcher_hydration_and_statcast_rating_aliases():
     # Serialization preserves schema
     serialized = mclean.to_dict()
     assert serialized["id"] == 101
-    assert serialized["jersey_number"] == 56
+    assert serialized["jersey_number"] == 26
     assert serialized["throws"] == "R"
     assert "arsenal" in serialized
     assert len(serialized["arsenal"]) == 4
-    assert serialized["season_stats"]["era"] == 3.64
+    assert serialized["season_stats"]["era"] == 3.16
     assert serialized["live_game_stats"]["pitch_count"] == 18
 
 

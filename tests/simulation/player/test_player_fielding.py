@@ -98,21 +98,29 @@ def test_speed_and_fielding_separation_and_roster_hydration():
             players_by_name[p.name] = p
 
     lindor = players_by_name["Francisco Lindor"]
-    alonso = players_by_name["Pete Alonso"]
+    stanton = players_by_name["Giancarlo Stanton"]
     assert lindor.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.85, abs=1e-3)
-    assert alonso.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.52, abs=1e-3)
-    assert lindor.get_sprint_speed_fps() > alonso.get_sprint_speed_fps()
-    assert lindor.get_reaction_time_s() < alonso.get_reaction_time_s()
+    assert stanton.get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.50, abs=1e-3)
+    assert lindor.get_sprint_speed_fps() > stanton.get_sprint_speed_fps()
+    assert lindor.get_reaction_time_s() < stanton.get_reaction_time_s()
 
-    # Supplementary position players (batting_order >= 10) must not be masked at 65.0
-    supp_players = [
+    # Bench/depth position players (batting_order >= 10) from the full 2026
+    # seed must retain their seeded speed/defensive ratings rather than being
+    # masked by fallback defaults.
+    bench_players = [
         p for p in players_by_name.values()
-        if p.ratings.get("speed") == 75.0 and p.ratings.get("fielding") == 75.0
+        if (getattr(p, "batting_order", None) or 0) >= 10
     ]
-    assert supp_players
-    assert supp_players[0].get_defensive_rating("range") == pytest.approx(75.0, abs=1e-3)
-    assert supp_players[0].get_defensive_rating("reaction") == pytest.approx(75.0, abs=1e-3)
-    assert supp_players[0].get_sprint_speed_fps() == pytest.approx(23.0 + 7.5 * 0.75, abs=1e-3)
+    assert bench_players
+    for bench_player in bench_players:
+        speed_rating = bench_player.ratings.get("speed")
+        assert speed_rating is not None
+        assert bench_player.get_sprint_speed_fps() == pytest.approx(
+            23.0 + 7.5 * (float(speed_rating) / 100.0), abs=1e-3
+        )
+        assert bench_player.get_defensive_rating("range") == pytest.approx(
+            float(bench_player.ratings.get("range")), abs=1e-3
+        )
 
 
 def test_player_explicit_none_defensive_ratings_backfilled():

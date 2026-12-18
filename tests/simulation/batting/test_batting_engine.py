@@ -112,12 +112,13 @@ def test_normalize_hot_zones_uses_multiplier_and_neutral_defaults():
 
 
 def test_batter_ratings_come_from_the_actual_player():
-    gleyber = get_player(4)
-    ratings = BatterInstanceManager.get_adjusted_ratings(gleyber, pitcher_hand='R')
-    assert ratings.power == 78
-    assert ratings.contact == 82
-    assert ratings.vision == 80
-    assert ratings.speed == 70
+    stanton = get_player(4)  # legacy 4 maps to Giancarlo Stanton on 2026 rosters
+    assert stanton.name == 'Giancarlo Stanton'
+    ratings = BatterInstanceManager.get_adjusted_ratings(stanton, pitcher_hand='R')
+    assert ratings.power == 99
+    assert ratings.contact == 72
+    assert ratings.vision == 74
+    assert ratings.speed == 50
     assert ratings.hot_zones['heart'] == DEFAULT_BATTER_ZONES['heart']
 
     judge = get_player(2)
@@ -268,12 +269,13 @@ def test_seeded_game_engine_sequence_is_reproducible():
 
 
 def test_game_state_reports_real_batter_telemetry_and_live_stats():
-    gleyber_game = _game(seed=3, batter_id=4)
-    payload = gleyber_game.get_game_state_payload()['current_batter']
+    batter_game = _game(seed=3, batter_id=4)
+    payload = batter_game.get_game_state_payload()['current_batter']
+    assert payload['name'] == 'Giancarlo Stanton'
     assert payload['handedness'] in ('R', 'L', 'S')
-    assert payload['power'] == 78
-    assert payload['contact'] == 82
-    assert payload['vision'] == 80
+    assert payload['power'] == 99
+    assert payload['contact'] == 72
+    assert payload['vision'] == 74
     assert payload['hot_zones']['heart'] == DEFAULT_BATTER_ZONES['heart']
     assert payload['stats'] == {'at_bats': 0, 'hits': 0, 'rbis': 0, 'home_runs': 0}
 
@@ -283,9 +285,9 @@ def test_game_state_reports_real_batter_telemetry_and_live_stats():
     assert judge_payload['hot_zones']['heart'] != DEFAULT_BATTER_ZONES['heart']
     assert 'DEAD_RED_PULL' in judge_payload['traits']
 
-    gleyber_game.sim_at_bat()
+    batter_game.sim_at_bat()
     assert isinstance(
-        gleyber_game.get_game_state_payload()['current_batter']['stats'], dict
+        batter_game.get_game_state_payload()['current_batter']['stats'], dict
     )
 
 

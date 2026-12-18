@@ -19,11 +19,11 @@ DB_PATH = DB_DIR / "mlb.db"
 LEGACY_PLAYER_ID_MAP: dict[int, int] = {
     1: 101,  # Nolan McLean (P)
     2: 201,  # Aaron Judge (RF)
-    3: 202,  # Juan Soto (RF)
-    4: 199,  # Gleyber Torres (2B)
+    3: 202,  # Juan Soto (LF, NYM)
+    4: 203,  # Giancarlo Stanton (DH) - replaces departed Gleyber Torres
     5: 203,  # Giancarlo Stanton (DH)
     6: 301,  # Francisco Lindor (SS)
-    7: 302,  # Pete Alonso (1B)
+    7: 301,  # Francisco Lindor (SS) - replaces departed Pete Alonso
     8: 401,  # Gerrit Cole (P)
     9: 102,  # Kodai Senga (P)
 }
@@ -159,6 +159,14 @@ def init_db():
         conn.execute("PRAGMA synchronous = NORMAL;")
         cursor = conn.cursor()
 
+        # 0. Seed/schema metadata (used for seed version migration checks)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
+
         # 1. Teams lookup
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS teams (
@@ -263,6 +271,36 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_players_name 
             ON players(name);
         """)
+
+
+def set_metadata(key: str, value: Any) -> None:
+    """Stores a metadata key/value pair in SQLite (used for seed versioning)."""
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
+        conn.execute(
+            """
+            INSERT INTO metadata (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (str(key), str(value)),
+        )
+
+
+def get_metadata(key: str, default: Optional[str] = None) -> Optional[str]:
+    """Reads a metadata value from SQLite, returning default if unavailable."""
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT value FROM metadata WHERE key = ?", (str(key),)
+            ).fetchone()
+            return row[0] if row else default
+    except sqlite3.Error:
+        return default
 
 
 def get_or_create_team(

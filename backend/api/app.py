@@ -13,7 +13,7 @@ from backend.api.routes import api_bp
 from backend.api.sessions import SessionManager
 import backend.database.db as db_module
 from backend.database.roster_store import roster_store
-from backend.database.seed import run_seed
+from backend.database.seed import is_seed_current, run_seed
 
 
 DEFAULT_DEV_CORS_ORIGINS: List[str] = [
@@ -70,15 +70,27 @@ def parse_positive_float_env(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def _database_has_rosters() -> bool:
+    db_path = db_module.DB_PATH
+    if not db_path.exists():
+        return False
+    try:
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute('SELECT COUNT(*) FROM teams').fetchone()
+            return bool(row and int(row[0]) > 0)
+    except sqlite3.Error:
+        return False
+
+
 def _needs_database_seed() -> bool:
     db_path = db_module.DB_PATH
     if not db_path.exists():
         return True
+    if not _database_has_rosters():
+        return True
     try:
-        with sqlite3.connect(db_path) as conn:
-            row = conn.execute('SELECT COUNT(*) FROM teams').fetchone()
-            return not row or int(row[0]) == 0
-    except sqlite3.Error:
+        return not is_seed_current(season=2026)
+    except Exception:
         return True
 
 
@@ -87,8 +99,9 @@ def _ensure_database_seeded() -> None:
         return
     if not _needs_database_seed():
         return
+    fresh = db_module.DB_PATH.exists()
     try:
-        run_seed(fresh=False)
+        run_seed(fresh=fresh)
     except Exception as exc:
         raise RuntimeError(
             f'Failed to auto-seed database at {db_module.DB_PATH}. '

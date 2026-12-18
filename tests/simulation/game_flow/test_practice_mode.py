@@ -24,7 +24,7 @@ def test_practice_freezes_the_drill_state_and_repeats_exact_delivery(make_game):
     assert state['strikes'] == 0
     assert state['outs'] == 0
     assert state['bases'] == {'first': None, 'second': None, 'third': None}
-    assert state['current_batter']['name'] == 'Gleyber Torres'
+    assert state['current_batter']['name'] == 'Giancarlo Stanton'
     assert resolved['pitch_details']['pitch_result'] == 'CALLED_STRIKE'
 
     second = game.mode_controller.throw_pitch(
