@@ -9,47 +9,24 @@ The engine is organized around one causal chain — **Strategy → Intent → Ex
 ## How One Pitch Flows Through the Engines
 
 ```mermaid
-flowchart TD
-  Client["Expo Client\nHUD · Pitch Selector · 3D Field"]
-  API["Flask API\nX-Session-Id → SessionState"]
-  GE["GameEngine\nstate manager & single mutation boundary"]
-  OR["PitchFlowOrchestrator\ntwo-phase pitch state machine"]
-  PE["PitchingEngine\nstrategy · intent · delivery execution"]
-  BE["BattingEngine\ndecision · bat collision · contact outcome"]
-  FP["Fielding & Physics\nball_flight · fielder_intercept · throw · runner timing"]
-  STATE["state_mutator\nStateDiff → GameEngine._commit"]
-  SER["Serialization\npacket_builder · state_payload · arsenal_payload"]
-  DATA["RosterStore — Cold Path\nplayers · lineups · strategies · hot/cold zones · baselines"]
+flowchart LR
+  Client["Expo Client"]
+  API["Flask API"]
+  GE["GameEngine\nstate + single commit"]
+  OR["PitchFlowOrchestrator"]
+  PE["PitchingEngine"]
+  BE["BattingEngine"]
+  FP["Fielding & Physics"]
 
-  Client -->|"POST /api/pitch/throw\npitch + target + timing"| API
-  API -->|"throw_pitch(...)"| GE
-  GE -->|"PitchContext · intent · target"| OR
-  OR -->|"PitchContext / CountSnapshot"| PE
-  PE -->|"delivery telemetry\nvelocity · break/shape · realized plate location\nstrike/ball · release point"| OR
-  OR -->|"PendingPitch + Stage 1 packet"| GE
-  GE --> SER
-  SER -->|"pitch telemetry & flight"| API
-  API -->|"animate ball / trail\nawait batter action"| Client
-
-  Client -->|"POST /api/pitch/resolve\ndecision / SwingInput"| API
-  API -->|"resolve_pitch(...)"| GE
-  GE -->|"resolve pending pitch"| OR
-  OR -->|"BatterReaction + PitchContext"| BE
-  BE -->|"BatterActivity\nwhiff / foul / in-play\nEV · launch angle · spray angle"| OR
-  OR -->|"contact + launch\n(if in play)"| FP
-  FP -->|"batted-ball flight\nintercept · throw · runner timing"| OR
-  OR -->|"resolved activity"| GE
-  GE -->|"StateDiff: count · outs · bases\nscore · lineup · game over"| STATE
-  STATE -->|"single state update"| GE
-  GE --> SER
-  SER -->|"updated state + outcome\nnext batter / play result"| API
-  API --> Client
-
-  DATA -.->|"cached Cold Path baselines"| GE
-  DATA -.-> PE
-  DATA -.-> BE
-  DATA -.-> FP
+  Client -->|"1 · throw"| API --> GE --> OR --> PE
+  PE -->|"realized delivery"| OR -->|"pitch telemetry"| GE --> API -->|"animate pitch"| Client
+  Client -->|"2 · resolve"| API --> GE --> OR --> BE
+  BE -->|"contact"| OR
+  OR -->|"if in play"| FP -->|"play result"| OR
+  OR -->|"resolved activity"| GE -->|"StateDiff"| API --> Client
 ```
+
+`GameEngine` owns game state and the single commit. `PitchFlowOrchestrator` sequences the two phases and passes data between the pitching, batting, and fielding/physics engines; only the resolved result changes count, outs, bases, score, or lineup.
 
 **Two-phase pitch contract:**
 - **Stage 1 (`POST /api/pitch/throw`)** runs `GameEngine → PitchFlowOrchestrator → PitchingEngine` and returns delivery telemetry. The client animates the ball and waits for the batter.
