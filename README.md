@@ -1,125 +1,95 @@
 # MLB Baseball Simulation
 
-A deterministic baseball simulation engine built from Statcast-calibrated inputs, explicit baseball decision logic, and shared physics contracts, with a vendored React Native / Expo 3D broadcast client.
+An unofficial, educational baseball simulator: a Python game engine with a 3D React Native / Expo client. You can call pitches, swing, and watch the ball, fielders, and runners resolve a full nine-inning game between the New York Mets and New York Yankees.
 
-The engine is organized around one causal chain — **Strategy → Intent → Execution → Result** — and separates static **Cold Path** setup from the per-pitch **Hot Path**.
+> Not affiliated with or endorsed by Major League Baseball. Team and player names are used for an unofficial fan simulation; player ratings and outcomes are simulations, not real-world scouting or predictions.
 
 ---
 
-## How One Pitch Flows Through the Engines
+## What You Can Do
+
+- Play a nine-inning Mets vs Yankees game in the browser with a 3D field view.
+- Choose pitches, set targets, and time your swing (or let the CPU handle decisions).
+- Manage lineups and the starting rotation/bullpen.
+- Open a box score, pitch-by-pitch feed, 3D pitch trajectory viewer, and AI strategy/pitch-decider panel.
+
+The playable teams and rosters are limited to the Mets and Yankees. Batting-practice components and endpoints remain in the codebase but are not currently exposed in the main settings menu.
+
+---
+
+## How a Pitch Works
+
+Each pitch follows one sequence:
 
 ```mermaid
 flowchart LR
-  PE["PitchingEngine\ndelivery · strike/ball"] -->|"pitch path\n& plate location"| BE["BattingEngine\nswing/take · contact"]
-  BE -->|"contact\nEV · LA · spray"| FP["Fielding & Physics\nflight · intercept · play"]
-  BE -->|"whiff / foul"| GE["GameEngine\nstate manager"]
-  FP -->|"play result"| GE
-  GE -.->|"next pitch context"| PE
+  P["Pitching\nwho, what, where"] --> B["Batting\nswing or take"]
+  B -->|"ball in play"| F["Fielding & runners\nball flight, throws, outs"]
+  B -->|"whiff or foul"| G["Game state\ncount, outs, bases, score"]
+  F --> G
+  G -.->|"next pitch"| P
 ```
 
-`PitchFlowOrchestrator` sequences the pitch/resolve handoff, and `GameEngine` commits each resolved result as a single `StateDiff` update to count, outs, bases, score, and lineup.
+In plain terms:
 
-**Two-phase pitch contract:**
-- **Stage 1 (`POST /api/pitch/throw`)** runs `GameEngine → PitchFlowOrchestrator → PitchingEngine` and returns delivery telemetry. The client animates the ball and waits for the batter.
-- **Stage 2 (`POST /api/pitch/resolve`)** runs the batter decision/swing through `BattingEngine`, then fielding physics if the ball is in play, applies a single `StateDiff`, and returns the updated game state.
+1. **The pitcher decides** what to throw and where (pitch type, zone, intent).
+2. **The batter decides** whether to swing and where/when to aim.
+3. **If contact happens**, the ball gets an exit velocity, launch angle, and spray direction; fielders pursue it, throw to a base, and runners advance.
+4. **One game engine** applies the result to count, outs, bases, score, and lineup.
 
-**The core rule:** `GameEngine` is the only component that mutates game state (`balls`, `strikes`, `outs`, `bases`, `score`, `lineups`). `PitchingEngine`, `BattingEngine`, fielding physics, and `PitchFlowOrchestrator` calculate outcomes; `state_mutator` applies them through one commit boundary.
+Strikes and balls are not hard-coded outcomes. The pitch arrives at a real location, and it is called a strike or ball by comparing that location with the strike-zone boundaries.
 
----
+### Design idea: Strategy → Intent → Execution → Result
 
-## Strategy → Intent → Execution → Result
+The engine keeps those four layers separate so it is clear why something happened:
 
-Each layer is separate so show *why* an outcome happened.
+- **Strategy:** game situation, player traits/ratings, and manager/player approach.
+- **Intent:** what the pitcher or batter is trying to do (for example, target a zone or swing/take).
+- **Execution:** the actual delivery or swing and any natural variation/dispersion.
+- **Result:** the physical outcome and the resulting state change.
 
-### Pitcher
-
-- **Strategy:** team pitching plan, game flow (inning/score/outs/count/runners), platoon matchup, pitch arsenal, pitcher confidence/stamina, and manager overrides.
-- **Intent:** pitch target intent (`STRIKE` / `CHASE` / `WASTE`) plus zone/custom target.
-- **Execution:** release timing, command dispersion, realized velocity, break/shape, spin, and delivery location.
-- **Result:** the realized ball position is classified geometrically as a strike or ball against the rulebook zone; the pitch is recorded in the sequence and pitcher stats.
-
-### Batter
-
-- **Strategy:** team approach, game flow, hitter hot/cold zones, platoon matchup, swing/take tendencies, and manager or player approach.
-- **Intent:** swing/take plan and timing/charge target.
-- **Execution:** swing path, bat timing, and bat-ball collision.
-- **Result:** contact type (whiff / foul / in play), exit velocity, launch angle, and spray angle; if the ball is in play, fielding reaction, route, glove reach, throw flight, runner timing, and the resulting `StateDiff`.
-
-Strikes and balls are never scripted: they are derived from where the ball actually ends up. The pitcher's Stage 1 delivery and the batter's Stage 2 reaction feed the same fielding physics and single state commit.
+For performance, static data is prepared once ("cold path"), while each pitch updates only live game state ("hot path").
 
 ---
 
-## Cold Path vs. Hot Path
+## Data: Where It Comes From and What Is Approximate
 
-- **Cold Path (load / mound entry / substitution):** `seed_data_2026.json` (full 2026 NYM/NYY rosters built from `latest_rosters.json` plus curated profile overrides) seeds SQLite; `RosterStore.warmup()` hydrates players into normalized ratings and physical units; `lineup.py` builds a 9-man lineup with batting order 1–9; `ActivePitcherState`, baseline arsenals, `ActiveDefense`, team strategies, and 13-zone hot/cold profiles are cached once per session.
-- **Hot Path (every pitch):** engines read cached baselines and evaluate only live state — count/fatigue/confidence/effectiveness, pitch execution, swing/contact physics, trajectory/intercept/throw/runner timing, and state mutation. No raw roster parsing or heavy setup per pitch.
+Honesty matters here: this is a simulation built on a fixed offline data snapshot, not a live MLB feed.
 
----
+- **`backend/database/seed_data_2026.json`** — runtime rosters: **40 Mets and 34 Yankees** from the official 2026 40-man snapshot in `latest_rosters.json` (fetched 2026-11-17 from the MLB Stats API). `scripts/build_seed_2026.py` builds this file offline and deterministically. It also maps 2026 season stats and player identity (team, jersey, handedness, height/weight, strike zone).
+- **Curated vs. derived player profiles** — 8 players that also exist in the original `seed_data.json` keep hand-tuned gameplay ratings/arsenals/zone profiles (Nolan McLean, Aaron Judge, Juan Soto, Giancarlo Stanton, Francisco Lindor, Gerrit Cole, Kodai Senga, Sean Manaea). The remaining 66 players receive **deterministic approximate profiles** derived from their 2026 season stats, position, and handedness — these are not official scouting grades.
+- **`backend/database/latest_rosters.json`** — committed Stats API snapshot used as the roster source. It is not refreshed automatically; to update, replace/refresh the snapshot and run `python3 scripts/build_seed_2026.py`.
+- **`backend/database/mlb.db`** — local SQLite database created from `seed_data_2026.json`. The app auto-seeds it on startup if missing, empty, or built from an older seed checksum (`AUTO_SEED=0` disables auto-seeding). Runtime roster loading reads SQLite only.
+- **Optional Statcast tooling** (`scripts/fetch_statcast.py`, `build_player_profiles.py`, `validate_statcast.py`) can download public Baseball Savant data into a gitignored offline cache, derive player profiles, and compare them with seeded simulations. It is **not required to run the app**, nothing is fetched at runtime, and generated Statcast profiles are opt-in via `seed.py --use-statcast-profiles`.
 
-## Statcast-Calibrated Realism
+### Model and Scope Limitations
 
-Public baseball/Statcast-style data provides the empirical backbone (not a live feed):
-
-### Where the data comes from
-
-- **`seed_data_2026.json`** — authoritative runtime seed containing the full official 2026 40-man rosters for the Mets (40 players) and Yankees (34 players). Generated offline by `scripts/build_seed_2026.py` from the committed 2026-11-17 `latest_rosters.json` snapshot plus curated gameplay overrides for matching players (Nolan McLean, Aaron Judge, Juan Soto, Giancarlo Stanton, Francisco Lindor, Gerrit Cole, Kodai Senga, Sean Manaea). All players carry official identity (team, jersey, handedness, bio vitals) and mapped 2026 season stats; non-curated players receive deterministic derived ratings and engine-compatible arsenals/motion profiles.
-- **`seed_data.json`** — curated offline fixture/overrides for the original 10 core Yankees/Mets players containing tuned ratings, arsenals, hot/cold zones, traits, and game-sample stats. It is never modified by pipelines; `scripts/build_seed_2026.py` uses it as local overrides for matched 2026 players. It is retained for generator input and data-pipeline regression tests.
-- **`latest_rosters.json`** — committed official MLB Stats API 2026 40-man snapshot (`fetched_at` 2026-11-17, source `https://statsapi.mlb.com/api/v1/teams/{147,121}/roster?rosterType=40Man&hydrate=person(stats(type=season))`), including bio data, positions, handedness, height/weight, strike-zone dimensions, and 2026 season stats. Rebuild the roster seed with `python3 scripts/build_seed_2026.py` after refreshing this snapshot.
-- **Raw Statcast ingestion (optional, offline-cached)** — `scripts/fetch_statcast.py` fetches pitch-level Baseball Savant rows in monthly chunks (via `pybaseball.statcast()` with a direct Savant CSV fallback) into gitignored `data/raw/statcast/season=YYYY/month=MM/*.parquet` (CSV fallback when `pyarrow` is unavailable) plus `manifest.json` with query, row count, checksum, and schema version. Chunks are resumable and reusable with `--offline`.
-- **Generated profiles** — `scripts/build_player_profiles.py` normalizes units/signs (Savant `pfx_x`/`pfx_z` ft→in, LHP glove-side mirror, induced vertical break), computes league baselines and per-player pitcher/batter profiles, and writes `backend/database/statcast_profiles.json` (with sample sizes, confidence, and fallback metadata). `scripts/validate_statcast.py` compares empirical baselines against seeded ~2,000-PA simulations and writes `backend/database/statcast_calibration.json`, flagging out-of-band deltas and below-threshold players.
-- **`mlb.db` (SQLite)** — downstream of `seed_data_2026.json`: `backend/database/seed.py` initializes the schema and loads the 2026 rosters (or, opt-in, merges generated profile records with `--profiles PATH` / `--use-statcast-profiles`, preserving 2026 identity fields). SQLite stores seed version/checksum metadata, so local databases built from an older seed are automatically re-seeded on startup when `AUTO_SEED` is enabled (set `AUTO_SEED=0` to opt out). `RosterStore.warmup()` reads SQLite only; runtime `latest_rosters.json` supplementation has been removed.
-- **Pitch-level Statcast fields** are not fetched live at Flask runtime. "Statcast-calibrated" means derived profiles and physics models are calibrated to baseball-like distributions; generated Statcast profiles remain opt-in via `seed.py --use-statcast-profiles` after validation gates pass.
-
-### Running the offline-friendly data pipeline
-
-```bash
-# Rebuild the authoritative 2026 rosters from the committed snapshot (stdlib only, deterministic)
-python3 scripts/build_seed_2026.py
-python3 backend/database/seed.py --fresh   # auto-seed also migrates stale mlb.db on startup
-
-pip install -r scripts/requirements-data.txt   # optional data-only tooling (pandas/numpy/pyarrow/pybaseball)
-
-# 1. Fetch raw Savant chunks (defaults to 2025-2026 regular-season windows; use --offline for cached runs)
-python scripts/fetch_statcast.py --seasons 2025,2026 --team-ids NYY,NYM
-# or: python scripts/fetch_statcast.py --start-date 2026-05-01 --end-date 2026-05-31 --player-ids 592450
-
-# 2. Build profiles + league baselines (never modifies seed_data.json or seed_data_2026.json)
-python scripts/build_player_profiles.py
-
-# 3. Validate against seeded simulations (writes statcast_calibration.json)
-python scripts/validate_statcast.py --sim-pa 2000
-
-# 4. Opt-in Statcast profile adoption on top of the 2026 roster seed
-python backend/database/seed.py --fresh --use-statcast-profiles
-# or: python backend/database/seed.py --fresh --profiles path/to/statcast_profiles.json
-```
-
-Raw pulls are chunked with retry/backoff and should be kept modest for Savant rate limits; `RUN_LIVE_DATA_TESTS=1 python3 -m pytest tests/data_pipeline/test_fetch.py -k live` runs an opt-in live smoke test. Default tests never touch the network (golden fixture: `tests/data_pipeline/fixtures/savant_sample.csv`). Provenance (`source`, `fetched_at`, `date_range`, `row_count`, `schema_version`) is recorded in manifests and artifacts; raw `data/raw/` stays out of git.
-
-- **Player/arsenal inputs used by the engines:** exit velocity / launch angle / spray, whiff/chase/zone/ground-ball rates, stuff+ / run value, pitch velocity/spin/axis/HB/IVB, break rating, command/control, hot/cold zone slugging maps, sprint speed, reaction time, glove reach, and arm traits.
-- **Physics:** deterministic pitch delivery + command dispersion, swept-cylinder bat-ball collision (`Bat.resolve_swing`), closed-form drag/lift/spin batted-ball flight (`ball_flight.py`), fielder pursuit/intercept, throw flight, and runner timing.
-- **Calibration:** seeded distribution tests check realistic K%/BB%/HR%/BABIP bands alongside exact physics/geometry regression tests; the frontend mirrors shared pitch-path contracts (`pitchPath.ts`) for visual parity.
+- Pitch flight uses a **simplified analytical curve** driven by release point, target location, gravity, and supplied horizontal/vertical break. It is **not a full Magnus-force / spin-capture solver**.
+- Bat-ball contact uses an approximate swept-cylinder collision; batted-ball flight uses simplified drag, gravity, bounce, and roll approximations — not a full aerodynamic simulation.
+- Fielding routes, throws, runner timing, injuries/weather/park effects, and substitutions are simplified or absent.
+- Results are deterministic given the same seed and inputs; they are not predictions of real games.
+- Games are single-process in-memory sessions (no accounts, multiplayer, or permanent save data). Restarting the server resets active games, and the backend runs as a single worker.
 
 ---
 
 ## Quickstart
 
-### Backend
+Requirements: Python 3.11+ (tested on 3.13), Node.js 20+ (tested on 24), and npm.
+
+### 1. Backend (Flask API)
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
 
-# Auto-seed runs on startup if mlb.db is missing, empty, or built from an older seed version.
-# To seed explicitly (full 2026 Mets & Yankees 40-man rosters):
-python3 scripts/build_seed_2026.py   # regenerate seed_data_2026.json if needed
+# Optional: explicitly seed the 2026 rosters; otherwise auto-seeding runs on first start.
 python backend/database/seed.py --fresh
 
-python main.py          # http://0.0.0.0:5050
+python main.py          # http://localhost:5050
 ```
 
-### Frontend
+### 2. Frontend (Expo web client)
 
 ```bash
 cd frontend/app
@@ -128,57 +98,56 @@ cp .env.example .env    # EXPO_PUBLIC_API_URL defaults to http://localhost:5050
 npx expo start --web    # http://localhost:8081
 ```
 
-Or from the repo root: `./scripts/dev.sh` boots Flask + Expo web together.
-
-### Tests
+Or start both from the repo root:
 
 ```bash
-./scripts/run_tests.sh
-# or:
-pytest -n auto tests/
-cd frontend/app && npm test && npm run build
+./scripts/dev.sh
 ```
 
 ---
 
-## Sessions, API & Production Notes
+## Tests
 
-- Each client tab/app launch sends a generated `X-Session-Id` header for an isolated in-memory game; requests without the header use a shared `default` session.
-- Sessions use per-session locks, bounded LRU eviction, and TTL (`MAX_SESSIONS=500`, `SESSION_TTL_SECONDS=7200`).
-- **In-memory sessions require a single worker process** (`--workers 1 --threads 4`, as in `Procfile`/`Dockerfile`). Multiple workers split sessions; use a shared store before horizontal scaling.
-- Game state resets on process restart; refresh keeps the game within the same session.
-- Invalid `X-Session-Id` values (`[A-Za-z0-9_-]{1,64}`) return `400`.
+```bash
+./scripts/run_tests.sh          # backend suite (pytest)
+# or:
+pytest -n auto tests/
 
-Key endpoints:
+cd frontend/app
+npm test && npm run build       # frontend tests + TypeScript check
+```
+
+Default tests are offline (they use fixtures, not live network calls). The optional live Savant smoke test runs only with `RUN_LIVE_DATA_TESTS=1`.
+
+---
+
+## Project Layout
+
+- `backend/engine/` — game rules and simulation engines for pitching, batting, fielding/physics, and state updates.
+- `backend/api/` — Flask routes and per-session game state.
+- `backend/database/` — seed data, seed builder inputs, SQLite schema, and roster cache.
+- `frontend/app/` — React Native / Expo 3D client (also builds for web).
+- `scripts/` — seeding, roster fetching, optional Statcast data pipeline, and dev/test helpers.
+- `tests/` — backend simulation/API/database tests; frontend tests live beside source files under `frontend/app/src`.
+
+---
+
+## Selected API Endpoints (for Developers)
+
+The bundled client talks to the Flask API. Requests can include an `X-Session-Id` header to keep separate game sessions isolated.
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | Health & active-game status for session |
-| `GET` | `/api/state` | Full game state, batter/pitcher, lineups, rotations |
-| `POST` | `/api/start_game` | Initialize a new 9-inning game for the session |
-| `POST` | `/api/pitch/throw` | Stage 1: pitch delivery telemetry |
-| `POST` | `/api/pitch/resolve` | Stage 2: batter reaction → outcome & state update |
-| `POST` | `/api/pitch` | Legacy combined single-call pitch execution |
-| `POST` | `/api/sim_at_bat` | Fast-forward current at-bat |
-| `POST` | `/api/reset` | Reset session game and reload rosters |
-| `POST` | `/api/swap_lineup` / `/api/swap_rotation` | Edit lineup / rotation |
+| `GET` | `/api/health` | Health and active-game status for the session |
+| `GET` | `/api/state` | Current game state, batter/pitcher, lineups, rotations |
+| `POST` | `/api/start_game` | Start a new nine-inning game |
+| `POST` | `/api/pitch/throw` | Start a pitch: delivery/ball flight telemetry |
+| `POST` | `/api/pitch/resolve` | Batter decision/swing and play resolution |
+| `POST` | `/api/pitch` | Legacy combined pitch call |
+| `POST` | `/api/sim_at_bat` | Fast-forward the current at-bat |
+| `POST` | `/api/reset` | Reset the session game and reload rosters |
+| `POST` | `/api/swap_lineup` / `/api/swap_rotation` | Edit lineup or rotation order |
 | `GET` | `/api/teams`, `/api/teams/selection`, `/api/rosters` | Team metadata and rosters |
-| `POST` | `/api/debug/hit` | Debug hit solver; gated by `ENABLE_DEBUG_ROUTES=1` |
+| `POST` | `/api/debug/hit` | Debug hit solver (disabled unless `ENABLE_DEBUG_ROUTES=1`) |
 
-Configuration uses environment variables (see `.env.example`): `PORT`, `HOST`, `FLASK_DEBUG`, `ENABLE_DEBUG_ROUTES`, `AUTO_SEED`, `CORS_ORIGINS`, `MAX_SESSIONS`, `SESSION_TTL_SECONDS`. Flask does not auto-load `.env`; export variables or set them in your deployment platform.
-
-Production backend:
-
-```bash
-gunicorn --workers 1 --threads 4 --bind 0.0.0.0:${PORT:-5050} wsgi:app
-```
-
-Production web client:
-
-```bash
-cd frontend/app
-EXPO_PUBLIC_API_URL=https://your-api-domain.example.com npm run build:web
-# static output in frontend/app/dist/; add its origin to CORS_ORIGINS
-```
-
-`EXPO_PUBLIC_*` values are inlined at build time; put frontend values in `frontend/app/.env` (see `frontend/app/.env.example`). Backend `/api/debug/hit` returns `404` unless `ENABLE_DEBUG_ROUTES=1`, `FLASK_DEBUG=1`, or testing mode is active; `<HitTestLauncher>` shows only when `__DEV__` is true or `EXPO_PUBLIC_ENABLE_DEBUG_TOOLS=true`.
+Environment configuration is documented in `.env.example` (backend) and `frontend/app/.env.example` (client).
