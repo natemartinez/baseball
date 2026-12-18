@@ -10,6 +10,8 @@ import {
   type FielderRenderState,
 } from './fielderKinematics';
 import { CatchIndicator } from './CatchIndicator';
+import { DEFAULT_TEAM_UNIFORM, type TeamUniform } from './teamUniforms';
+import { YankeeCap } from './YankeeCap';
 import { useGameStore } from '../../store/gameStore';
 
 export const DEFAULT_SHOW_RESPONSIBILITY_RINGS = false;
@@ -60,6 +62,7 @@ export interface FielderLayerProps {
   activeBattedBall?: ActiveBattedBallData | null;
   cameraMode?: GameCameraMode | null;
   showResponsibilityRings?: boolean;
+  uniform?: TeamUniform;
 }
 
 /**
@@ -74,6 +77,7 @@ export const FielderLayer = React.memo(function FielderLayer({
   activeBattedBall,
   cameraMode = null,
   showResponsibilityRings = DEFAULT_SHOW_RESPONSIBILITY_RINGS,
+  uniform = DEFAULT_TEAM_UNIFORM,
 }: FielderLayerProps = {}) {
   const elapsedRef = useRef(0);
   const activeBallIdRef = useRef<string | null>(null);
@@ -207,7 +211,7 @@ export const FielderLayer = React.memo(function FielderLayer({
                   FIELDER_MESH_DIMENSIONS.torso.radialSegments,
                 ]}
               />
-              <meshStandardMaterial color="#1E3A8A" roughness={0.7} />
+              <meshStandardMaterial color={uniform.jersey} roughness={0.7} />
             </mesh>
 
             {/* Fielder head */}
@@ -222,15 +226,34 @@ export const FielderLayer = React.memo(function FielderLayer({
               <meshStandardMaterial color="#E2E8F0" roughness={0.6} />
             </mesh>
 
-            {/* Cap visor pointing forward in local +Z */}
-            <mesh
-              position={FIELDER_MESH_DIMENSIONS.visor.position}
-              rotation={FIELDER_MESH_DIMENSIONS.visor.rotation}
-              castShadow={false}
-            >
-              <boxGeometry args={[...FIELDER_MESH_DIMENSIONS.visor.size]} />
-              <meshStandardMaterial color="#1E3A8A" roughness={0.5} />
-            </mesh>
+            {/* Yankees cap GLB (primitive visor remains as fallback/other teams) */}
+            {uniform.id === 'YANKEES' ? (
+              <YankeeCap
+                head={{
+                  radius: FIELDER_MESH_DIMENSIONS.head.radius,
+                  position: FIELDER_MESH_DIMENSIONS.head.position,
+                }}
+                fallback={
+                  <mesh
+                    position={FIELDER_MESH_DIMENSIONS.visor.position}
+                    rotation={FIELDER_MESH_DIMENSIONS.visor.rotation}
+                    castShadow={false}
+                  >
+                    <boxGeometry args={[...FIELDER_MESH_DIMENSIONS.visor.size]} />
+                    <meshStandardMaterial color={uniform.helmet} roughness={0.5} />
+                  </mesh>
+                }
+              />
+            ) : (
+              <mesh
+                position={FIELDER_MESH_DIMENSIONS.visor.position}
+                rotation={FIELDER_MESH_DIMENSIONS.visor.rotation}
+                castShadow={false}
+              >
+                <boxGeometry args={[...FIELDER_MESH_DIMENSIONS.visor.size]} />
+                <meshStandardMaterial color={uniform.helmet} roughness={0.5} />
+              </mesh>
+            )}
 
             {/* Glove on left arm pointing forward */}
             <mesh position={FIELDER_MESH_DIMENSIONS.glove.position} castShadow={false}>

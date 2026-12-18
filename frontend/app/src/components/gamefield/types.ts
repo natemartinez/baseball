@@ -8,6 +8,7 @@ import type {
 } from '../../types/api';
 import type { ControlMode, PitchPhase } from '../../store/gameStore';
 import type { GameCameraMode, ProjectedPlatePosition } from '../camera/types';
+import type { TeamUniform } from './teamUniforms';
 
 export type { GameCameraMode, ProjectedPlatePosition };
 
@@ -73,4 +74,6 @@ export interface GameFieldProps {
   batterSide?: 'L' | 'R';
   cpuSwingPlan?: CpuSwingPlan | null;
   onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
+  battingUniform?: TeamUniform;
+  fieldingUniform?: TeamUniform;
 }

@@ -32,6 +32,8 @@ export const GameField = React.memo(function GameField({
   batterSide,
   cpuSwingPlan,
   onBattingSwingSubmit,
+  battingUniform,
+  fieldingUniform,
 }: GameFieldProps) {
   const mode = cameraMode ?? 'PITCH';
   const isBatting = controlMode === 'BATTING';
@@ -62,6 +64,8 @@ export const GameField = React.memo(function GameField({
           batterSide={batterSide}
           cpuSwingPlan={cpuSwingPlan}
           onBattingSwingSubmit={onBattingSwingSubmit}
+          battingUniform={battingUniform}
+          fieldingUniform={fieldingUniform}
         />
       </Canvas>
       <FieldScrims birdseye={mode === 'BIRDSEYE' || mode === 'TRACKING' || mode === 'GROUNDER'} batting={isBatting} />

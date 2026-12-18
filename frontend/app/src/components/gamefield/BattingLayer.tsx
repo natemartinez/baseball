@@ -20,6 +20,7 @@ import {
   resolveBatterStanceHandle,
 } from './batterPlacement';
 import { solveBatterPose, type BatterPhase } from './batterPose';
+import type { TeamUniform } from './teamUniforms';
 import { useThree } from './useThree';
 
 const DEFAULT_AIM: Vec3 = { x: 0, y: 2.5, z: 0 };
@@ -47,7 +48,8 @@ export function BattingLayer({
   cpuSwingPlan,
   onSwingSubmit,
   showBat = true,
-}: BattingLayerProps) {
+  uniform,
+}: BattingLayerProps & { uniform?: TeamUniform }) {
   const camera = useThree((state) => state.camera);
   const gl = useThree((state) => state.gl);
 
@@ -116,6 +118,7 @@ export function BattingLayer({
   const lastFramePerfMsRef = useRef(0);
   const recoveryStartRef = useRef<number | null>(null);
   const cpuSwingRunningRef = useRef(false);
+  const pitchLiftRef = useRef(0);
 
   // Reset swing state only when a new pitch starts while preserving aim.
   useEffect(() => {
@@ -125,6 +128,7 @@ export function BattingLayer({
     chargeRef.current = 0;
     recoveryStartRef.current = null;
     cpuSwingRunningRef.current = false;
+    pitchLiftRef.current = 0;
     const now = performance.now();
     pitchStartMsRef.current = activePitch ? now : 0;
     lastFramePerfMsRef.current = now;
@@ -249,9 +253,10 @@ export function BattingLayer({
     onSwingSubmit,
   ]);
 
-  useFrame(() => {
+  useFrame((_state, delta) => {
     const now = performance.now();
     lastFramePerfMsRef.current = now;
+    const frameDelta = clamp(delta, 0, 0.05);
 
     const sweepMs = spec.sweep_s * 1000;
     const dwellMs = spec.dwell_s * 1000;
@@ -350,6 +355,16 @@ export function BattingLayer({
         ? { x: cpuSwingPlan.aim_x, y: cpuSwingPlan.aim_y, z: 0 }
         : DEFAULT_AIM;
     const contactPivot = aimPivot(aimTarget, spec);
+    const inPitchFlight =
+      Boolean(activePitch) &&
+      pitchPhase === 'IN_FLIGHT' &&
+      swingElapsedMs == null &&
+      loadProgress == null &&
+      !(inputEnabled && pressingRef.current);
+    const liftTarget = inPitchFlight ? 1 : 0;
+    pitchLiftRef.current +=
+      (liftTarget - pitchLiftRef.current) * Math.min(1, frameDelta * 10);
+
     const pose = solveBatterPose({
       batterSide: resolvedSide,
       phase,
@@ -361,6 +376,7 @@ export function BattingLayer({
       aimPivot: contactPivot,
       contactYaw: spec.contact_angle_rad,
       batLengthFt: spec.bat_length_ft,
+      pitchLift: pitchLiftRef.current,
     });
     batterRef.current?.applyPose(pose);
 
@@ -385,7 +401,11 @@ export function BattingLayer({
 
   return (
     <>
-      <BatterModel ref={batterRef} batterSide={resolvedSide} />
+      <BatterModel
+        ref={batterRef}
+        batterSide={resolvedSide}
+        uniform={uniform}
+      />
 
       <group
         ref={batGroupRef}

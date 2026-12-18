@@ -74,6 +74,7 @@ import {
   resolveHorizontalBreakInches,
   type PitcherHand,
 } from '../services/pitchTrajectory';
+import { resolveTeamUniform } from '../components/gamefield/teamUniforms';
 import { Colors } from '../theme/colors';
 
 import { isValidBattedBallTrace } from '../services/battedBallValidation';
@@ -758,6 +759,16 @@ export function BaseballSimScreen() {
   );
   const isGameOver = Boolean(gameState?.game_over);
 
+  const homeTeamName = gameState?.home_team ?? 'New York Mets';
+  const awayTeamName = gameState?.away_team ?? 'New York Yankees';
+  const isHomeBatting = gameState?.top_bottom === 'BOT';
+  const battingUniform = resolveTeamUniform(
+    isHomeBatting ? homeTeamName : awayTeamName,
+  );
+  const fieldingUniform = resolveTeamUniform(
+    isHomeBatting ? awayTeamName : homeTeamName,
+  );
+
   const recommendedTarget =
     pitchSelectorViewMode === 'chips' &&
     pitchPhase === 'IDLE' &&
@@ -803,6 +814,8 @@ export function BaseballSimScreen() {
         batterSide={resolvedBatterSide}
         cpuSwingPlan={pendingThrow?.cpu_swing_plan}
         onBattingSwingSubmit={handleBattingSwingSubmit}
+        battingUniform={battingUniform}
+        fieldingUniform={fieldingUniform}
       />
 
       {/* Reaction beat: SWING/TAKE appears at the plate before the reveal. */}

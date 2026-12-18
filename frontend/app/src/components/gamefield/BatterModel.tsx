@@ -6,15 +6,19 @@ import {
   BATTER_MESH_DIMENSIONS,
   BATTER_MODEL_SCALE,
   batterLocalToWorld,
+  resolveBatterHeadLocalYaw,
   resolveBatterPlacement,
   resolveBatterStanceHandle,
   type BatterPlacement,
   type BatterSide,
 } from './batterPlacement';
 import type { BatterPoseOutput } from './batterPose';
+import { DEFAULT_TEAM_UNIFORM, type TeamUniform } from './teamUniforms';
+import { YankeeCap } from './YankeeCap';
 
 export interface BatterModelProps {
   batterSide?: BatterSide | null;
+  uniform?: TeamUniform;
 }
 
 export interface BatterModelHandle {
@@ -72,14 +76,15 @@ function initialHandWorlds(placement: BatterPlacement, side: BatterSide) {
  */
 export const BatterModel = React.memo(
   forwardRef<BatterModelHandle, BatterModelProps>(function BatterModel(
-    { batterSide },
+    { batterSide, uniform = DEFAULT_TEAM_UNIFORM },
     ref,
   ) {
     const resolvedSide: BatterSide = batterSide === 'L' ? 'L' : 'R';
     const placement = resolveBatterPlacement(resolvedSide);
-    const { torso, head, helmet, visor, arm, hand, shoulders } =
+    const { torso, head, neck, helmet, visor, arm, hand, shoulders } =
       BATTER_MESH_DIMENSIONS;
     const bodyPoseRef = useRef<THREE.Group>(null);
+    const headPivotRef = useRef<THREE.Group>(null);
     const armRefs = useRef<Array<THREE.Mesh | null>>([null, null]);
     const handRefs = useRef<Array<THREE.Mesh | null>>([null, null]);
 
@@ -123,6 +128,14 @@ export const BatterModel = React.memo(
             body.position.set(0, 0, pose.hipShift / BATTER_MODEL_SCALE);
           }
 
+          const headPivot = headPivotRef.current;
+          if (headPivot) {
+            headPivot.rotation.y = resolveBatterHeadLocalYaw(
+              placement,
+              pose.torsoYaw,
+            );
+          }
+
           const targets = handTargetsForSide(
             resolvedSide,
             pose.handTargets.bottomHand,
@@ -161,7 +174,7 @@ export const BatterModel = React.memo(
           }
         },
       }),
-      [resolvedSide, shoulderWorlds, scratch],
+      [resolvedSide, shoulderWorlds, scratch, placement],
     );
 
     const armWorldRadius = arm.radius * BATTER_MODEL_SCALE;
@@ -183,39 +196,89 @@ export const BatterModel = React.memo(
                   torso.radialSegments,
                 ]}
               />
-              <meshStandardMaterial color={BATTER_COLORS.jersey} roughness={0.75} />
+              <meshStandardMaterial color={uniform.jersey} roughness={0.75} />
             </mesh>
 
-            <mesh position={head.position} castShadow={false}>
-              <sphereGeometry
-                args={[head.radius, head.widthSegments, head.heightSegments]}
-              />
-              <meshStandardMaterial color={BATTER_COLORS.skin} roughness={0.6} />
-            </mesh>
-
-            <mesh position={helmet.position} castShadow={false}>
-              <sphereGeometry
+            <mesh position={neck.position} castShadow={false}>
+              <cylinderGeometry
                 args={[
-                  helmet.radius,
-                  helmet.widthSegments,
-                  helmet.heightSegments,
-                  0,
-                  Math.PI * 2,
-                  0,
-                  helmet.thetaLength,
+                  neck.radiusTop,
+                  neck.radiusBottom,
+                  neck.height,
+                  neck.radialSegments,
                 ]}
               />
-              <meshStandardMaterial color={BATTER_COLORS.helmet} roughness={0.45} />
+              <meshStandardMaterial color={BATTER_COLORS.skin} roughness={0.65} />
             </mesh>
 
-            <mesh
-              position={visor.position}
-              rotation={visor.rotation}
-              castShadow={false}
+            <group
+              ref={headPivotRef}
+              rotation={[0, resolveBatterHeadLocalYaw(placement), 0]}
             >
-              <boxGeometry args={[...visor.size]} />
-              <meshStandardMaterial color={BATTER_COLORS.helmet} roughness={0.5} />
-            </mesh>
+              <mesh position={head.position} castShadow={false}>
+                <sphereGeometry
+                  args={[head.radius, head.widthSegments, head.heightSegments]}
+                />
+                <meshStandardMaterial color={BATTER_COLORS.skin} roughness={0.6} />
+              </mesh>
+
+              {uniform.id === 'YANKEES' ? (
+                <YankeeCap
+                  head={{ radius: head.radius, position: head.position }}
+                  fallback={
+                    <>
+                      <mesh position={helmet.position} castShadow={false}>
+                        <sphereGeometry
+                          args={[
+                            helmet.radius,
+                            helmet.widthSegments,
+                            helmet.heightSegments,
+                            0,
+                            Math.PI * 2,
+                            0,
+                            helmet.thetaLength,
+                          ]}
+                        />
+                        <meshStandardMaterial color={uniform.helmet} roughness={0.45} />
+                      </mesh>
+                      <mesh
+                        position={visor.position}
+                        rotation={visor.rotation}
+                        castShadow={false}
+                      >
+                        <boxGeometry args={[...visor.size]} />
+                        <meshStandardMaterial color={uniform.helmet} roughness={0.5} />
+                      </mesh>
+                    </>
+                  }
+                />
+              ) : (
+                <>
+                  <mesh position={helmet.position} castShadow={false}>
+                    <sphereGeometry
+                      args={[
+                        helmet.radius,
+                        helmet.widthSegments,
+                        helmet.heightSegments,
+                        0,
+                        Math.PI * 2,
+                        0,
+                        helmet.thetaLength,
+                      ]}
+                    />
+                    <meshStandardMaterial color={uniform.helmet} roughness={0.45} />
+                  </mesh>
+                  <mesh
+                    position={visor.position}
+                    rotation={visor.rotation}
+                    castShadow={false}
+                  >
+                    <boxGeometry args={[...visor.size]} />
+                    <meshStandardMaterial color={uniform.helmet} roughness={0.5} />
+                  </mesh>
+                </>
+              )}
+            </group>
           </group>
         </group>
 
@@ -233,7 +296,7 @@ export const BatterModel = React.memo(
             <cylinderGeometry
               args={[armWorldRadius, armWorldRadius, 1, arm.radialSegments]}
             />
-            <meshStandardMaterial color={BATTER_COLORS.sleeves} roughness={0.7} />
+            <meshStandardMaterial color={uniform.sleeves} roughness={0.7} />
           </mesh>
         ))}
 

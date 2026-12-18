@@ -4,8 +4,10 @@ import { readFileSync } from 'node:fs';
 
 import {
   BATTER_COLORS,
+  BATTER_HEAD_FACING_YAW,
   BATTER_MESH_DIMENSIONS,
   BATTER_MODEL_SCALE,
+  resolveBatterHeadLocalYaw,
   resolveBatterPlacement,
 } from '../batterPlacement';
 import { DEFAULT_BAT_SPEC, aimPivot } from '../battingMath';
@@ -82,6 +84,43 @@ describe('BatterModel placement and wiring', () => {
     }
   });
 
+  it('faces the head and cap toward the mound for both handedness sides', () => {
+    assert.equal(BATTER_HEAD_FACING_YAW, Math.PI);
+    for (const side of ['R', 'L'] as const) {
+      const placement = resolveBatterPlacement(side);
+      for (const torsoYaw of [0, 0.3, -0.2]) {
+        const worldYaw =
+          placement.rotationY +
+          torsoYaw +
+          resolveBatterHeadLocalYaw(placement, torsoYaw);
+        const normalized = Math.atan2(Math.sin(worldYaw), Math.cos(worldYaw));
+        assert.ok(
+          Math.abs(Math.abs(normalized) - Math.PI) < 1e-9,
+          `${side} world yaw should face pitcher, got ${worldYaw}`,
+        );
+        assert.ok(Math.abs(Math.sin(worldYaw)) < 1e-9);
+        assert.ok(Math.cos(worldYaw) < -0.999999);
+      }
+    }
+    const source = readFileSync(new URL('../BatterModel.tsx', import.meta.url), 'utf8');
+    assert.match(source, /ref=\{headPivotRef\}/);
+    assert.match(source, /resolveBatterHeadLocalYaw\(\s*placement,\s*pose\.torsoYaw/);
+  });
+
+  it('adds a short neck connector bridging the torso top and head bottom', () => {
+    const { neck, torso, head } = BATTER_MESH_DIMENSIONS;
+    const torsoTop = torso.position[1] + torso.height / 2;
+    const headBottom = head.position[1] - head.radius;
+    assert.ok(neck.height > 0.3 && neck.height <= 0.6, 'neck stays short');
+    assert.ok(neck.position[1] + neck.height / 2 >= torsoTop);
+    assert.ok(neck.position[1] - neck.height / 2 <= headBottom + 0.05);
+    assert.ok(neck.radiusTop < torso.radiusTop);
+    assert.ok(neck.radiusTop < head.radius);
+    const source = readFileSync(new URL('../BatterModel.tsx', import.meta.url), 'utf8');
+    assert.match(source, /neck\.position/);
+    assert.match(source, /args=\{\[\s*neck\.radiusTop,\s*neck\.radiusBottom,\s*neck\.height/s);
+  });
+
   it('defaults to a right-handed stance and matches the fielder model scale', () => {
     const placement = resolveBatterPlacement(undefined);
     assert.equal(placement.side, 'R');
@@ -98,7 +137,10 @@ describe('BatterModel placement and wiring', () => {
     assert.match(sceneSource, /showBat=\{cameraMode === 'PITCH'\}/);
     assert.doesNotMatch(sceneSource, /<BatterModel/);
     assert.match(layerSource, /import \{ BatterModel, type BatterModelHandle \} from '\.\/BatterModel'/);
-    assert.match(layerSource, /<BatterModel ref=\{batterRef\} batterSide=\{resolvedSide\} \/>/);
+    assert.match(
+      layerSource,
+      /<BatterModel[\s\S]*?ref=\{batterRef\}[\s\S]*?batterSide=\{resolvedSide\}/,
+    );
     assert.match(layerSource, /solveBatterPose\(/);
   });
 });

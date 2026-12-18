@@ -24,6 +24,7 @@ import { computePitchCompletionS } from './battingMath';
 import { FielderLayer } from './FielderLayer';
 import { FoulPoles } from './FoulPoles';
 import { PitchVisualizer } from './PitchVisualizer';
+import type { TeamUniform } from './teamUniforms';
 import { Skybox } from './Skybox';
 import { WallDistanceMarkers } from './WallDistanceMarkers';
 import {
@@ -80,6 +81,8 @@ export function FieldScene({
   batterSide,
   cpuSwingPlan,
   onBattingSwingSubmit,
+  battingUniform,
+  fieldingUniform,
 }: {
   onPlateProjected?: (p: ProjectedPlatePosition) => void;
   activePitch?: ActivePitchData | null;
@@ -95,6 +98,8 @@ export function FieldScene({
   batterSide?: 'L' | 'R';
   cpuSwingPlan?: CpuSwingPlan | null;
   onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
+  battingUniform?: TeamUniform;
+  fieldingUniform?: TeamUniform;
 }) {
   const fallbackChargeRef = useRef(0);
   const chargeRef = battingChargeRef ?? fallbackChargeRef;
@@ -300,7 +305,11 @@ export function FieldScene({
       {/* Outfield foul poles with fair-territory screen wings */}
       <FoulPoles />
 
-      <FielderLayer activeBattedBall={activeBattedBall} cameraMode={cameraMode} />
+      <FielderLayer
+        activeBattedBall={activeBattedBall}
+        cameraMode={cameraMode}
+        uniform={fieldingUniform}
+      />
 
       <DebugZonesOverlay />
 
@@ -315,6 +324,7 @@ export function FieldScene({
         cpuSwingPlan={cpuSwingPlan}
         onSwingSubmit={onBattingSwingSubmit}
         showBat={cameraMode === 'PITCH'}
+        uniform={battingUniform}
       />
 
       {activePitch && (
