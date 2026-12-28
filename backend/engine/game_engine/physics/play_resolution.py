@@ -44,7 +44,9 @@ from backend.engine.models.player import Player
 
 SETTLE_WINDOW_S = 2.5
 NO_RUNNER_SETTLE_WINDOW_S = 0.5
-RELAY_THRESHOLD_FT = 240.0
+RELAY_THRESHOLD_FT = 165.0
+CUTOFF_ETA_LEAD_S = 0.10
+MAX_CUTOFF_HOLD_S = 1.2
 ERROR_RECOVERY_S = 0.4
 MAX_PLAY_TIME_S = 60.0
 MAX_THROWS = 24
@@ -159,8 +161,14 @@ def _fielder_state(defense: Any, position_id: str) -> FielderState:
     )
 
 
-def _base_receiver_id(base: str, holder_xy: Tuple[float, float], defense: Any) -> str:
+def _base_receiver_id(
+    base: str,
+    holder_xy: Tuple[float, float],
+    defense: Any,
+    exclude_id: Optional[str] = None,
+) -> str:
     code = str(base or '1B').upper()
+    excluded = str(exclude_id or '').upper() if exclude_id is not None else ''
     if code == '1B':
         return '1B'
     if code == '3B':
@@ -168,7 +176,9 @@ def _base_receiver_id(base: str, holder_xy: Tuple[float, float], defense: Any) -
     if code == '2B':
         best = '2B'
         best_dist: Optional[float] = None
-        for candidate in ('2B', 'SS'):
+        candidates = ('2B', 'SS')
+        filtered = [c for c in candidates if c != excluded] or list(candidates)
+        for candidate in filtered:
             state = _fielder_state(defense, candidate)
             dist = math.hypot(state.x - holder_xy[0], state.y - holder_xy[1])
             if best_dist is None or dist < best_dist:
@@ -184,12 +194,35 @@ def _receiver_target(
     base: str,
     holder_xy: Tuple[float, float],
     defense: Any,
+    exclude_id: Optional[str] = None,
 ) -> Tuple[str, str, Tuple[float, float, float]]:
     code = str(base or '1B').upper()
-    receiver = _base_receiver_id(code, holder_xy, defense)
+    receiver = _base_receiver_id(code, holder_xy, defense, exclude_id=exclude_id)
     if code in BASE_CODES:
         return receiver, code, _base_coords(code)
     return receiver, '1B', _base_coords('1B')
+
+
+def _receiver_arrival_eta_s(state: FielderState, target_xy: Tuple[float, float]) -> float:
+    """Estimates receiver arrival time (s) to target_xy using exponential sprint ramp."""
+    dx = float(target_xy[0]) - float(state.x)
+    dy = float(target_xy[1]) - float(state.y)
+    dist = math.hypot(dx, dy)
+    reaction_s = max(0.0, float(state.reaction_delay_s)) + 0.06
+    if dist <= 1e-3:
+        return round(reaction_s, 3)
+    v_cap = max(1e-3, float(state.sprint_speed_fps) * 0.90)
+    tau = 0.60
+    lo = dist / v_cap
+    hi = lo + tau
+    for _ in range(16):
+        mid = 0.5 * (lo + hi)
+        d_mid = v_cap * (mid - tau * (1.0 - math.exp(-mid / tau)))
+        if d_mid < dist:
+            lo = mid
+        else:
+            hi = mid
+    return round(reaction_s + 0.5 * (lo + hi), 3)
 
 
 def _cutoff_receiver(
@@ -197,29 +230,35 @@ def _cutoff_receiver(
     target_base: str,
     defense: Any,
 ) -> Optional[Tuple[str, str, Tuple[float, float, float]]]:
-    target_x, target_y, _ = _base_coords(target_base)
-    best = None
-    for base in ('1B', '2B', '3B'):
-        if base == str(target_base).upper():
-            continue
-        receiver, base_code, coords = _receiver_target(base, holder_xy, defense)
-        if receiver not in ELIGIBLE_RECEIVER_SET:
-            continue
-        score = (
-            math.hypot(coords[0] - holder_xy[0], coords[1] - holder_xy[1])
-            + math.hypot(target_x - coords[0], target_y - coords[1])
-        )
-        if best is None or score < best[0]:
-            best = (score, receiver, base_code, coords)
-    if best is None:
+    target_code = str(target_base or 'HOME').upper()
+    if target_code not in BASE_CODES:
+        target_code = '2B'
+    target_x, target_y, _ = _base_coords(target_code)
+    hx = float(holder_xy[0])
+    hy = float(holder_xy[1])
+    dx = hx - target_x
+    dy = hy - target_y
+    dist_total = math.hypot(dx, dy)
+    if dist_total < 1e-6:
         return None
-    return best[1], best[2], best[3]
+    if target_code == 'HOME':
+        cutoff_id = 'SS' if hx <= 25.0 else '1B'
+    elif target_code == '3B':
+        cutoff_id = 'SS'
+    else:
+        cutoff_id = 'SS' if hx <= 0.0 else '2B'
+    dist_from_target = min(dist_total * 0.55, 120.0 if target_code == 'HOME' else 85.0)
+    ux = dx / dist_total
+    uy = dy / dist_total
+    cx = max(-180.0, min(180.0, target_x + ux * dist_from_target))
+    cy = max(20.0, min(260.0, target_y + uy * dist_from_target))
+    return cutoff_id, target_code, (cx, cy, 5.0)
 
 
-def _choose_return_target(
+def _return_target_plan(
     holder_xy: Tuple[float, float],
     defense: Any,
-) -> Tuple[str, str, Tuple[float, float, float]]:
+) -> Tuple[str, str, Tuple[float, float, float], bool]:
     candidates: List[Tuple[float, str, str, Tuple[float, float, float]]] = []
     for base in ('1B', '2B', '3B', 'HOME'):
         receiver, base_code, coords = _receiver_target(base, holder_xy, defense)
@@ -236,7 +275,20 @@ def _choose_return_target(
         )
     )
     candidates.sort(key=lambda item: (item[0], item[2]))
-    _, receiver, base_code, coords = candidates[0]
+    dist, receiver, base_code, coords = candidates[0]
+    if dist > RELAY_THRESHOLD_FT:
+        cutoff_base = base_code if base_code in BASE_CODES else '2B'
+        cutoff = _cutoff_receiver(holder_xy, cutoff_base, defense)
+        if cutoff is not None:
+            return cutoff[0], cutoff[1], cutoff[2], True
+    return receiver, base_code, coords, False
+
+
+def _choose_return_target(
+    holder_xy: Tuple[float, float],
+    defense: Any,
+) -> Tuple[str, str, Tuple[float, float, float]]:
+    receiver, base_code, coords, _ = _return_target_plan(holder_xy, defense)
     return receiver, base_code, coords
 
 
@@ -257,17 +309,38 @@ def _build_segment(
     thrower_state = _fielder_state(defense, thrower_id)
     thrower_player = getattr(thrower_state, 'player', None)
     tx, ty, tz = target_coords
+    resolved_target_base = target_base if str(target_base).upper() in BASE_COORDINATES else '1B'
+    effective_base_time = float(base_time)
     raw = solve_fielder_throw(
         thrower_id,
         float(start_xyz[0]),
         float(start_xyz[1]),
         float(start_xyz[2]),
-        float(base_time),
+        effective_base_time,
         fielding_type=fielding_type or 'GROUND_SCOOP',
         fielder=thrower_player,
-        target_base=target_base if str(target_base).upper() in BASE_COORDINATES else '1B',
+        target_base=resolved_target_base,
         target_coords=(float(tx), float(ty), float(tz)),
     )
+    if is_cutoff:
+        receiver_state = _fielder_state(defense, receiver_id)
+        receiver_eta = _receiver_arrival_eta_s(receiver_state, (float(tx), float(ty)))
+        target_arrival = receiver_eta - CUTOFF_ETA_LEAD_S
+        if float(raw.ball_arrival_time_s) < target_arrival:
+            shift = min(MAX_CUTOFF_HOLD_S, target_arrival - float(raw.ball_arrival_time_s))
+            if shift > 1e-3:
+                effective_base_time += shift
+                raw = solve_fielder_throw(
+                    thrower_id,
+                    float(start_xyz[0]),
+                    float(start_xyz[1]),
+                    float(start_xyz[2]),
+                    effective_base_time,
+                    fielding_type=fielding_type or 'GROUND_SCOOP',
+                    fielder=thrower_player,
+                    target_base=resolved_target_base,
+                    target_coords=(float(tx), float(ty), float(tz)),
+                )
     evaluated = evaluate_throw_accuracy(
         raw,
         receiver_catch_radius_ft=6.0,
@@ -527,11 +600,11 @@ class _PlaySimulator:
             float(holder.get('y', 0.0)),
             float(holder.get('z', 0.0)),
         )
+        thrower_id = str(holder.get('fielder_id') or '').upper()
         receiver_id, receiver_base, target_coords = _receiver_target(
-            base_code, holder_xy, self.defense
+            base_code, holder_xy, self.defense, exclude_id=thrower_id
         )
         target_x, target_y, _ = target_coords
-        thrower_id = str(holder.get('fielder_id') or '').upper()
         dist = math.hypot(target_x - holder_xy[0], target_y - holder_xy[1])
 
         if thrower_id not in ELIGIBLE_RECEIVER_SET and dist > RELAY_THRESHOLD_FT:
@@ -553,7 +626,7 @@ class _PlaySimulator:
                 )
                 cutoff_xy = (float(cutoff_coords[0]), float(cutoff_coords[1]))
                 second_receiver, _, second_coords = _receiver_target(
-                    base_code, cutoff_xy, self.defense
+                    base_code, cutoff_xy, self.defense, exclude_id=cutoff_id
                 )
                 seg2 = _build_segment(
                     cutoff_id,
@@ -637,7 +710,7 @@ class _PlaySimulator:
         seg['_scheduled_at'] = round(float(now), 3)
         self.throws.append(seg)
         target_base = str(seg.get('target_base') or '').upper()
-        if target_base in BASE_CODES and not seg.get('is_error'):
+        if target_base in BASE_CODES and not seg.get('is_error') and not seg.get('is_cutoff'):
             arr = round(float(seg.get('ball_arrival_time_s', 0.0)), 3)
             existing = self.throw_times_s.get(target_base)
             if existing is None or arr < existing:
@@ -767,7 +840,9 @@ class _PlaySimulator:
                 return
 
             if holder.get('fielder_id') not in ELIGIBLE_RECEIVER_SET:
-                receiver_id, target_base, coords = _choose_return_target(holder_xy, self.defense)
+                receiver_id, target_base, coords, used_cutoff = _return_target_plan(
+                    holder_xy, self.defense
+                )
                 seg = _build_segment(
                     str(holder.get('fielder_id') or 'CF'),
                     (float(holder.get('x', 0.0)), float(holder.get('y', 0.0)), float(holder.get('z', 0.0))),
@@ -777,7 +852,7 @@ class _PlaySimulator:
                     coords,
                     self.defense,
                     self.fielding_type,
-                    is_cutoff=True,
+                    is_cutoff=used_cutoff,
                     out_attempt=False,
                 )
                 self._schedule_throw(seg, now, target_runner=None)
@@ -810,7 +885,9 @@ class _PlaySimulator:
             return
 
         if holder.get('fielder_id') not in ELIGIBLE_RECEIVER_SET:
-            receiver_id, target_base, coords = _choose_return_target(holder_xy, self.defense)
+            receiver_id, target_base, coords, used_cutoff = _return_target_plan(
+                holder_xy, self.defense
+            )
             seg = _build_segment(
                 str(holder.get('fielder_id') or 'CF'),
                 (float(holder.get('x', 0.0)), float(holder.get('y', 0.0)), float(holder.get('z', 0.0))),
@@ -820,7 +897,7 @@ class _PlaySimulator:
                 coords,
                 self.defense,
                 self.fielding_type,
-                is_cutoff=True,
+                is_cutoff=used_cutoff,
                 out_attempt=False,
             )
             self._schedule_throw(seg, now, target_runner=None)
@@ -1483,7 +1560,10 @@ class _PlaySimulator:
                 for key, value in throw.items()
                 if not str(key).startswith('_')
             }
-            if str(cleaned.get('target_base') or '') in BASE_CODES:
+            if (
+                str(cleaned.get('target_base') or '') in BASE_CODES
+                and not cleaned.get('is_cutoff')
+            ):
                 cleaned.pop('target_point', None)
             if not cleaned.get('error_type'):
                 cleaned.pop('error_type', None)
@@ -1491,6 +1571,58 @@ class _PlaySimulator:
                 cleaned.pop('is_cutoff', None)
             cleaned.pop('is_close_play', None)
             throws_out.append(cleaned)
+
+        pursuer_id = str(self.intercept_fielder_id or 'CF').upper()
+        first_cutoff = next(
+            (t for t in self.throws if t.get('is_cutoff') and t.get('target_point')),
+            None,
+        )
+        cutoff_payload: Optional[Dict[str, Any]] = None
+        cutoff_id: Optional[str] = None
+        if first_cutoff is not None:
+            cp = first_cutoff.get('target_point') or [0.0, 0.0, 5.0]
+            cutoff_id = str(first_cutoff.get('receiver_id') or '').upper() or None
+            if cutoff_id is not None:
+                cutoff_payload = {
+                    'fielder_id': cutoff_id,
+                    'target': [round(float(cp[0]), 1), round(float(cp[1]), 1)],
+                    'intended_base': str(first_cutoff.get('target_base') or '2B').upper(),
+                }
+        first_cover = 'P' if (pursuer_id == '1B' or cutoff_id == '1B') else '1B'
+        if pursuer_id in ('2B', 'SS'):
+            second_exclude: Optional[str] = pursuer_id
+        elif cutoff_id in ('2B', 'SS'):
+            second_exclude = cutoff_id
+        else:
+            second_exclude = pursuer_id
+        second_cover = _base_receiver_id(
+            '2B',
+            (float(self.intercept_point[0]), float(self.intercept_point[1])),
+            self.defense,
+            exclude_id=second_exclude,
+        )
+        fielding_roles: Dict[str, Any] = {
+            'pursuer': pursuer_id,
+            'cutoff': cutoff_payload,
+            'covers': {
+                '1B': {
+                    'fielder_id': first_cover,
+                    'target': [round(BASE_COORDINATES['1B'][0], 1), round(BASE_COORDINATES['1B'][1], 1)],
+                },
+                '2B': {
+                    'fielder_id': second_cover,
+                    'target': [round(BASE_COORDINATES['2B'][0], 1), round(BASE_COORDINATES['2B'][1], 1)],
+                },
+                '3B': {
+                    'fielder_id': '3B',
+                    'target': [round(BASE_COORDINATES['3B'][0], 1), round(BASE_COORDINATES['3B'][1], 1)],
+                },
+                'HOME': {
+                    'fielder_id': 'C',
+                    'target': [round(BASE_COORDINATES['HOME'][0], 1), round(BASE_COORDINATES['HOME'][1], 1)],
+                },
+            },
+        }
 
         legacy_source = None
         if not self.is_caught_fly:
@@ -1561,6 +1693,7 @@ class _PlaySimulator:
             'intercept_fielder_id': self.intercept_fielder_id,
             'final_fielder_id': final_holder_id,
             'is_caught_fly': bool(self.is_caught_fly),
+            'fielding_roles': fielding_roles,
         }
 
 

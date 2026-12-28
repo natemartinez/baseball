@@ -285,6 +285,7 @@ def _simulation_fields(sim: Dict[str, Any]) -> Dict[str, Any]:
         'throws': sim.get('throws') or [],
         'throw_times_s': sim.get('throw_times_s') or {},
         'possession': sim.get('possession'),
+        'fielding_roles': sim.get('fielding_roles') or {},
         'play_end_time_s': sim.get('play_end_time_s'),
         'settle_window_s': sim.get('settle_window_s', SETTLE_WINDOW_S),
         'is_clean_hit': bool(sim.get('is_clean_hit')),

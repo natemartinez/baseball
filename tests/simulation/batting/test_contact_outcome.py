@@ -809,3 +809,26 @@ def test_fair_foul_follows_ball_path_not_final_destination():
     )
     assert early_foul_grounder is not None
     assert early_foul_grounder['call'] == 'FOUL'
+
+
+def test_contact_outcome_forwards_fielding_roles_and_cutoff_within_budget():
+    import json
+    from backend.engine.game_engine.physics.ball_flight import TRACE_JSON_BUDGET_BYTES
+
+    fly_out = resolve_contact_outcome(95.0, 30.0, 0.0)
+    assert fly_out is not None
+    fly_trace = fly_out['batted_ball']
+    assert fly_trace['fielding_roles']['pursuer'] == 'CF'
+    assert fly_trace['fielding_roles']['cutoff'] is not None
+    assert fly_trace['throws'][0]['is_cutoff'] is True
+    assert 'target_point' in fly_trace['throws'][0]
+    assert len(json.dumps(fly_trace)) < TRACE_JSON_BUDGET_BYTES
+
+    dp_res = resolve_contact_outcome(92.0, 2.0, -18.0, runners=(True, False, False), outs=0)
+    assert dp_res is not None
+    dp_trace = dp_res['batted_ball']
+    assert dp_trace['fielding_roles']['pursuer'] == 'SS'
+    assert dp_trace['fielding_roles']['covers']['2B']['fielder_id'] == '2B'
+    assert dp_trace['throws'][0]['thrower_id'] == 'SS'
+    assert dp_trace['throws'][0]['receiver_id'] != 'SS'
+    assert len(json.dumps(dp_trace)) < TRACE_JSON_BUDGET_BYTES

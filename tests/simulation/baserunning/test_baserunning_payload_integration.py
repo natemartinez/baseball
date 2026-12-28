@@ -73,7 +73,7 @@ def test_game_payload_bases_include_runner_speed_and_box_score_runs():
 
 
 def test_resolved_pitch_payload_includes_throw_and_baserunning_telemetry():
-    game = _game()
+    game = _game(seed=4)
     game.bases = {
         'first': {
             'id': 501,
@@ -92,9 +92,9 @@ def test_resolved_pitch_payload_includes_throw_and_baserunning_telemetry():
         batter_decision='SWING',
         contact={
             'contacted': True,
-            'exit_velocity_mph': 102.0,
+            'exit_velocity_mph': 100.0,
             'launch_angle_deg': 38.0,
-            'spray_angle_deg': -12.0,
+            'spray_angle_deg': -16.0,
         },
     )
     assert res['status'] == 'success'
