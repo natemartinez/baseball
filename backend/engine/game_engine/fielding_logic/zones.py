@@ -1,24 +1,28 @@
 """
 Authoritative Fielding Responsibility Zones.
 
-Defines lateral (x) and depth (y) Statcast responsibility boundaries (1 unit = 1 ft,
-mapped to Three.js [x, 0, -y]). Zone designation governs ONLY fielder eligibility
-and assignment—it never alters catch probability or physical reach.
+Defines lateral (x), depth (y), and Statcast spray-angle (deg) responsibility
+boundaries (1 unit = 1 ft, mapped to Three.js [x, 0, -y]). Zone designation
+governs ONLY fielder eligibility and assignment—it never alters catch
+probability or physical reach.
 """
 
 from dataclasses import dataclass
+import math
 from typing import Dict, Optional, Tuple
 
 
 @dataclass(frozen=True)
 class FieldingZone:
-    """Axis-aligned Statcast responsibility box (None = unbounded side)."""
+    """Statcast responsibility box/wedge (None = unbounded side)."""
 
     position_id: str
     x_min: Optional[float]
     x_max: Optional[float]
     y_min: Optional[float]
     y_max: Optional[float]
+    angle_min_deg: Optional[float] = None
+    angle_max_deg: Optional[float] = None
 
     def contains(self, x: float, y: float, margin_ft: float = 0.0) -> bool:
         m = max(0.0, float(margin_ft))
@@ -30,19 +34,39 @@ class FieldingZone:
             return False
         if self.y_max is not None and y > self.y_max + m:
             return False
+
+        if self.angle_min_deg is not None or self.angle_max_deg is not None:
+            if y <= 0.0:
+                return False
+            r = math.hypot(x, y)
+            phi_deg = math.degrees(math.atan2(x, y)) if r > 1e-6 else 0.0
+            angle_slack_deg = (
+                math.degrees(math.atan2(m, max(1.0, r))) if m > 0.0 else 0.0
+            )
+            if (
+                self.angle_min_deg is not None
+                and phi_deg < self.angle_min_deg - angle_slack_deg
+            ):
+                return False
+            if (
+                self.angle_max_deg is not None
+                and phi_deg > self.angle_max_deg + angle_slack_deg
+            ):
+                return False
+
         return True
 
 
 FIELDING_ZONES: Dict[str, FieldingZone] = {
     'C': FieldingZone('C', -40.0, 40.0, -30.0, 50.0),
-    'P': FieldingZone('P', -45.0, 45.0, 25.0, 110.0),
-    '1B': FieldingZone('1B', 30.0, 90.0, 35.0, 120.0),
-    '2B': FieldingZone('2B', 0.0, 65.0, 65.0, 155.5),
-    'SS': FieldingZone('SS', -65.0, 0.0, 65.0, 155.5),
-    '3B': FieldingZone('3B', -90.0, -30.0, 35.0, 120.0),
-    'LF': FieldingZone('LF', None, -40.0, 115.0, None),
-    'CF': FieldingZone('CF', -55.0, 55.0, 145.0, None),
-    'RF': FieldingZone('RF', 40.0, None, 115.0, None),
+    'P': FieldingZone('P', -15.0, 15.0, 25.0, 80.0),
+    '1B': FieldingZone('1B', 15.0, 90.0, 35.0, 120.0),
+    '2B': FieldingZone('2B', 0.0, 65.0, 65.0, 155.0),
+    'SS': FieldingZone('SS', -65.0, 0.0, 65.0, 155.0),
+    '3B': FieldingZone('3B', -90.0, -15.0, 35.0, 120.0),
+    'LF': FieldingZone('LF', None, -40.0, 115.0, None, None, -15.0),
+    'CF': FieldingZone('CF', None, None, 145.0, None, -22.5, 22.5),
+    'RF': FieldingZone('RF', 40.0, None, 115.0, None, 15.0, None),
 }
 
 
