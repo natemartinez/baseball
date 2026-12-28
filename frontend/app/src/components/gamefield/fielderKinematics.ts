@@ -125,7 +125,10 @@ export function evaluateFielderSegment(
     return { position: [...seg.startPos], speedFps: 0, arrived: false };
   }
 
-  const vCap = Math.max(0.1, seg.maxSprintFps * seg.effortFactor);
+  const vCap = seg.maxSprintFps * seg.effortFactor;
+  if (!Number.isFinite(vCap) || vCap <= 0) {
+    return { position: [...seg.startPos], speedFps: 0, arrived: false };
+  }
   const tau = seg.tauAccel ?? 0.60;
   const aBrake = seg.brakeDecelFps2 ?? 20.0;
 
@@ -352,10 +355,10 @@ function resolveDefensiveRoles(
   }
 
   const covers = new Map<string, ResolvedCoverInfo>();
+  const coveredBases = new Set<string>();
   const explicitCovers = fieldingRoles?.covers;
-  const hasExplicitCovers = Boolean(explicitCovers && Object.keys(explicitCovers).length > 0);
 
-  if (hasExplicitCovers && explicitCovers) {
+  if (explicitCovers) {
     for (const [rawBase, assignment] of Object.entries(explicitCovers)) {
       const base = rawBase.toUpperCase();
       const fid = String(assignment?.fielder_id ?? '').toUpperCase();
@@ -375,51 +378,55 @@ function resolveDefensiveRoles(
       }
       if (target !== null) {
         covers.set(fid, { base, target, explicit: true });
+        coveredBases.add(base);
       }
     }
-  } else if (activeTargetStatcast) {
+  }
+
+  if (activeTargetStatcast) {
     const targetX = activeTargetStatcast[0];
     const targetY = activeTargetStatcast[1];
     const isFirstSideGrounder = Boolean(isGrounder) && targetX > 15.0 && targetY < 110.0;
 
-    if (
-      activeId === '1B' ||
-      cutoff?.fielderId === '1B' ||
-      (isFirstSideGrounder && activeId !== 'P' && cutoff?.fielderId !== 'P')
-    ) {
-      if (activeId !== 'P' && cutoff?.fielderId !== 'P') {
-        covers.set('P', { base: '1B', target: BASE_COORDS_STATCAST['1B'], explicit: false });
+    const assignDefaultCover = (base: string, candidateIds: readonly string[]) => {
+      if (coveredBases.has(base)) return;
+      const baseTarget = BASE_COORDS_STATCAST[base];
+      if (!baseTarget) return;
+      for (const candidate of candidateIds) {
+        if (candidate !== activeId && candidate !== cutoff?.fielderId && !covers.has(candidate)) {
+          covers.set(candidate, { base, target: baseTarget, explicit: false });
+          coveredBases.add(base);
+          return;
+        }
       }
-    } else if (activeId !== '1B' && cutoff?.fielderId !== '1B') {
-      covers.set('1B', { base: '1B', target: BASE_COORDS_STATCAST['1B'], explicit: false });
+    };
+
+    if (!coveredBases.has('1B')) {
+      const preferPitcherFirst =
+        activeId === '1B' ||
+        cutoff?.fielderId === '1B' ||
+        (isFirstSideGrounder && activeId !== 'P' && cutoff?.fielderId !== 'P');
+      assignDefaultCover('1B', preferPitcherFirst ? ['P', '1B'] : ['1B', 'P']);
     }
 
-    let secondCoverId: string;
-    if (activeId === 'SS' || cutoff?.fielderId === 'SS') {
-      secondCoverId = '2B';
-    } else if (activeId === '2B' || cutoff?.fielderId === '2B') {
-      secondCoverId = 'SS';
-    } else {
-      secondCoverId = targetX > 0.0 ? 'SS' : '2B';
-    }
-    if (
-      secondCoverId !== activeId &&
-      secondCoverId !== cutoff?.fielderId &&
-      !covers.has(secondCoverId)
-    ) {
-      covers.set(secondCoverId, {
-        base: '2B',
-        target: BASE_COORDS_STATCAST['2B'],
-        explicit: false,
-      });
+    if (!coveredBases.has('2B')) {
+      let secondOrder: readonly string[];
+      if (activeId === 'SS' || cutoff?.fielderId === 'SS') {
+        secondOrder = ['2B', 'SS'];
+      } else if (activeId === '2B' || cutoff?.fielderId === '2B') {
+        secondOrder = ['SS', '2B'];
+      } else {
+        secondOrder = targetX > 0.0 ? ['SS', '2B'] : ['2B', 'SS'];
+      }
+      assignDefaultCover('2B', secondOrder);
     }
 
-    if (activeId !== '3B' && cutoff?.fielderId !== '3B' && !covers.has('3B')) {
-      covers.set('3B', { base: '3B', target: BASE_COORDS_STATCAST['3B'], explicit: false });
+    if (!coveredBases.has('3B')) {
+      assignDefaultCover('3B', ['3B', 'SS', 'P']);
     }
 
-    if (activeId !== 'C' && cutoff?.fielderId !== 'C' && !covers.has('C')) {
-      covers.set('C', { base: 'HOME', target: BASE_COORDS_STATCAST['HOME'], explicit: false });
+    if (!coveredBases.has('HOME')) {
+      assignDefaultCover('HOME', ['C', 'P']);
     }
   }
 
@@ -639,6 +646,10 @@ export function computeFielderPursuit(params: FielderPursuitParams): FielderPurs
     currentScenePos = targetPos;
     progress = 1.0;
     isArrived = true;
+  } else if (!Number.isFinite(effectiveMaxSpeed) || effectiveMaxSpeed <= 0) {
+    currentScenePos = startPos;
+    progress = 0.0;
+    isArrived = false;
   } else if (endTraveled <= 1e-4) {
     // Sub-reaction-time rocket: smoothly close over effDuration without snapping
     const u = Math.min(1.0, Math.max(0.0, elapsedTime / effDuration));
@@ -854,42 +865,44 @@ export function computeAllFielderPositions(
       const pursuerThrowStart = pursuerThrow ? resolveThrowStartTime(pursuerThrow) : Infinity;
 
       if (isFielded === false) {
-        const startX = start[0];
-        const startY = start[1];
-        const dx = activeTargetStatcast[0] - startX;
-        const dy = activeTargetStatcast[1] - startY;
-        const totalDist = Math.hypot(dx, dy);
+        const startScene = statcastToScene(start[0], start[1], 0.0);
+        const targetScene = statcastToScene(activeTargetStatcast[0], activeTargetStatcast[1], 0.0);
 
-        const speed = Math.max(
-          15.0,
-          isFiniteNumber(chaseSpeedFps)
-            ? chaseSpeedFps
-            : isFiniteNumber(fielderProfiles?.[fielder.id]?.sprint_speed_fps)
-              ? profile.pursuitBaseSprintFps *
-                (profile.hasExplicitRouteEfficiency ? profile.routeEfficiency : 1.0)
-              : profile.pursuitBaseSprintFps,
-        );
+        const rawSpeed = isFiniteNumber(chaseSpeedFps)
+          ? chaseSpeedFps
+          : isFiniteNumber(fielderProfiles?.[fielder.id]?.sprint_speed_fps)
+            ? profile.pursuitBaseSprintFps *
+              (profile.hasExplicitRouteEfficiency ? profile.routeEfficiency : 1.0)
+            : profile.pursuitBaseSprintFps;
+        const speed = Math.max(0.0, rawSpeed);
         const effReaction = isFiniteNumber(reactionDelaySec)
           ? reactionDelaySec
           : profile.hasExplicitReactionDelay
             ? profile.reactionDelaySec
             : Math.min(reactionDelay, effDuration * 0.5);
-        const dist = Math.min(totalDist, speed * Math.max(0.0, elapsedTime - effReaction));
-        const ratio = totalDist >= 1e-6 ? dist / totalDist : 0.0;
-        const curX = startX + dx * ratio;
-        const curY = startY + dy * ratio;
 
-        const distScene = Math.hypot(dx, -dy);
-        let headingAngle = distScene >= 0.1 ? Math.atan2(dx, -dy) : 0.0;
-        const scenePos = statcastToScene(curX, curY, 0.0);
+        const segRes = evaluateFielderSegment(
+          {
+            startPos: startScene,
+            targetPos: targetScene,
+            startTime: 0.0,
+            reactionDelay: effReaction,
+            maxSprintFps: speed,
+            effortFactor: 1.0,
+            tauAccel: 0.60,
+            brakeDecelFps2: 65.0,
+          },
+          elapsedTime,
+        );
 
+        let headingAngle = headingToward(startScene, targetScene, 0.0);
         if (
           pursuerThrowTarget !== null &&
           elapsedTime >= pursuerThrowStart &&
-          dist >= totalDist - 0.05
+          segRes.arrived
         ) {
           headingAngle = headingToward(
-            scenePos,
+            segRes.position,
             statcastToScene(pursuerThrowTarget[0], pursuerThrowTarget[1], 0.0),
             headingAngle,
           );
@@ -897,8 +910,8 @@ export function computeAllFielderPositions(
 
         result.set(fielder.id, {
           id: fielder.id,
-          scenePos,
-          glovePos: scenePos,
+          scenePos: segRes.position,
+          glovePos: segRes.position,
           headingAngle,
           isPursuing: true,
           isArrived: false,
@@ -1168,12 +1181,21 @@ export function computeAllFielderPositions(
 
         const skipInfieldFlyChase =
           !isGrounder && isFielded === true && activeId !== null && !activeIsOutfielder;
+        const pitcherCoversFirst = covers.get('P')?.base === '1B';
+        const skipFirstBaseGrounderChase =
+          Boolean(isGrounder) &&
+          fielder.id === '1B' &&
+          pitcherCoversFirst &&
+          activeId !== null &&
+          activeId !== '1B' &&
+          !activeIsOutfielder;
 
         if (
           zoneHit.enters &&
           !isOutfielder &&
           fielder.id !== 'P' &&
           !skipInfieldFlyChase &&
+          !skipFirstBaseGrounderChase &&
           (Boolean(isGrounder) || targetR <= 240.0)
         ) {
           destX = zoneHit.aimX;
@@ -1212,7 +1234,7 @@ export function computeAllFielderPositions(
         } else {
           // Subtle, realistic anticipation steps (max 1.0 - 3.5 ft) at walking pace
           maxTravel = isOutfielder ? 3.5 : (fielder.id === 'P' ? 1.0 : 2.0);
-          moveSpeed = 3.5;
+          moveSpeed = maxSprint <= 0.0 ? 0.0 : 3.5;
         }
       }
 
@@ -1223,23 +1245,31 @@ export function computeAllFielderPositions(
       if (dist >= 1.0) {
         const unitX = dx / dist;
         const unitY = dy / dist;
-
-        const rawDtMove = Math.max(0.0, elapsedTime - baseReact);
-        const dtMove = maxMoveDuration !== null ? Math.min(rawDtMove, maxMoveDuration) : rawDtMove;
         const targetTravel = Math.min(dist, maxTravel);
-        const travelTime = targetTravel / Math.max(1e-3, moveSpeed);
-        const uMove = travelTime > 0.0 ? Math.min(1.0, dtMove / travelTime) : 1.0;
-        // Smooth acceleration & deceleration so backup fielders don't snap or stop abruptly
-        const easedMove = uMove * uMove * (3.0 - 2.0 * uMove);
-        const currentTravel = targetTravel * easedMove;
-
-        const movedX = profile.startX + currentTravel * unitX;
-        const movedY = profile.startY + currentTravel * unitY;
+        const legTargetPos = statcastToScene(
+          profile.startX + targetTravel * unitX,
+          profile.startY + targetTravel * unitY,
+          0.0,
+        );
+        const evalTime =
+          maxMoveDuration !== null ? Math.min(elapsedTime, baseReact + maxMoveDuration) : elapsedTime;
+        const segRes = evaluateFielderSegment(
+          {
+            startPos,
+            targetPos: legTargetPos,
+            startTime: 0.0,
+            reactionDelay: baseReact,
+            maxSprintFps: Math.max(0.0, moveSpeed),
+            effortFactor: 1.0,
+            tauAccel: 0.60,
+          },
+          evalTime,
+        );
         const heading = Math.atan2(unitX, -unitY);
 
         result.set(fielder.id, {
           id: fielder.id,
-          scenePos: statcastToScene(movedX, movedY, 0.0),
+          scenePos: segRes.position,
           headingAngle: heading,
           isPursuing: false,
           isArrived: false,

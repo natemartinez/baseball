@@ -178,9 +178,38 @@ describe('Fielder Pursuit Kinematics', () => {
     assert.ok(lf.scenePos[0] > -122.0); // LF stepped toward center
   });
 
-  it('sprints active chaser at physical speed on unfielded/HR balls without snapping to arrival', () => {
+  it('sprints active chaser with KinematicSegment acceleration on unfielded/HR balls without snapping to arrival', () => {
     // CF baseline is (0, 335). Target (0, 410, 0) is 75 ft away.
-    // At t=2.0 with reactionDelay=0.25 and speed=28 fps: dist = 28 * 1.75 = 49 ft -> y = 384.
+    // With reactionDelay=0.25, vCap=28, tau=0.60, brakeDecel=65:
+    // At t=0.35 (tMove=0.10), distance should ramp smoothly (< 0.5 ft), not jump linearly to 2.8 ft.
+    const justBroken = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [0.0, 410.0, 0.0],
+      elapsedTime: 0.35,
+      totalDuration: 3.0,
+      isFielded: false,
+      chaseSpeedFps: 28,
+    }).get('CF')!;
+    const earlyMoved = -justBroken.scenePos[2] - 335.0;
+    assert.ok(
+      earlyMoved > 0.0 && earlyMoved < 0.5,
+      `Expected smooth tau=0.60 ramp right after reaction (0 < d < 0.5 ft), got ${earlyMoved.toFixed(3)}`,
+    );
+
+    const expectedMid = evaluateFielderSegment(
+      {
+        startPos: [0.0, 0.0, -335.0],
+        targetPos: [0.0, 0.0, -410.0],
+        startTime: 0.0,
+        reactionDelay: 0.25,
+        maxSprintFps: 28.0,
+        effortFactor: 1.0,
+        tauAccel: 0.60,
+        brakeDecelFps2: 65.0,
+      },
+      2.0,
+    );
     const midChase = computeAllFielderPositions({
       activeFielderId: 'CF',
       activeStartStatcast: [0.0, 335.0],
@@ -195,10 +224,23 @@ describe('Fielder Pursuit Kinematics', () => {
     assert.ok(cfMid);
     assert.equal(cfMid.isPursuing, true);
     assert.equal(cfMid.isArrived, false);
-    assert.ok(Math.abs(cfMid.scenePos[0] - 0.0) < 1e-4);
-    assert.ok(Math.abs(cfMid.scenePos[2] - (-384.0)) < 1e-4);
+    assert.ok(Math.abs(cfMid.scenePos[0] - expectedMid.position[0]) < 1e-4);
+    assert.ok(Math.abs(cfMid.scenePos[2] - expectedMid.position[2]) < 1e-4);
 
-    // At t=totalDuration=3.0 toward deep target [0, 430, 0], CF covers 28 * 2.75 = 77 ft -> y = 412 (not snapped to 430)
+    // At t=totalDuration=3.0 toward deep target [0, 430, 0], CF stays on biomechanical curve (not snapped to 430)
+    const expectedDeep = evaluateFielderSegment(
+      {
+        startPos: [0.0, 0.0, -335.0],
+        targetPos: [0.0, 0.0, -430.0],
+        startTime: 0.0,
+        reactionDelay: 0.25,
+        maxSprintFps: 28.0,
+        effortFactor: 1.0,
+        tauAccel: 0.60,
+        brakeDecelFps2: 65.0,
+      },
+      3.0,
+    );
     const deepEndChase = computeAllFielderPositions({
       activeFielderId: 'CF',
       activeStartStatcast: [0.0, 335.0],
@@ -213,14 +255,15 @@ describe('Fielder Pursuit Kinematics', () => {
     assert.ok(cfDeep);
     assert.equal(cfDeep.isPursuing, true);
     assert.equal(cfDeep.isArrived, false);
-    assert.ok(Math.abs(cfDeep.scenePos[2] - (-412.0)) < 1e-4);
+    assert.ok(Math.abs(cfDeep.scenePos[2] - expectedDeep.position[2]) < 1e-4);
+    assert.ok(-cfDeep.scenePos[2] < 430.0);
 
-    // Even when physical chase reaches [0, 410] by t=3.0, isArrived remains false on unfielded balls
+    // Even when physical chase reaches [0, 410] by t=4.5, isArrived remains false on unfielded balls
     const reachedEnd = computeAllFielderPositions({
       activeFielderId: 'CF',
       activeStartStatcast: [0.0, 335.0],
       activeTargetStatcast: [0.0, 410.0, 0.0],
-      elapsedTime: 3.0,
+      elapsedTime: 4.5,
       totalDuration: 3.0,
       isFielded: false,
       chaseSpeedFps: 28,
@@ -1073,6 +1116,159 @@ describe('Fielder Pursuit Kinematics', () => {
     }
     assert.notDeepEqual(atMid.get('CF')!.scenePos, [0.0, 0.0, -335.0]);
     assert.notDeepEqual(atMid.get('1B')!.scenePos, [63.3, 0.0, -81.0]);
+  });
+
+  it('ramps off-ball backup and zone-chase fielders via KinematicSegment with tauAccel=0.60', () => {
+    const deepPlay = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeStartStatcast: [0.0, 335.0],
+      activeTargetStatcast: [0.0, 410.0, 0.0],
+      elapsedTime: 2.0,
+      totalDuration: 3.0,
+      isFielded: false,
+      chaseSpeedFps: 28.0,
+    });
+    const lf = deepPlay.get('LF')!;
+    const dx = 0.0 - -122.0;
+    const dy = 435.0 - 268.0;
+    const dist = Math.hypot(dx, dy);
+    const targetX = -122.0 + (dx / dist) * 40.0;
+    const targetY = 268.0 + (dy / dist) * 40.0;
+    const expectedLf = evaluateFielderSegment(
+      {
+        startPos: [-122.0, 0.0, -268.0],
+        targetPos: [targetX, 0.0, -targetY],
+        startTime: 0.0,
+        reactionDelay: 0.25,
+        maxSprintFps: 0.65 * 28.0,
+        effortFactor: 1.0,
+        tauAccel: 0.60,
+      },
+      2.0,
+    );
+    assert.ok(
+      Math.hypot(lf.scenePos[0] - expectedLf.position[0], lf.scenePos[2] - expectedLf.position[2]) < 1e-3,
+      `Expected LF backup to match evaluateFielderSegment (got [${lf.scenePos[0].toFixed(2)}, ${lf.scenePos[2].toFixed(2)}], expected [${expectedLf.position[0].toFixed(2)}, ${expectedLf.position[2].toFixed(2)}])`,
+    );
+
+    const samples: [number, number, number, number][] = [
+      [0.0, 0.0, 2.0, 0.0],
+      [-10.0, 70.0, 0.0, 0.8],
+      [-23.3, 163.5, 0.0, 2.04],
+      [-40.0, 280.0, 0.0, 3.6],
+    ];
+    const zonePlay = computeAllFielderPositions({
+      activeFielderId: 'LF',
+      activeStartStatcast: [-122.0, 268.0],
+      activeTargetStatcast: [-40.0, 280.0, 0.0],
+      samples,
+      elapsedTime: 1.2,
+      totalDuration: 3.6,
+      isFielded: true,
+      isGrounder: true,
+      chaseSpeedFps: 28.0,
+    });
+    const ss = zonePlay.get('SS')!;
+    const ssMoved = Math.hypot(ss.scenePos[0] - -45.0, -ss.scenePos[2] - 115.0);
+    // Exact tau=0.60 closed-form distance at tMove=0.95s, vCap=0.85*28=23.8 fps
+    const expectedSsDist = 23.8 * (0.95 - 0.60 * (1.0 - Math.exp(-0.95 / 0.60)));
+    assert.ok(
+      Math.abs(ssMoved - expectedSsDist) < 0.25,
+      `Expected SS zone chase to follow tau=0.60 ramp (~${expectedSsDist.toFixed(2)} ft), got ${ssMoved.toFixed(2)} ft`,
+    );
+  });
+
+  it('merges default base covers when fieldingRoles.covers is partial or skips a double-booked fielder', () => {
+    const partial = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [110.0, 290.0, 0.0],
+      elapsedTime: 4.5,
+      totalDuration: 2.8,
+      isFielded: false,
+      isGrounder: false,
+      fieldingRoles: {
+        pursuer: 'RF',
+        cutoff: { fielder_id: '2B', target: [62.0, 165.0], intended_base: '3B' },
+        covers: {
+          // Intentionally double-booked onto pursuer RF (should be skipped and filled with default 1B)
+          '1B': { fielder_id: 'RF', target: [63.64, 63.64] },
+          // Intentionally omit 2B, 3B, HOME so defaults must fill them
+        },
+      },
+    });
+    const distTo = (s: { scenePos: [number, number, number] }, x: number, y: number) =>
+      Math.hypot(s.scenePos[0] - x, -s.scenePos[2] - y);
+
+    assert.ok(distTo(partial.get('1B')!, 63.64, 63.64) < 0.2, 'Expected default 1B cover filled after skipping pursuer');
+    assert.ok(distTo(partial.get('SS')!, 0.0, 127.28) < 0.2, 'Expected default SS cover at 2B bag when omitted');
+    assert.ok(distTo(partial.get('3B')!, -63.64, 63.64) < 0.2, 'Expected default 3B cover at 3B bag when omitted');
+    assert.ok(distTo(partial.get('C')!, 0.0, 0.0) < 0.2, 'Expected default C cover at HOME when omitted');
+  });
+
+  it('keeps 1B from chasing into 2B fielding spot when P covers 1B on a 1B-side grounder', () => {
+    const play = computeAllFielderPositions({
+      activeFielderId: '2B',
+      activeStartStatcast: [45.0, 100.0],
+      activeTargetStatcast: [55.0, 85.0, 0.0],
+      elapsedTime: 1.4,
+      totalDuration: 1.4,
+      isFielded: true,
+      isGrounder: true,
+    });
+    const b1 = play.get('1B')!;
+    const p = play.get('P')!;
+    const b1Moved = Math.hypot(b1.scenePos[0] - 63.3, -b1.scenePos[2] - 81.0);
+    const pMoved = Math.hypot(p.scenePos[0] - 0.0, -p.scenePos[2] - 60.5);
+    assert.ok(pMoved > 10.0, `Expected P breaking toward 1B bag, got ${pMoved.toFixed(2)} ft`);
+    assert.ok(
+      b1Moved <= 2.0 + 1e-4,
+      `Expected 1B to hold shade (<= 2.0 ft) instead of chasing 2B grounder spot, got ${b1Moved.toFixed(2)} ft`,
+    );
+  });
+
+  it('keeps fielder stationary when explicit sprint_speed_fps is 0.0 (no minimum speed clamping)', () => {
+    const zeroSeg = evaluateFielderSegment(
+      {
+        startPos: [0.0, 0.0, -335.0],
+        targetPos: [0.0, 0.0, -410.0],
+        startTime: 0.0,
+        reactionDelay: 0.2,
+        maxSprintFps: 0.0,
+        effortFactor: 1.0,
+        tauAccel: 0.60,
+      },
+      3.0,
+    );
+    assert.deepEqual(zeroSeg.position, [0.0, 0.0, -335.0]);
+    assert.equal(zeroSeg.speedFps, 0);
+    assert.equal(zeroSeg.arrived, false);
+
+    const zeroProfile = {
+      position_id: 'CF',
+      player_id: 8,
+      player_name: 'Stationary',
+      x: 0.0,
+      y: 335.0,
+      depth_ft: 335.0,
+      sprint_speed_fps: 0.0,
+      reaction_delay_s: 0.1,
+      route_efficiency: 1.0,
+    };
+    const zeroUnfielded = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeTargetStatcast: [0.0, 410.0, 0.0],
+      elapsedTime: 3.0,
+      totalDuration: 3.0,
+      isFielded: false,
+      fielderProfiles: {
+        CF: zeroProfile,
+        SS: { ...zeroProfile, position_id: 'SS', x: -45.0, y: 115.0, depth_ft: 123.5 },
+      },
+    });
+    assert.deepEqual(zeroUnfielded.get('CF')!.scenePos, [0.0, 0.0, -335.0]);
+    assert.equal(zeroUnfielded.get('CF')!.isArrived, false);
+    assert.deepEqual(zeroUnfielded.get('SS')!.scenePos, [-45.0, 0.0, -115.0]);
   });
 });
 
