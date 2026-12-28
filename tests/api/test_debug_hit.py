@@ -181,3 +181,26 @@ def test_debug_hit_high_pop_lands_directly_inside_catcher_zone(client):
         assert abs(bb['landing_y_ft'] - ty) < 3.0
 
 
+def test_debug_hit_includes_active_defense_with_catcher_and_ratings(client):
+    for body in ({'seed': 7}, {'target_x_ft': 60.0, 'target_y_ft': 240.0, 'launch_angle_deg': 28.0}):
+        resp = client.post('/api/debug/hit', json=body)
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert 'active_defense' in data
+        defense = data['active_defense']
+        assert set(defense['fielders'].keys()) == {'P', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'}
+        assert 'catcher' in defense
+        assert defense['catcher']['position_id'] == 'C'
+        for entry in (*defense['fielders'].values(), defense['catcher']):
+            for key in (
+                'sprint_speed_fps',
+                'reaction_delay_s',
+                'route_efficiency',
+                'fielding',
+                'range',
+                'reaction',
+                'baseball_iq',
+                'arm_strength',
+                'transfer_speed',
+            ):
+                assert key in entry and isinstance(entry[key], float)

@@ -415,12 +415,21 @@ export interface ActiveDefenseFielder {
   speed?: number;
   /** Hydrated top sprint speed (ft/s) from the fielder's Player object. */
   sprint_speed_fps?: number;
+  reaction_delay_s?: number;
+  route_efficiency?: number;
+  fielding?: number;
+  range?: number;
+  reaction?: number;
+  baseball_iq?: number;
+  arm_strength?: number;
+  transfer_speed?: number;
 }
 
 export interface ActiveDefensePayload {
   alignment: string;
   alignment_reason: string;
   fielders: Record<string, ActiveDefenseFielder>;
+  catcher?: ActiveDefenseFielder;
 }
 
 export interface BoxScoreBatterLine {

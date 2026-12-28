@@ -166,6 +166,7 @@ def simulate_debug_hit(
                 'spray_angle_deg': bat_res.spray_angle_deg,
             },
             'batted_ball': outcome['batted_ball'],
+            'active_defense': defense.to_dict() if hasattr(defense, 'to_dict') else defense,
         }
         last_payload = payload
         if outcome['call'] != 'FOUL':
@@ -280,4 +281,5 @@ def solve_targeted_debug_hit(
             'y_ft': round(y_val, 1),
             'distance_ft': round(target_dist, 1),
         },
+        'active_defense': defense.to_dict() if hasattr(defense, 'to_dict') else defense,
     }

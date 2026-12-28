@@ -170,3 +170,64 @@ def test_fielder_state_precomputes_player_kinematics_and_coordinator_queries():
     assert len(defense.outfielders()) == 3
 
 
+def test_active_defense_to_dict_serializes_full_kinematics_and_catcher():
+    lineup = [
+        Player(
+            name=f"Fast {pos}",
+            position=pos,
+            ratings={
+                "speed": 90.0,
+                "fielding": 85.0,
+                "reaction": 80.0,
+                "route_efficiency": 88.0,
+                "arm_strength": 82.0,
+                "transfer_speed": 91.0,
+            },
+        )
+        for pos in ("C", "P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    defense = ActiveDefense.from_lineup(lineup)
+    assert defense.get_fielder("C") is defense.catcher
+    assert defense.catcher is not None
+    assert defense.catcher.x == pytest.approx(0.0, abs=0.1)
+    assert defense.catcher.y == pytest.approx(-2.5, abs=0.1)
+
+    payload = defense.to_dict()
+    assert set(payload["fielders"].keys()) == {"P", "1B", "2B", "3B", "SS", "LF", "CF", "RF"}
+    assert "catcher" in payload
+    c_dict = payload["catcher"]
+    assert c_dict["position_id"] == "C"
+    assert c_dict["player_name"] == "Fast C"
+    assert c_dict["arm_strength"] == pytest.approx(82.0, abs=0.1)
+    assert c_dict["transfer_speed"] == pytest.approx(91.0, abs=0.1)
+    for entry in (*payload["fielders"].values(), c_dict):
+        for key in (
+            "sprint_speed_fps",
+            "reaction_delay_s",
+            "route_efficiency",
+            "fielding",
+            "range",
+            "reaction",
+            "baseball_iq",
+            "arm_strength",
+            "transfer_speed",
+        ):
+            assert key in entry and isinstance(entry[key], float)
+
+
+def test_active_defense_default_and_missing_catcher_synthesize_catcher():
+    default_def = ActiveDefense.default()
+    assert default_def.catcher is not None
+    assert default_def.get_fielder("C") is default_def.catcher
+    assert default_def.catcher.position_id == "C"
+    assert default_def.catcher.x == pytest.approx(0.0, abs=0.1)
+    assert default_def.catcher.y == pytest.approx(-2.5, abs=0.1)
+
+    default_payload = default_def.to_dict()
+    assert set(default_payload["fielders"].keys()) == {"P", "1B", "2B", "3B", "SS", "LF", "CF", "RF"}
+    assert default_payload["catcher"]["position_id"] == "C"
+
+    no_c_def = ActiveDefense.from_lineup([Player(name="Only SS", position="SS")])
+    assert no_c_def.catcher is not None
+    assert no_c_def.get_fielder("C") is no_c_def.catcher
+    assert no_c_def.to_dict()["catcher"]["player_name"] == "Default C"

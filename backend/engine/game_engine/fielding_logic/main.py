@@ -219,6 +219,8 @@ class FielderState:
     reaction_rating: float = field(init=False)
     route_rating: float = field(init=False)
     baseball_iq: float = field(init=False)
+    arm_strength_rating: float = field(init=False)
+    transfer_speed_rating: float = field(init=False)
 
     def __post_init__(self) -> None:
         self.is_infield = (self.position_id or "").upper().strip() in _INFIELD_POSITIONS
@@ -236,6 +238,8 @@ class FielderState:
         self.reaction_rating = float(self.player.get_defensive_rating("reaction"))
         self.route_rating = float(self.player.get_defensive_rating("route_efficiency"))
         self.baseball_iq = float(self.player.get_defensive_rating("baseball_iq"))
+        self.arm_strength_rating = float(self.player.get_defensive_rating("arm_strength"))
+        self.transfer_speed_rating = float(self.player.get_defensive_rating("transfer_speed"))
 
     def distance_to(self, x: float, y: float) -> float:
         """Returns 2D Euclidean distance (ft) from this fielder's start position to (x, y)."""
@@ -251,15 +255,60 @@ class FielderState:
         return self.effective_speed >= 45.0 or self.range_rating >= 55.0
 
 
+def _make_catcher_state(player: Optional[Player] = None) -> FielderState:
+    """Builds the catcher FielderState at home plate from a Player or default 'C'."""
+    c_player = player if player is not None else _make_default_fielder("C")
+    return FielderState(
+        player=c_player,
+        position_id="C",
+        x=0.0,
+        y=-2.5,
+        depth_ft=2.5,
+    )
+
+
+def _serialize_fielder_state(state: FielderState) -> Dict[str, Any]:
+    """Serializes a FielderState including full hydrated kinematics and defensive ratings."""
+    return {
+        "position_id": state.position_id,
+        "player_id": getattr(state.player, "id", None),
+        "player_name": getattr(state.player, "name", f"Default {state.position_id}"),
+        "x": state.x,
+        "y": state.y,
+        "depth_ft": state.depth_ft,
+        "speed": round(
+            float(
+                state.player.get_rating("speed", state.effective_speed)
+                if hasattr(state.player, "get_rating")
+                else getattr(state.player, "speed", state.effective_speed)
+            ),
+            1,
+        ),
+        "sprint_speed_fps": round(float(state.sprint_speed_fps), 2),
+        "reaction_delay_s": round(float(state.reaction_delay_s), 4),
+        "route_efficiency": round(float(state.route_efficiency), 4),
+        "fielding": round(float(state.fielding_rating), 1),
+        "range": round(float(state.range_rating), 1),
+        "reaction": round(float(state.reaction_rating), 1),
+        "baseball_iq": round(float(state.baseball_iq), 1),
+        "arm_strength": round(float(state.arm_strength_rating), 1),
+        "transfer_speed": round(float(state.transfer_speed_rating), 1),
+    }
+
+
 @dataclass
 class ActiveDefense:
     fielders: Dict[str, FielderState]
     alignment: str = "STANDARD"
     alignment_reason: str = "Standard defensive alignment"
+    catcher: Optional[FielderState] = None
 
     def get_fielder(self, position_id: str) -> Optional[FielderState]:
         """Safely fetch a fielder state by standard position code."""
-        return self.fielders.get(position_id.upper() if position_id else "")
+        pos = position_id.upper().strip() if position_id else ""
+        if pos == "C":
+            return self.catcher
+        return self.fielders.get(pos)
 
     def infielders(self) -> List[FielderState]:
         """Returns all active infielders (P, C, 1B, 2B, 3B, SS)."""
@@ -289,35 +338,21 @@ class ActiveDefense:
         return min(pool, key=lambda f: f.distance_to(x, y))
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serializes alignment metadata and O(1) position-keyed fielder states."""
+        """Serializes alignment metadata, 8-position fielder states, and catcher state."""
+        catcher_state = self.catcher if self.catcher is not None else _make_catcher_state()
         return {
             "alignment": self.alignment,
             "alignment_reason": self.alignment_reason,
             "fielders": {
-                pos: {
-                    "position_id": state.position_id,
-                    "player_id": getattr(state.player, "id", None),
-                    "player_name": getattr(state.player, "name", f"Default {pos}"),
-                    "x": state.x,
-                    "y": state.y,
-                    "depth_ft": state.depth_ft,
-                    "speed": round(
-                        float(
-                            state.player.get_rating("speed", state.effective_speed)
-                            if hasattr(state.player, "get_rating")
-                            else getattr(state.player, "speed", state.effective_speed)
-                        ),
-                        1,
-                    ),
-                    "sprint_speed_fps": round(float(state.sprint_speed_fps), 2),
-                }
+                pos: _serialize_fielder_state(state)
                 for pos, state in self.fielders.items()
             },
+            "catcher": _serialize_fielder_state(catcher_state),
         }
 
     @classmethod
     def default(cls) -> "ActiveDefense":
-        """Instantiates default 8-man defense positioned at standard coordinates."""
+        """Instantiates default 8-man defense plus catcher at standard coordinates."""
         fielders: Dict[str, FielderState] = {}
         for pos, (std_x, std_y) in STANDARD_FIELDER_COORDINATES.items():
             p = _make_default_fielder(pos)
@@ -328,7 +363,7 @@ class ActiveDefense:
                 y=std_y,
                 depth_ft=round(math.hypot(std_x, std_y), 1),
             )
-        return cls(fielders=fielders)
+        return cls(fielders=fielders, catcher=_make_catcher_state())
 
     @classmethod
     def from_lineup(
@@ -363,10 +398,13 @@ class ActiveDefense:
         alignment_offsets = ALIGNMENT_OFFSETS.get(alignment, {})
 
         lineup_by_pos: Dict[str, Player] = {}
+        catcher_player: Optional[Player] = None
         if defending_lineup:
             for p in defending_lineup:
-                pos = str(getattr(p, "position", "") or "").upper()
-                if pos in STANDARD_FIELDER_COORDINATES and pos not in lineup_by_pos:
+                pos = str(getattr(p, "position", "") or "").upper().strip()
+                if pos == "C" and catcher_player is None:
+                    catcher_player = p
+                elif pos in STANDARD_FIELDER_COORDINATES and pos not in lineup_by_pos:
                     lineup_by_pos[pos] = p
 
         fielders: Dict[str, FielderState] = {}
@@ -414,5 +452,6 @@ class ActiveDefense:
             fielders=fielders,
             alignment=alignment,
             alignment_reason=alignment_reason,
+            catcher=_make_catcher_state(catcher_player),
         )
 
