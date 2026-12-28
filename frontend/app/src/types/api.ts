@@ -538,6 +538,23 @@ export interface PossessionTelemetry {
   settle_end_time_s?: number | null;
 }
 
+export interface FieldingRoleAssignment {
+  fielder_id: string;
+  target: [number, number];
+}
+
+export interface FieldingCutoffRole {
+  fielder_id: string;
+  target: [number, number];
+  intended_base: string;
+}
+
+export interface FieldingRolesTelemetry {
+  pursuer: string;
+  cutoff: FieldingCutoffRole | null;
+  covers: Record<string, FieldingRoleAssignment>;
+}
+
 export interface BattedBallTelemetry {
   exit_velocity_mph: number;
   launch_angle_deg: number;
@@ -573,6 +590,7 @@ export interface BattedBallTelemetry {
   possession?: PossessionTelemetry | null;
   play_end_time_s?: number | null;
   settle_window_s?: number | null;
+  fielding_roles?: FieldingRolesTelemetry | null;
 }
 
 export interface PitchDetails {

@@ -1,6 +1,22 @@
-import { FIELDERS, FIELDING_ZONES, type Fielder, type FieldingZoneDef } from '../../services/fielders';
-import type { BattedBallSample, TrajectoryEvent } from '../../types/api';
+import {
+  FIELDERS,
+  FIELDING_ZONES,
+  isPointInFieldingZone,
+  type FieldingZoneDef,
+} from '../../services/fielders';
+import type {
+  ActiveDefenseFielder,
+  BattedBallSample,
+  FieldingRolesTelemetry,
+  ThrowTelemetry,
+  TrajectoryEvent,
+} from '../../types/api';
 import { sampleBattedBallTrajectory } from './battedBallTrajectory';
+import {
+  resolveThrowEndTime,
+  resolveThrowStartTime,
+  resolveThrowTargetPoint,
+} from './playTimeline';
 
 export type PursuitPhase = 'REACTING' | 'PURSUING' | 'CAMPED_WAITING' | 'CATCHING';
 
@@ -63,6 +79,12 @@ export interface AllFieldersParams {
   directionAngleDeg?: number | null;
   /** Per-position sprint speeds (ft/s) hydrated from each fielder's Player. */
   fielderSprintSpeedsFps?: Record<string, number> | null;
+  /** Per-position defensive profiles hydrated from activeDefense. */
+  fielderProfiles?: Record<string, ActiveDefenseFielder> | null;
+  /** Chronological throws during the play for cutoff alignment and relay pivots. */
+  throws?: readonly ThrowTelemetry[] | null;
+  /** Authoritative backend fielding role assignments (pursuer, cutoff, base covers). */
+  fieldingRoles?: FieldingRolesTelemetry | null;
 }
 
 export interface FielderRenderState {
@@ -145,9 +167,33 @@ export function evaluateFielderSegment(
   };
 }
 
+const BASE_COORDS_STATCAST: Record<string, [number, number]> = {
+  HOME: [0.0, 0.0],
+  '1B': [63.64, 63.64],
+  '2B': [0.0, 127.28],
+  '3B': [-63.64, 63.64],
+};
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isOutfielderId(id: string): boolean {
+  return id === 'LF' || id === 'CF' || id === 'RF';
+}
+
+function headingToward(
+  fromScene: [number, number, number],
+  toScene: [number, number, number],
+  fallback = 0.0,
+): number {
+  const dx = toScene[0] - fromScene[0];
+  const dz = toScene[2] - fromScene[2];
+  return Math.hypot(dx, dz) >= 0.1 ? Math.atan2(dx, dz) : fallback;
+}
+
 function getZoneMarginFt(fielderId: string, isGrounder?: boolean): number {
-  const isOutfielder = fielderId === 'LF' || fielderId === 'CF' || fielderId === 'RF';
-  if (isOutfielder) {
+  if (isOutfielderId(fielderId)) {
     return 25.0;
   }
   if (isGrounder) {
@@ -156,18 +202,228 @@ function getZoneMarginFt(fielderId: string, isGrounder?: boolean): number {
   return 0.0;
 }
 
-function isPointInZone(
-  x: number,
-  y: number,
-  zone: FieldingZoneDef,
-  marginFt: number,
-): boolean {
-  const m = Math.max(0.0, marginFt);
-  if (zone.xMin !== null && x < zone.xMin - m) return false;
-  if (zone.xMax !== null && x > zone.xMax + m) return false;
-  if (zone.yMin !== null && y < zone.yMin - m) return false;
-  if (zone.yMax !== null && y > zone.yMax + m) return false;
-  return true;
+interface ResolvedFielderProfile {
+  startX: number;
+  startY: number;
+  pursuitBaseSprintFps: number;
+  offBallMaxSprintFps: number;
+  reactionDelaySec: number;
+  hasExplicitReactionDelay: boolean;
+  routeEfficiency: number;
+  hasExplicitRouteEfficiency: boolean;
+}
+
+function resolveFielderProfile(
+  fielderId: string,
+  baseX: number,
+  baseY: number,
+  fielderProfiles: Record<string, ActiveDefenseFielder> | null | undefined,
+  fielderSprintSpeedsFps: Record<string, number> | null | undefined,
+  fallbackChaseSpeedFps: number | null | undefined,
+  fallbackReactionDelay: number,
+): ResolvedFielderProfile {
+  const profile = fielderProfiles?.[fielderId];
+  const startX = isFiniteNumber(profile?.x) ? profile.x : baseX;
+  const startY = isFiniteNumber(profile?.y) ? profile.y : baseY;
+
+  const hasProfileSprint = isFiniteNumber(profile?.sprint_speed_fps);
+  const legacySprint = fielderSprintSpeedsFps?.[fielderId];
+  const hasLegacySprint = isFiniteNumber(legacySprint);
+
+  const hasExplicitRouteEfficiency = isFiniteNumber(profile?.route_efficiency);
+  const routeEfficiency = hasExplicitRouteEfficiency
+    ? Math.max(0.5, Math.min(1.0, profile.route_efficiency as number))
+    : 0.93;
+
+  const pursuitBaseSprintFps = hasProfileSprint
+    ? (profile.sprint_speed_fps as number)
+    : hasLegacySprint
+      ? (legacySprint as number)
+      : 27.0;
+
+  const rawOffBallSprint = hasProfileSprint
+    ? (profile.sprint_speed_fps as number)
+    : hasLegacySprint
+      ? (legacySprint as number)
+      : isFiniteNumber(fallbackChaseSpeedFps)
+        ? fallbackChaseSpeedFps
+        : 27.0;
+
+  const offBallMaxSprintFps = hasExplicitRouteEfficiency
+    ? rawOffBallSprint * routeEfficiency
+    : rawOffBallSprint;
+
+  const hasExplicitReactionDelay = isFiniteNumber(profile?.reaction_delay_s);
+  const reactionDelaySec = hasExplicitReactionDelay
+    ? Math.max(0.0, profile.reaction_delay_s as number)
+    : fallbackReactionDelay;
+
+  return {
+    startX,
+    startY,
+    pursuitBaseSprintFps,
+    offBallMaxSprintFps,
+    reactionDelaySec,
+    hasExplicitReactionDelay,
+    routeEfficiency,
+    hasExplicitRouteEfficiency,
+  };
+}
+
+interface ResolvedCutoffInfo {
+  fielderId: string;
+  target: [number, number];
+  intendedBase: string | null;
+  incomingThrow: ThrowTelemetry | null;
+  outgoingThrow: ThrowTelemetry | null;
+}
+
+interface ResolvedCoverInfo {
+  base: string;
+  target: [number, number];
+  explicit: boolean;
+}
+
+function resolveDefensiveRoles(
+  activeId: string | null,
+  activeTargetStatcast: [number, number] | [number, number, number] | null | undefined,
+  isGrounder: boolean | undefined,
+  sortedThrows: readonly ThrowTelemetry[],
+  fieldingRoles: FieldingRolesTelemetry | null | undefined,
+): { cutoff: ResolvedCutoffInfo | null; covers: Map<string, ResolvedCoverInfo> } {
+  let cutoff: ResolvedCutoffInfo | null = null;
+  const firstCutoffThrow =
+    sortedThrows.find((t) => Boolean(t.is_cutoff) && Boolean(t.receiver_id)) ?? null;
+
+  if (fieldingRoles?.cutoff?.fielder_id) {
+    const fid = fieldingRoles.cutoff.fielder_id.toUpperCase();
+    if (fid !== activeId) {
+      const incomingThrow =
+        sortedThrows.find((t) => String(t.receiver_id ?? '').toUpperCase() === fid) ?? null;
+      const outgoingThrow =
+        sortedThrows.find((t) => String(t.thrower_id ?? '').toUpperCase() === fid) ?? null;
+      let target: [number, number] | null = null;
+      if (incomingThrow && Array.isArray(incomingThrow.target_point)) {
+        const pt = resolveThrowTargetPoint(incomingThrow);
+        if (pt !== null) target = [pt[0], pt[1]];
+      }
+      if (
+        target === null &&
+        Array.isArray(fieldingRoles.cutoff.target) &&
+        fieldingRoles.cutoff.target.length >= 2 &&
+        isFiniteNumber(fieldingRoles.cutoff.target[0]) &&
+        isFiniteNumber(fieldingRoles.cutoff.target[1])
+      ) {
+        target = [fieldingRoles.cutoff.target[0], fieldingRoles.cutoff.target[1]];
+      }
+      if (target !== null) {
+        const rawBase =
+          fieldingRoles.cutoff.intended_base ??
+          outgoingThrow?.target_base ??
+          incomingThrow?.target_base ??
+          null;
+        cutoff = {
+          fielderId: fid,
+          target,
+          intendedBase: rawBase ? String(rawBase).toUpperCase() : null,
+          incomingThrow,
+          outgoingThrow,
+        };
+      }
+    }
+  } else if (firstCutoffThrow) {
+    const fid = String(firstCutoffThrow.receiver_id).toUpperCase();
+    if (fid !== activeId) {
+      const pt = resolveThrowTargetPoint(firstCutoffThrow);
+      if (pt !== null) {
+        const outgoingThrow =
+          sortedThrows.find((t) => String(t.thrower_id ?? '').toUpperCase() === fid) ?? null;
+        cutoff = {
+          fielderId: fid,
+          target: [pt[0], pt[1]],
+          intendedBase: firstCutoffThrow.target_base
+            ? String(firstCutoffThrow.target_base).toUpperCase()
+            : null,
+          incomingThrow: firstCutoffThrow,
+          outgoingThrow,
+        };
+      }
+    }
+  }
+
+  const covers = new Map<string, ResolvedCoverInfo>();
+  const explicitCovers = fieldingRoles?.covers;
+  const hasExplicitCovers = Boolean(explicitCovers && Object.keys(explicitCovers).length > 0);
+
+  if (hasExplicitCovers && explicitCovers) {
+    for (const [rawBase, assignment] of Object.entries(explicitCovers)) {
+      const base = rawBase.toUpperCase();
+      const fid = String(assignment?.fielder_id ?? '').toUpperCase();
+      if (!fid || fid === activeId || fid === cutoff?.fielderId || covers.has(fid)) {
+        continue;
+      }
+      let target: [number, number] | null = null;
+      if (
+        Array.isArray(assignment.target) &&
+        assignment.target.length >= 2 &&
+        isFiniteNumber(assignment.target[0]) &&
+        isFiniteNumber(assignment.target[1])
+      ) {
+        target = [assignment.target[0], assignment.target[1]];
+      } else if (BASE_COORDS_STATCAST[base]) {
+        target = BASE_COORDS_STATCAST[base];
+      }
+      if (target !== null) {
+        covers.set(fid, { base, target, explicit: true });
+      }
+    }
+  } else if (activeTargetStatcast) {
+    const targetX = activeTargetStatcast[0];
+    const targetY = activeTargetStatcast[1];
+    const isFirstSideGrounder = Boolean(isGrounder) && targetX > 15.0 && targetY < 110.0;
+
+    if (
+      activeId === '1B' ||
+      cutoff?.fielderId === '1B' ||
+      (isFirstSideGrounder && activeId !== 'P' && cutoff?.fielderId !== 'P')
+    ) {
+      if (activeId !== 'P' && cutoff?.fielderId !== 'P') {
+        covers.set('P', { base: '1B', target: BASE_COORDS_STATCAST['1B'], explicit: false });
+      }
+    } else if (activeId !== '1B' && cutoff?.fielderId !== '1B') {
+      covers.set('1B', { base: '1B', target: BASE_COORDS_STATCAST['1B'], explicit: false });
+    }
+
+    let secondCoverId: string;
+    if (activeId === 'SS' || cutoff?.fielderId === 'SS') {
+      secondCoverId = '2B';
+    } else if (activeId === '2B' || cutoff?.fielderId === '2B') {
+      secondCoverId = 'SS';
+    } else {
+      secondCoverId = targetX > 0.0 ? 'SS' : '2B';
+    }
+    if (
+      secondCoverId !== activeId &&
+      secondCoverId !== cutoff?.fielderId &&
+      !covers.has(secondCoverId)
+    ) {
+      covers.set(secondCoverId, {
+        base: '2B',
+        target: BASE_COORDS_STATCAST['2B'],
+        explicit: false,
+      });
+    }
+
+    if (activeId !== '3B' && cutoff?.fielderId !== '3B' && !covers.has('3B')) {
+      covers.set('3B', { base: '3B', target: BASE_COORDS_STATCAST['3B'], explicit: false });
+    }
+
+    if (activeId !== 'C' && cutoff?.fielderId !== 'C' && !covers.has('C')) {
+      covers.set('C', { base: 'HOME', target: BASE_COORDS_STATCAST['HOME'], explicit: false });
+    }
+  }
+
+  return { cutoff, covers };
 }
 
 function sampleTrajectoryAtTime(
@@ -206,7 +462,7 @@ function analyzeZoneTrajectory(
   for (let i = 1; i <= steps; i++) {
     const t = (i / steps) * dur;
     const [px, py] = sampleTrajectoryAtTime(t, samples, targetX, targetY, dur, events);
-    if (isPointInZone(px, py, zone, marginFt)) {
+    if (isPointInFieldingZone(zone, px, py, marginFt)) {
       enters = true;
       aimX = px;
       aimY = py;
@@ -531,9 +787,10 @@ export function getCatchVisualProfile(
 }
 
 /**
- * Computes positions for all 8 defensive fielders:
- * - Active fielder executes pursuit path toward targetStatcast.
- * - Non-active fielders shade towards the ball path for backup and cutoff alignment.
+ * Computes positions for all 9 defensive fielders across [0, playEndTime]:
+ * - Primary pursuer runs toward targetStatcast and pivots cleanly toward throw target on release.
+ * - Cut-off infielder, base covers, pitcher backup, and non-primary outfielders rotate
+ *   immediately on all batted balls using each fielder's individual profile ratings.
  */
 export function computeAllFielderPositions(
   params: AllFieldersParams,
@@ -554,20 +811,47 @@ export function computeAllFielderPositions(
     reactionDelaySec,
     directionAngleDeg,
     fielderSprintSpeedsFps,
+    fielderProfiles,
+    throws,
+    fieldingRoles,
   } = params;
 
   const result = new Map<string, FielderRenderState>();
+  const activeId = activeFielderId ? activeFielderId.toUpperCase() : null;
+  const effDuration = Math.max(0.05, totalDuration);
+  const sortedThrows =
+    Array.isArray(throws) && throws.length > 0
+      ? [...throws].sort((a, b) => resolveThrowStartTime(a) - resolveThrowStartTime(b))
+      : [];
+  const { cutoff, covers } = resolveDefensiveRoles(
+    activeId,
+    activeTargetStatcast,
+    isGrounder,
+    sortedThrows,
+    fieldingRoles,
+  );
+  const activeIsOutfielder = activeId !== null && isOutfielderId(activeId);
 
   for (const fielder of FIELDERS) {
-    const fielderSprintFps = fielderSprintSpeedsFps?.[fielder.id] ?? null;
-    if (
-      activeFielderId &&
-      fielder.id === activeFielderId &&
-      activeTargetStatcast
-    ) {
+    const profile = resolveFielderProfile(
+      fielder.id,
+      fielder.x,
+      fielder.y,
+      fielderProfiles,
+      fielderSprintSpeedsFps,
+      chaseSpeedFps,
+      reactionDelay,
+    );
+    const startPos = statcastToScene(profile.startX, profile.startY, 0.0);
+
+    if (activeId !== null && fielder.id === activeId && activeTargetStatcast) {
       const start: [number, number] = activeStartStatcast
         ? [activeStartStatcast[0], activeStartStatcast[1]]
-        : [fielder.x, fielder.y];
+        : [profile.startX, profile.startY];
+      const pursuerThrow =
+        sortedThrows.find((t) => String(t.thrower_id ?? '').toUpperCase() === fielder.id) ?? null;
+      const pursuerThrowTarget = pursuerThrow ? resolveThrowTargetPoint(pursuerThrow) : null;
+      const pursuerThrowStart = pursuerThrow ? resolveThrowStartTime(pursuerThrow) : Infinity;
 
       if (isFielded === false) {
         const startX = start[0];
@@ -576,16 +860,40 @@ export function computeAllFielderPositions(
         const dy = activeTargetStatcast[1] - startY;
         const totalDist = Math.hypot(dx, dy);
 
-        const speed = Math.max(15.0, chaseSpeedFps ?? fielderSprintFps ?? 27.0);
-        const effReaction = Math.min(reactionDelay, Math.max(0.05, totalDuration) * 0.5);
+        const speed = Math.max(
+          15.0,
+          isFiniteNumber(chaseSpeedFps)
+            ? chaseSpeedFps
+            : isFiniteNumber(fielderProfiles?.[fielder.id]?.sprint_speed_fps)
+              ? profile.pursuitBaseSprintFps *
+                (profile.hasExplicitRouteEfficiency ? profile.routeEfficiency : 1.0)
+              : profile.pursuitBaseSprintFps,
+        );
+        const effReaction = isFiniteNumber(reactionDelaySec)
+          ? reactionDelaySec
+          : profile.hasExplicitReactionDelay
+            ? profile.reactionDelaySec
+            : Math.min(reactionDelay, effDuration * 0.5);
         const dist = Math.min(totalDist, speed * Math.max(0.0, elapsedTime - effReaction));
         const ratio = totalDist >= 1e-6 ? dist / totalDist : 0.0;
         const curX = startX + dx * ratio;
         const curY = startY + dy * ratio;
 
         const distScene = Math.hypot(dx, -dy);
-        const headingAngle = distScene >= 0.1 ? Math.atan2(dx, -dy) : 0.0;
+        let headingAngle = distScene >= 0.1 ? Math.atan2(dx, -dy) : 0.0;
         const scenePos = statcastToScene(curX, curY, 0.0);
+
+        if (
+          pursuerThrowTarget !== null &&
+          elapsedTime >= pursuerThrowStart &&
+          dist >= totalDist - 0.05
+        ) {
+          headingAngle = headingToward(
+            scenePos,
+            statcastToScene(pursuerThrowTarget[0], pursuerThrowTarget[1], 0.0),
+            headingAngle,
+          );
+        }
 
         result.set(fielder.id, {
           id: fielder.id,
@@ -600,9 +908,10 @@ export function computeAllFielderPositions(
           startStatcast: start,
           targetStatcast: activeTargetStatcast,
           elapsedTime,
-          totalDuration,
-          reactionDelay,
-          baseSprintFps: fielderSprintFps ?? 27.0,
+          totalDuration: effDuration,
+          reactionDelay: profile.reactionDelaySec,
+          baseSprintFps: profile.pursuitBaseSprintFps,
+          routeEfficiency: profile.routeEfficiency,
           isGroundBall: Boolean(isGrounder),
           telemetry: {
             chaseSpeedFps,
@@ -612,264 +921,341 @@ export function computeAllFielderPositions(
           },
         });
 
+        let headingAngle = pursuit.headingAngle;
+        if (pursuerThrowTarget !== null && elapsedTime >= effDuration) {
+          headingAngle = headingToward(
+            pursuit.currentScenePos,
+            statcastToScene(pursuerThrowTarget[0], pursuerThrowTarget[1], 0.0),
+            headingAngle,
+          );
+        }
+
         result.set(fielder.id, {
           id: fielder.id,
           scenePos: pursuit.currentScenePos,
           glovePos: pursuit.gloveScenePos,
-          headingAngle: pursuit.headingAngle,
+          headingAngle,
           isPursuing: true,
           isArrived: pursuit.isArrived,
           phase: pursuit.phase,
         });
       }
-    } else {
-      // Off-ball fielder shading / backup toward play
-      if (activeTargetStatcast) {
-        const targetX = activeTargetStatcast[0];
-        const targetY = activeTargetStatcast[1];
-        const isOutfielder = fielder.id === 'LF' || fielder.id === 'CF' || fielder.id === 'RF';
+      continue;
+    }
 
-        let destX = targetX;
-        let destY = targetY;
-        let maxTravel = 0;
-        let moveSpeed = 3.5;
-        let maxMoveDuration: number | null = null;
+    // Off-ball fielder roles: cutoff, base coverage, pitcher backup, zone chase, or shade
+    if (activeTargetStatcast) {
+      const targetX = activeTargetStatcast[0];
+      const targetY = activeTargetStatcast[1];
+      const isOutfielder = isOutfielderId(fielder.id);
+      const maxSprint = profile.offBallMaxSprintFps;
+      const baseReact = profile.hasExplicitReactionDelay
+        ? profile.reactionDelaySec
+        : Math.min(reactionDelay, effDuration * 0.4);
+      const cutoffReact = baseReact + 0.06;
+      const secondaryReact = baseReact + 0.08;
 
-        const targetR = Math.hypot(targetX, targetY);
-
-        const maxSprint = fielderSprintFps ?? chaseSpeedFps ?? 28.0;
-        const effDuration = Math.max(0.05, totalDuration);
-        const baseReact = Math.min(reactionDelay, effDuration * 0.4);
-        const secondaryReact = baseReact + 0.08;
-
-        const isFirstBasemanCovering =
-          Boolean(isGrounder) &&
-          fielder.id === '1B' &&
-          (activeFielderId === '3B' ||
-            activeFielderId === 'SS' ||
-            activeFielderId === '2B' ||
-            activeFielderId === 'P');
-        const isPitcherCoveringFirst =
-          Boolean(isGrounder) && fielder.id === 'P' && activeFielderId === '1B';
-        const isShortstopCoveringSecond =
-          Boolean(isGrounder) &&
-          fielder.id === 'SS' &&
-          (activeFielderId === '1B' || activeFielderId === '2B');
-        const isSecondBasemanCoveringSecond =
-          Boolean(isGrounder) &&
-          fielder.id === '2B' &&
-          (activeFielderId === '3B' || activeFielderId === 'SS');
-        const isThirdBasemanDepthCutoff =
-          Boolean(isGrounder) &&
-          fielder.id === '3B' &&
-          activeFielderId === 'SS';
-
-        if (isFirstBasemanCovering || isPitcherCoveringFirst) {
-          const bagPos: [number, number, number] = [63.64, 0.0, -63.64];
-          const startPos = statcastToScene(fielder.x, fielder.y, 0.0);
-          const segRes = evaluateFielderSegment(
-            {
-              startPos,
-              targetPos: bagPos,
-              startTime: 0.0,
-              reactionDelay: secondaryReact,
-              maxSprintFps: maxSprint,
-              effortFactor: 0.88,
-            },
-            elapsedTime,
-          );
-          const hdx = bagPos[0] - startPos[0];
-          const hdz = bagPos[2] - startPos[2];
-          result.set(fielder.id, {
-            id: fielder.id,
-            scenePos: segRes.position,
-            headingAngle: Math.hypot(hdx, hdz) >= 0.1 ? Math.atan2(hdx, hdz) : 0.0,
-            isPursuing: false,
-            isArrived: segRes.arrived,
-          });
-          continue;
-        }
-
-        if (isShortstopCoveringSecond || isSecondBasemanCoveringSecond) {
-          const bagPos: [number, number, number] = [0.0, 0.0, -127.28];
-          const startPos = statcastToScene(fielder.x, fielder.y, 0.0);
-          const segRes = evaluateFielderSegment(
-            {
-              startPos,
-              targetPos: bagPos,
-              startTime: 0.0,
-              reactionDelay: secondaryReact,
-              maxSprintFps: maxSprint,
-              effortFactor: 0.88,
-            },
-            elapsedTime,
-          );
-          const hdx = bagPos[0] - startPos[0];
-          const hdz = bagPos[2] - startPos[2];
-          result.set(fielder.id, {
-            id: fielder.id,
-            scenePos: segRes.position,
-            headingAngle: Math.hypot(hdx, hdz) >= 0.1 ? Math.atan2(hdx, hdz) : 0.0,
-            isPursuing: false,
-            isArrived: segRes.arrived,
-          });
-          continue;
-        }
-
-        if (isThirdBasemanDepthCutoff) {
-          const startPos = statcastToScene(fielder.x, fielder.y, 0.0);
-          const shadePos: [number, number, number] = [-52.0, 0.0, -86.0];
-          const bagPos: [number, number, number] = [-63.64, 0.0, -63.64];
-          const tCutoff = findTimeBallCrossesDepth(samples, targetX, targetY, effDuration, 84.0, events);
-          const leg1: KinematicSegment = {
+      if (cutoff && fielder.id === cutoff.fielderId) {
+        const cutoffScene = statcastToScene(cutoff.target[0], cutoff.target[1], 0.0);
+        const segRes = evaluateFielderSegment(
+          {
             startPos,
-            targetPos: shadePos,
+            targetPos: cutoffScene,
+            startTime: 0.0,
+            reactionDelay: cutoffReact,
+            maxSprintFps: maxSprint,
+            effortFactor: 0.94,
+            tauAccel: 0.60,
+          },
+          elapsedTime,
+        );
+
+        const incomingArrival = cutoff.incomingThrow
+          ? resolveThrowEndTime(cutoff.incomingThrow)
+          : Infinity;
+        const outgoingStart = cutoff.outgoingThrow
+          ? resolveThrowStartTime(cutoff.outgoingThrow)
+          : Infinity;
+        const outgoingTarget = cutoff.outgoingThrow
+          ? resolveThrowTargetPoint(cutoff.outgoingThrow)
+          : null;
+
+        let headingAngle = headingToward(startPos, cutoffScene, 0.0);
+        if (
+          outgoingTarget !== null &&
+          (elapsedTime >= outgoingStart || elapsedTime >= incomingArrival)
+        ) {
+          headingAngle = headingToward(
+            segRes.position,
+            statcastToScene(outgoingTarget[0], outgoingTarget[1], 0.0),
+            headingAngle,
+          );
+        } else if (segRes.arrived) {
+          const incomingSample =
+            cutoff.incomingThrow?.samples && cutoff.incomingThrow.samples.length > 0
+              ? cutoff.incomingThrow.samples[0]
+              : null;
+          const throwerScene =
+            incomingSample && isFiniteNumber(incomingSample[0]) && isFiniteNumber(incomingSample[1])
+              ? statcastToScene(incomingSample[0], incomingSample[1], 0.0)
+              : statcastToScene(targetX, targetY, 0.0);
+          headingAngle = headingToward(segRes.position, throwerScene, headingAngle);
+        }
+
+        result.set(fielder.id, {
+          id: fielder.id,
+          scenePos: segRes.position,
+          headingAngle,
+          isPursuing: false,
+          isArrived: segRes.arrived,
+        });
+        continue;
+      }
+
+      const cover = covers.get(fielder.id);
+      if (
+        Boolean(isGrounder) &&
+        fielder.id === '3B' &&
+        activeId === 'SS' &&
+        !cover?.explicit
+      ) {
+        const shadePos: [number, number, number] = [-52.0, 0.0, -86.0];
+        const bagPos: [number, number, number] = cover
+          ? statcastToScene(cover.target[0], cover.target[1], 0.0)
+          : [-63.64, 0.0, -63.64];
+        const tCutoff = findTimeBallCrossesDepth(samples, targetX, targetY, effDuration, 84.0, events);
+        const leg1: KinematicSegment = {
+          startPos,
+          targetPos: shadePos,
+          startTime: 0.0,
+          reactionDelay: secondaryReact,
+          maxSprintFps: maxSprint,
+          effortFactor: 0.50,
+          tauAccel: 0.60,
+        };
+        if (elapsedTime <= tCutoff) {
+          const segRes = evaluateFielderSegment(leg1, elapsedTime);
+          result.set(fielder.id, {
+            id: fielder.id,
+            scenePos: segRes.position,
+            headingAngle: headingToward(startPos, shadePos, 0.0),
+            isPursuing: false,
+            isArrived: segRes.arrived,
+          });
+        } else {
+          const pivot = evaluateFielderSegment(leg1, tCutoff);
+          const segRes = evaluateFielderSegment(
+            {
+              startPos: pivot.position,
+              targetPos: bagPos,
+              startTime: tCutoff,
+              reactionDelay: 0.0,
+              maxSprintFps: maxSprint,
+              effortFactor: 0.50,
+              tauAccel: 0.60,
+            },
+            elapsedTime,
+          );
+          result.set(fielder.id, {
+            id: fielder.id,
+            scenePos: segRes.position,
+            headingAngle: headingToward(pivot.position, bagPos, 0.0),
+            isPursuing: false,
+            isArrived: segRes.arrived,
+          });
+        }
+        continue;
+      }
+
+      if (cover) {
+        const bagPos = statcastToScene(cover.target[0], cover.target[1], 0.0);
+        const segRes = evaluateFielderSegment(
+          {
+            startPos,
+            targetPos: bagPos,
             startTime: 0.0,
             reactionDelay: secondaryReact,
             maxSprintFps: maxSprint,
-            effortFactor: 0.50,
-          };
-          if (elapsedTime <= tCutoff) {
-            const segRes = evaluateFielderSegment(leg1, elapsedTime);
-            const hdx = shadePos[0] - startPos[0];
-            const hdz = shadePos[2] - startPos[2];
-            result.set(fielder.id, {
-              id: fielder.id,
-              scenePos: segRes.position,
-              headingAngle: Math.hypot(hdx, hdz) >= 0.1 ? Math.atan2(hdx, hdz) : 0.0,
-              isPursuing: false,
-              isArrived: segRes.arrived,
-            });
-          } else {
-            const pivot = evaluateFielderSegment(leg1, tCutoff);
-            const segRes = evaluateFielderSegment(
-              {
-                startPos: pivot.position,
-                targetPos: bagPos,
-                startTime: tCutoff,
-                reactionDelay: 0.0,
-                maxSprintFps: maxSprint,
-                effortFactor: 0.50,
-              },
-              elapsedTime,
-            );
-            const hdx = bagPos[0] - pivot.position[0];
-            const hdz = bagPos[2] - pivot.position[2];
-            result.set(fielder.id, {
-              id: fielder.id,
-              scenePos: segRes.position,
-              headingAngle: Math.hypot(hdx, hdz) >= 0.1 ? Math.atan2(hdx, hdz) : 0.0,
-              isPursuing: false,
-              isArrived: segRes.arrived,
-            });
-          }
-          continue;
-        }
+            effortFactor: 0.88,
+            tauAccel: 0.60,
+          },
+          elapsedTime,
+        );
+        const headingAngle = segRes.arrived
+          ? headingToward(
+              segRes.position,
+              statcastToScene(targetX, targetY, 0.0),
+              headingToward(startPos, bagPos, 0.0),
+            )
+          : headingToward(startPos, bagPos, 0.0);
+        result.set(fielder.id, {
+          id: fielder.id,
+          scenePos: segRes.position,
+          headingAngle,
+          isPursuing: false,
+          isArrived: segRes.arrived,
+        });
+        continue;
+      }
 
-        let usedInfieldChase = false;
-        {
-          const fielderZone = FIELDING_ZONES.find((z) => z.id === fielder.id);
-          const marginFt = getZoneMarginFt(fielder.id, isGrounder);
-          const zoneHit =
-            fielderZone && targetR >= 1.0
-              ? analyzeZoneTrajectory(samples, targetX, targetY, totalDuration, fielderZone, marginFt, events)
-              : { enters: false, aimX: targetX, aimY: targetY, tExit: 0.0 };
+      if (fielder.id === 'P' && (activeIsOutfielder || targetY > 175.0)) {
+        const baseThrow =
+          sortedThrows.find((t) => {
+            const b = String(t.target_base ?? '').toUpperCase();
+            return b === 'HOME' || b === '3B';
+          }) ?? null;
+        const backupBase =
+          cutoff?.intendedBase === 'HOME' ||
+          String(baseThrow?.target_base ?? '').toUpperCase() === 'HOME'
+            ? 'HOME'
+            : cutoff?.intendedBase === '3B' ||
+                String(baseThrow?.target_base ?? '').toUpperCase() === '3B'
+              ? '3B'
+              : targetX < 0.0
+                ? 'HOME'
+                : '3B';
+        const baseCoord = BASE_COORDS_STATCAST[backupBase];
+        const rayX = baseCoord[0] - targetX;
+        const rayY = baseCoord[1] - targetY;
+        const rayLen = Math.hypot(rayX, rayY);
+        const backupX = rayLen >= 1.0 ? baseCoord[0] + (rayX / rayLen) * 24.0 : baseCoord[0];
+        const backupY = rayLen >= 1.0 ? baseCoord[1] + (rayY / rayLen) * 24.0 : baseCoord[1] - 24.0;
+        const backupPos = statcastToScene(backupX, backupY, 0.0);
+        const segRes = evaluateFielderSegment(
+          {
+            startPos,
+            targetPos: backupPos,
+            startTime: 0.0,
+            reactionDelay: secondaryReact,
+            maxSprintFps: maxSprint,
+            effortFactor: 0.72,
+            tauAccel: 0.60,
+          },
+          elapsedTime,
+        );
+        const headingAngle = segRes.arrived
+          ? headingToward(
+              segRes.position,
+              statcastToScene(targetX, targetY, 0.0),
+              headingToward(startPos, backupPos, 0.0),
+            )
+          : headingToward(startPos, backupPos, 0.0);
+        result.set(fielder.id, {
+          id: fielder.id,
+          scenePos: segRes.position,
+          headingAngle,
+          isPursuing: false,
+          isArrived: segRes.arrived,
+        });
+        continue;
+      }
 
-          const activeIsOutfielder =
-            activeFielderId === 'LF' || activeFielderId === 'CF' || activeFielderId === 'RF';
-          const skipInfieldFlyChase =
-            !isGrounder && isFielded === true && Boolean(activeFielderId) && !activeIsOutfielder;
+      let destX = targetX;
+      let destY = targetY;
+      let maxTravel = 0;
+      let moveSpeed = 3.5;
+      let maxMoveDuration: number | null = null;
+      const targetR = Math.hypot(targetX, targetY);
 
-          if (
-            zoneHit.enters &&
-            !isOutfielder &&
-            fielder.id !== 'P' &&
-            !skipInfieldFlyChase &&
-            (Boolean(isGrounder) || targetR <= 240.0)
-          ) {
-            destX = zoneHit.aimX;
-            destY = zoneHit.aimY;
-            moveSpeed = 0.85 * maxSprint;
-            const stopT = isFielded ? Math.min(zoneHit.tExit, effDuration) : zoneHit.tExit;
-            maxMoveDuration = Math.max(0.0, stopT - baseReact);
-            maxTravel = moveSpeed * maxMoveDuration;
-            usedInfieldChase = true;
-          } else if (zoneHit.enters && isOutfielder) {
-            destX = zoneHit.aimX;
-            destY = zoneHit.aimY;
-            moveSpeed = isFielded === false ? 0.80 * maxSprint : 8.0;
-            const stopT = isFielded ? Math.min(zoneHit.tExit, effDuration) : zoneHit.tExit;
-            maxMoveDuration = Math.max(0.0, stopT - baseReact);
-            maxTravel = isFielded === false ? moveSpeed * maxMoveDuration : 14.0;
-            usedInfieldChase = true;
-          }
-        }
+      let usedInfieldChase = false;
+      {
+        const fielderZone = FIELDING_ZONES.find((z) => z.id === fielder.id);
+        const marginFt = getZoneMarginFt(fielder.id, isGrounder);
+        const zoneHit =
+          fielderZone && targetR >= 1.0
+            ? analyzeZoneTrajectory(samples, targetX, targetY, effDuration, fielderZone, marginFt, events)
+            : { enters: false, aimX: targetX, aimY: targetY, tExit: 0.0 };
 
-        if (!usedInfieldChase) {
-          if (isOutfielder && targetY > 175) {
-            if (targetR >= 1.0) {
-              destX = targetX + (targetX / targetR) * 25.0;
-              destY = targetY + (targetY / targetR) * 25.0;
-            }
-            if (isFielded === false) {
-              // Unfielded/gap ball: neighboring outfielders sprint smoothly to back up
-              maxTravel = 40.0;
-              moveSpeed = 0.60 * (fielderSprintFps ?? chaseSpeedFps ?? 27.0);
-            } else {
-              // Caught fly ball: neighboring outfielders jog/shade naturally toward backup
-              maxTravel = 14.0;
-              moveSpeed = 8.0;
-            }
-          } else {
-            // Subtle, realistic anticipation steps (max 1.0 - 3.5 ft) at walking pace
-            maxTravel = isOutfielder ? 3.5 : (fielder.id === 'P' ? 1.0 : 2.0);
-            moveSpeed = 3.5;
-          }
-        }
+        const skipInfieldFlyChase =
+          !isGrounder && isFielded === true && activeId !== null && !activeIsOutfielder;
 
-        const dx = destX - fielder.x;
-        const dy = destY - fielder.y;
-        const dist = Math.hypot(dx, dy);
-
-        if (dist >= 1.0) {
-          const unitX = dx / dist;
-          const unitY = dy / dist;
-
-          const effDuration = Math.max(0.05, totalDuration);
-          const effReaction = Math.min(reactionDelay, effDuration * 0.4);
-          const rawDtMove = Math.max(0.0, elapsedTime - effReaction);
-          const dtMove = maxMoveDuration !== null ? Math.min(rawDtMove, maxMoveDuration) : rawDtMove;
-          const targetTravel = Math.min(dist, maxTravel);
-          const travelTime = targetTravel / Math.max(1e-3, moveSpeed);
-          const uMove = travelTime > 0.0 ? Math.min(1.0, dtMove / travelTime) : 1.0;
-          // Smooth acceleration & deceleration so backup fielders don't snap or stop abruptly
-          const easedMove = uMove * uMove * (3.0 - 2.0 * uMove);
-          const currentTravel = targetTravel * easedMove;
-
-          const movedX = fielder.x + currentTravel * unitX;
-          const movedY = fielder.y + currentTravel * unitY;
-          const heading = Math.atan2(unitX, -unitY);
-
-          result.set(fielder.id, {
-            id: fielder.id,
-            scenePos: statcastToScene(movedX, movedY, 0.0),
-            headingAngle: heading,
-            isPursuing: false,
-            isArrived: false,
-          });
-          continue;
+        if (
+          zoneHit.enters &&
+          !isOutfielder &&
+          fielder.id !== 'P' &&
+          !skipInfieldFlyChase &&
+          (Boolean(isGrounder) || targetR <= 240.0)
+        ) {
+          destX = zoneHit.aimX;
+          destY = zoneHit.aimY;
+          moveSpeed = 0.85 * maxSprint;
+          const stopT = isFielded ? Math.min(zoneHit.tExit, effDuration) : zoneHit.tExit;
+          maxMoveDuration = Math.max(0.0, stopT - baseReact);
+          maxTravel = moveSpeed * maxMoveDuration;
+          usedInfieldChase = true;
+        } else if (zoneHit.enters && isOutfielder) {
+          destX = zoneHit.aimX;
+          destY = zoneHit.aimY;
+          moveSpeed = isFielded === false ? 0.80 * maxSprint : Math.min(8.0, 0.65 * maxSprint);
+          const stopT = isFielded ? Math.min(zoneHit.tExit, effDuration) : zoneHit.tExit;
+          maxMoveDuration = Math.max(0.0, stopT - baseReact);
+          maxTravel = isFielded === false ? moveSpeed * maxMoveDuration : 14.0;
+          usedInfieldChase = true;
         }
       }
 
-      // Default baseline position
-      result.set(fielder.id, {
-        id: fielder.id,
-        scenePos: statcastToScene(fielder.x, fielder.y, 0.0),
-        headingAngle: 0.0,
-        isPursuing: false,
-        isArrived: false,
-      });
+      if (!usedInfieldChase) {
+        if (isOutfielder && targetY > 175) {
+          if (targetR >= 1.0) {
+            destX = targetX + (targetX / targetR) * 25.0;
+            destY = targetY + (targetY / targetR) * 25.0;
+          }
+          if (isFielded === false) {
+            // Unfielded/gap ball: neighboring outfielders sprint smoothly to back up
+            maxTravel = 40.0;
+            moveSpeed = 0.65 * maxSprint;
+          } else {
+            // Caught fly ball: neighboring outfielders jog/shade naturally toward backup
+            maxTravel = 14.0;
+            moveSpeed = Math.min(8.0, 0.65 * maxSprint);
+          }
+        } else {
+          // Subtle, realistic anticipation steps (max 1.0 - 3.5 ft) at walking pace
+          maxTravel = isOutfielder ? 3.5 : (fielder.id === 'P' ? 1.0 : 2.0);
+          moveSpeed = 3.5;
+        }
+      }
+
+      const dx = destX - profile.startX;
+      const dy = destY - profile.startY;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist >= 1.0) {
+        const unitX = dx / dist;
+        const unitY = dy / dist;
+
+        const rawDtMove = Math.max(0.0, elapsedTime - baseReact);
+        const dtMove = maxMoveDuration !== null ? Math.min(rawDtMove, maxMoveDuration) : rawDtMove;
+        const targetTravel = Math.min(dist, maxTravel);
+        const travelTime = targetTravel / Math.max(1e-3, moveSpeed);
+        const uMove = travelTime > 0.0 ? Math.min(1.0, dtMove / travelTime) : 1.0;
+        // Smooth acceleration & deceleration so backup fielders don't snap or stop abruptly
+        const easedMove = uMove * uMove * (3.0 - 2.0 * uMove);
+        const currentTravel = targetTravel * easedMove;
+
+        const movedX = profile.startX + currentTravel * unitX;
+        const movedY = profile.startY + currentTravel * unitY;
+        const heading = Math.atan2(unitX, -unitY);
+
+        result.set(fielder.id, {
+          id: fielder.id,
+          scenePos: statcastToScene(movedX, movedY, 0.0),
+          headingAngle: heading,
+          isPursuing: false,
+          isArrived: false,
+        });
+        continue;
+      }
     }
+
+    // Default baseline position
+    result.set(fielder.id, {
+      id: fielder.id,
+      scenePos: startPos,
+      headingAngle: 0.0,
+      isPursuing: false,
+      isArrived: false,
+    });
   }
 
   return result;

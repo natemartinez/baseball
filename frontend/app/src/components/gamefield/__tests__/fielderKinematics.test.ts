@@ -742,5 +742,337 @@ describe('Fielder Pursuit Kinematics', () => {
       `expected faster 2B sprint to travel farther (fast=${moved(fast).toFixed(2)}, slow=${moved(slow).toFixed(2)})`,
     );
   });
+
+  it('moves cutoff infielder and base-covering infielders during ball flight on fly balls and line drives (not just grounders)', () => {
+    const flyWithRoles = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [110.0, 290.0, 0.0],
+      elapsedTime: 1.6,
+      totalDuration: 2.8,
+      isFielded: false,
+      isGrounder: false,
+      fieldingRoles: {
+        pursuer: 'RF',
+        cutoff: { fielder_id: '2B', target: [62.0, 165.0], intended_base: '3B' },
+        covers: {
+          '1B': { fielder_id: '1B', target: [63.64, 63.64] },
+          '2B': { fielder_id: 'SS', target: [0.0, 127.28] },
+          '3B': { fielder_id: '3B', target: [-63.64, 63.64] },
+          HOME: { fielder_id: 'C', target: [0.0, 0.0] },
+        },
+      },
+    });
+
+    const cutoff2B = flyWithRoles.get('2B');
+    const cover1B = flyWithRoles.get('1B');
+    const coverSS = flyWithRoles.get('SS');
+    const cover3B = flyWithRoles.get('3B');
+    const coverC = flyWithRoles.get('C');
+    const backupP = flyWithRoles.get('P');
+    assert.ok(cutoff2B && cover1B && coverSS && cover3B && coverC && backupP);
+
+    const distFrom = (s: { scenePos: [number, number, number] }, x: number, y: number) =>
+      Math.hypot(s.scenePos[0] - x, -s.scenePos[2] - y);
+
+    // Cutoff 2B broke immediately during ball flight toward [62, 165]
+    assert.ok(
+      distFrom(cutoff2B, 45.0, 115.0) > 15.0,
+      `Expected cutoff 2B to break >15 ft toward [62, 165], got ${distFrom(cutoff2B, 45.0, 115.0).toFixed(2)}`,
+    );
+    // Base covers moved toward their assigned bags during ball flight
+    assert.ok(
+      distFrom(cover1B, 63.3, 81.0) > 10.0,
+      `Expected 1B to break to 1B bag on fly ball, got ${distFrom(cover1B, 63.3, 81.0).toFixed(2)}`,
+    );
+    assert.ok(
+      distFrom(coverSS, -45.0, 115.0) > 15.0,
+      `Expected SS to break to 2B bag on fly ball, got ${distFrom(coverSS, -45.0, 115.0).toFixed(2)}`,
+    );
+    assert.ok(
+      distFrom(cover3B, -60.5, 78.1) > 8.0,
+      `Expected 3B to break to 3B bag on fly ball, got ${distFrom(cover3B, -60.5, 78.1).toFixed(2)}`,
+    );
+    assert.ok(
+      distFrom(coverC, 0.0, -2.5) > 1.0,
+      `Expected C to cover HOME on fly ball, got ${distFrom(coverC, 0.0, -2.5).toFixed(2)}`,
+    );
+    assert.ok(
+      distFrom(backupP, 0.0, 60.5) > 12.0,
+      `Expected P to back up behind 3B on RF fly ball, got ${distFrom(backupP, 0.0, 60.5).toFixed(2)}`,
+    );
+
+    // Line drive without fieldingRoles still rotates base-covering infielders during ball flight
+    const lineDriveNoRoles = computeAllFielderPositions({
+      activeFielderId: 'LF',
+      activeStartStatcast: [-122.0, 268.0],
+      activeTargetStatcast: [-130.0, 285.0, 0.0],
+      elapsedTime: 1.6,
+      totalDuration: 2.8,
+      isFielded: false,
+      isGrounder: false,
+    });
+    const ld1B = lineDriveNoRoles.get('1B');
+    const ld2B = lineDriveNoRoles.get('2B');
+    const ld3B = lineDriveNoRoles.get('3B');
+    const ldC = lineDriveNoRoles.get('C');
+    assert.ok(ld1B && ld2B && ld3B && ldC);
+    assert.ok(distFrom(ld1B, 63.3, 81.0) > 10.0, 'Expected 1B to rotate on line drive without fieldingRoles');
+    assert.ok(distFrom(ld2B, 45.0, 115.0) > 15.0, 'Expected 2B to cover 2B bag on LF line drive without fieldingRoles');
+    assert.ok(distFrom(ld3B, -60.5, 78.1) > 8.0, 'Expected 3B to cover 3B bag on LF line drive without fieldingRoles');
+    assert.ok(distFrom(ldC, 0.0, -2.5) > 1.0, 'Expected C to cover HOME on LF line drive without fieldingRoles');
+
+    // 1B-side grounder (x > 15, y < 110) sends P to cover 1B bag
+    const firstBaseSideGrounder = computeAllFielderPositions({
+      activeFielderId: '2B',
+      activeStartStatcast: [45.0, 100.0],
+      activeTargetStatcast: [55.0, 85.0, 0.0],
+      elapsedTime: 4.0,
+      totalDuration: 1.4,
+      isFielded: true,
+      isGrounder: true,
+    });
+    const pCovering = firstBaseSideGrounder.get('P');
+    assert.ok(pCovering);
+    assert.ok(
+      distFrom(pCovering, 63.64, 63.64) < 0.5,
+      `Expected P at 1B bag on 1B-side grounder (x>15, y<110), got (${pCovering.scenePos[0].toFixed(2)}, ${(-pCovering.scenePos[2]).toFixed(2)})`,
+    );
+  });
+
+  it('uses individual backend sprint_speed_fps and reaction_delay_s so fast fielder arrives earlier than slow fielder', () => {
+    const baseProfile = (id: string, x: number, y: number, fast: boolean) => ({
+      position_id: id,
+      player_id: fast ? 1 : 2,
+      player_name: fast ? 'Fast' : 'Slow',
+      x,
+      y,
+      depth_ft: Math.hypot(x, y),
+      sprint_speed_fps: fast ? 30.5 : 23.0,
+      reaction_delay_s: fast ? 0.18 : 0.45,
+      route_efficiency: fast ? 0.98 : 0.85,
+    });
+
+    const roles = {
+      pursuer: 'CF',
+      cutoff: { fielder_id: 'SS', target: [-35.0, 170.0] as [number, number], intended_base: '3B' },
+      covers: {
+        '1B': { fielder_id: '1B', target: [63.64, 63.64] as [number, number] },
+        '2B': { fielder_id: '2B', target: [0.0, 127.28] as [number, number] },
+        '3B': { fielder_id: '3B', target: [-63.64, 63.64] as [number, number] },
+        HOME: { fielder_id: 'C', target: [0.0, 0.0] as [number, number] },
+      },
+    };
+
+    const fastAt27 = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeTargetStatcast: [-65.0, 295.0, 0.0],
+      elapsedTime: 2.7,
+      totalDuration: 3.0,
+      isFielded: false,
+      fieldingRoles: roles,
+      fielderProfiles: {
+        CF: baseProfile('CF', 0.0, 335.0, true),
+        SS: baseProfile('SS', -45.0, 115.0, true),
+        '1B': baseProfile('1B', 68.0, 92.0, true),
+        '2B': baseProfile('2B', 45.0, 115.0, true),
+        '3B': baseProfile('3B', -60.5, 78.1, true),
+        C: { ...baseProfile('C', 0.0, 0.0, true), reaction_delay_s: 0.0 },
+      },
+    });
+
+    const slowAt27 = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeTargetStatcast: [-65.0, 295.0, 0.0],
+      elapsedTime: 2.7,
+      totalDuration: 3.0,
+      isFielded: false,
+      fieldingRoles: roles,
+      fielderProfiles: {
+        CF: baseProfile('CF', 0.0, 335.0, false),
+        SS: baseProfile('SS', -45.0, 115.0, false),
+        '1B': baseProfile('1B', 68.0, 92.0, false),
+        '2B': baseProfile('2B', 45.0, 115.0, false),
+        '3B': baseProfile('3B', -60.5, 78.1, false),
+        C: baseProfile('C', 0.0, 0.0, false),
+      },
+    });
+
+    const fastSS = fastAt27.get('SS');
+    const slowSS = slowAt27.get('SS');
+    const fast1B = fastAt27.get('1B');
+    const slow1B = slowAt27.get('1B');
+    const fastCF = fastAt27.get('CF');
+    const slowCF = slowAt27.get('CF');
+    assert.ok(fastSS && slowSS && fast1B && slow1B && fastCF && slowCF);
+
+    const distTo = (s: { scenePos: [number, number, number] }, x: number, y: number) =>
+      Math.hypot(s.scenePos[0] - x, -s.scenePos[2] - y);
+
+    // Fast cutoff SS and bag-covering 1B are significantly closer/arrived compared to slow
+    assert.ok(
+      distTo(fastSS, -35.0, 170.0) + 12.0 < distTo(slowSS, -35.0, 170.0),
+      `Expected fast SS much closer to cutoff than slow SS (fast=${distTo(fastSS, -35, 170).toFixed(2)}, slow=${distTo(slowSS, -35, 170).toFixed(2)})`,
+    );
+    assert.equal(fast1B.isArrived, true);
+    assert.ok(
+      distTo(slow1B, 63.64, 63.64) > 0.5,
+      `Expected slow 1B still en route at t=2.7s, got dist=${distTo(slow1B, 63.64, 63.64).toFixed(2)}`,
+    );
+    // Fast CF pursuer (without chaseSpeedFps override) arrives earlier than slow CF
+    assert.ok(
+      distTo(fastCF, -65.0, 295.0) + 10.0 < distTo(slowCF, -65.0, 295.0),
+      `Expected fast CF much closer to ball than slow CF (fast=${distTo(fastCF, -65, 295).toFixed(2)}, slow=${distTo(slowCF, -65, 295).toFixed(2)})`,
+    );
+
+    // Verify explicit x=0.0, y=0.0 on profile C is preserved (not overwritten by fallback y=-2.5)
+    const fastCAtZero = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeTargetStatcast: [-45.0, 310.0, 0.0],
+      elapsedTime: 0.0,
+      totalDuration: 3.0,
+      fielderProfiles: {
+        C: { ...baseProfile('C', 0.0, 0.0, true), reaction_delay_s: 0.0 },
+      },
+    }).get('C');
+    assert.ok(fastCAtZero);
+    assert.deepEqual(fastCAtZero.scenePos, [0.0, 0.0, -0.0]);
+  });
+
+  it('keeps receiver movement continuous across throwStartTime without teleporting', () => {
+    const throws = [
+      {
+        thrower_id: 'RF',
+        receiver_id: '2B',
+        target_base: '3B',
+        target_point: [62.0, 165.0, 5.0] as [number, number, number],
+        throw_start_time_s: 2.9,
+        ball_arrival_time_s: 3.9,
+        is_cutoff: true,
+        out_attempt: false,
+      },
+      {
+        thrower_id: '2B',
+        receiver_id: '3B',
+        target_base: '3B',
+        target_point: [-63.64, 63.64, 3.0] as [number, number, number],
+        throw_start_time_s: 4.2,
+        ball_arrival_time_s: 5.1,
+        is_cutoff: false,
+        out_attempt: true,
+      },
+    ];
+    const fieldingRoles = {
+      pursuer: 'RF',
+      cutoff: { fielder_id: '2B', target: [62.0, 165.0] as [number, number], intended_base: '3B' },
+      covers: {
+        '1B': { fielder_id: '1B', target: [63.64, 63.64] as [number, number] },
+        '2B': { fielder_id: 'SS', target: [0.0, 127.28] as [number, number] },
+        '3B': { fielder_id: '3B', target: [-63.64, 63.64] as [number, number] },
+        HOME: { fielder_id: 'C', target: [0.0, 0.0] as [number, number] },
+      },
+    };
+    const profiles = {
+      RF: { position_id: 'RF', player_id: 9, player_name: 'RF', x: 122.0, y: 268.0, depth_ft: 294, sprint_speed_fps: 27.5, reaction_delay_s: 0.25, route_efficiency: 0.94 },
+      '2B': { position_id: '2B', player_id: 4, player_name: '2B', x: 45.0, y: 115.0, depth_ft: 123, sprint_speed_fps: 26.5, reaction_delay_s: 0.26, route_efficiency: 0.93 },
+      '3B': { position_id: '3B', player_id: 5, player_name: '3B', x: -60.5, y: 78.1, depth_ft: 99, sprint_speed_fps: 25.0, reaction_delay_s: 0.28, route_efficiency: 0.92 },
+    };
+
+    const sampleAt = (t: number) =>
+      computeAllFielderPositions({
+        activeFielderId: 'RF',
+        activeStartStatcast: [122.0, 268.0],
+        activeTargetStatcast: [130.0, 310.0, 0.0],
+        elapsedTime: t,
+        totalDuration: 2.6,
+        isFielded: false,
+        isGrounder: false,
+        fielderProfiles: profiles,
+        fieldingRoles,
+        throws,
+      });
+
+    const criticalTimes = [2.6, 2.9, 3.9, 4.2, 5.1];
+    for (const tc of criticalTimes) {
+      const before = sampleAt(tc - 0.01);
+      const atT = sampleAt(tc);
+      const after = sampleAt(tc + 0.01);
+      for (const id of ['RF', '2B', '3B'] as const) {
+        const b = before.get(id)!;
+        const m = atT.get(id)!;
+        const a = after.get(id)!;
+        const step1 = Math.hypot(m.scenePos[0] - b.scenePos[0], m.scenePos[2] - b.scenePos[2]);
+        const step2 = Math.hypot(a.scenePos[0] - m.scenePos[0], a.scenePos[2] - m.scenePos[2]);
+        assert.ok(
+          step1 <= 0.45 && step2 <= 0.45,
+          `Discontinuous jump for ${id} at t=${tc}: step1=${step1.toFixed(3)} ft, step2=${step2.toFixed(3)} ft`,
+        );
+      }
+    }
+
+    // Cutoff 2B faces RF once settled at the cutoff spot, then pivots toward 3B for the relay
+    const facingOutfielder = sampleAt(3.8).get('2B')!;
+    const facingThird = sampleAt(4.3).get('2B')!;
+    const expectedToRF = Math.atan2(130.0 - 62.0, -(310.0 - 165.0));
+    const expectedTo3B = Math.atan2(-63.64 - 62.0, -(63.64 - 165.0));
+    assert.ok(
+      Math.abs(facingOutfielder.headingAngle - expectedToRF) < 0.05,
+      `Expected cutoff 2B facing RF while holding (${expectedToRF.toFixed(2)}), got ${facingOutfielder.headingAngle.toFixed(2)}`,
+    );
+    assert.ok(
+      Math.abs(facingThird.headingAngle - expectedTo3B) < 0.05,
+      `Expected cutoff 2B pivoted toward 3B for relay (${expectedTo3B.toFixed(2)}), got ${facingThird.headingAngle.toFixed(2)}`,
+    );
+
+    // Pursuer RF stops smoothly at interceptPoint on unfielded play and pivots toward cutoff 2B on release
+    const rfLate = sampleAt(5.0).get('RF')!;
+    assert.deepEqual(rfLate.scenePos, [130.0, 0.0, -310.0]);
+    const expectedRfTo2B = Math.atan2(62.0 - 130.0, -(165.0 - 310.0));
+    assert.ok(
+      Math.abs(rfLate.headingAngle - expectedRfTo2B) < 0.05,
+      `Expected RF pivoted toward cutoff 2B on release (${expectedRfTo2B.toFixed(2)}), got ${rfLate.headingAngle.toFixed(2)}`,
+    );
+  });
+
+  it('falls back cleanly to baseline FIELDERS and default speeds when activeDefense profiles are omitted', () => {
+    const atZero = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeTargetStatcast: [10.0, 300.0, 0.0],
+      elapsedTime: 0.0,
+      totalDuration: 3.0,
+      isFielded: true,
+      isGrounder: false,
+      fielderProfiles: undefined,
+      fieldingRoles: undefined,
+      throws: undefined,
+    });
+    assert.equal(atZero.size, 9);
+    assert.deepEqual(atZero.get('CF')!.scenePos, [0.0, 0.0, -335.0]);
+    assert.deepEqual(atZero.get('1B')!.scenePos, [63.3, 0.0, -81.0]);
+    assert.deepEqual(atZero.get('2B')!.scenePos, [45.0, 0.0, -115.0]);
+    assert.deepEqual(atZero.get('SS')!.scenePos, [-45.0, 0.0, -115.0]);
+    assert.deepEqual(atZero.get('3B')!.scenePos, [-60.5, 0.0, -78.1]);
+    assert.deepEqual(atZero.get('C')!.scenePos, [0.0, 0.0, 2.5]);
+
+    const atMid = computeAllFielderPositions({
+      activeFielderId: 'CF',
+      activeTargetStatcast: [10.0, 300.0, 0.0],
+      elapsedTime: 1.5,
+      totalDuration: 3.0,
+      isFielded: true,
+      isGrounder: false,
+    });
+    for (const [id, state] of atMid.entries()) {
+      assert.ok(
+        Number.isFinite(state.scenePos[0]) &&
+          Number.isFinite(state.scenePos[1]) &&
+          Number.isFinite(state.scenePos[2]) &&
+          Number.isFinite(state.headingAngle),
+        `Expected finite coordinates for ${id}`,
+      );
+    }
+    assert.notDeepEqual(atMid.get('CF')!.scenePos, [0.0, 0.0, -335.0]);
+    assert.notDeepEqual(atMid.get('1B')!.scenePos, [63.3, 0.0, -81.0]);
+  });
 });
 

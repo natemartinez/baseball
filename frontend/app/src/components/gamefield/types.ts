@@ -3,6 +3,7 @@ import type {
   BattedBallSample,
   BatSpec,
   CpuSwingPlan,
+  FieldingRolesTelemetry,
   PitchAnimation,
   PlayerSummary,
   PossessionTelemetry,
@@ -58,6 +59,7 @@ export interface ActiveBattedBallData {
   events?: TrajectoryEvent[] | null;
   backspinRpm?: number | null;
   sidespinRpm?: number | null;
+  fieldingRoles?: FieldingRolesTelemetry | null;
 }
 
 export interface BattingLayerProps {

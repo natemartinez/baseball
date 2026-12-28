@@ -1,5 +1,6 @@
 import type { ActiveBattedBallData } from '../gamefield/types';
 import type {
+  FieldingRolesTelemetry,
   PossessionTelemetry,
   ThrowTelemetry,
   TrajectoryEvent,
@@ -27,6 +28,7 @@ export interface HitPreset {
   fieldingType?: string | null;
   fielderStart?: [number, number] | null;
   interceptPoint?: [number, number, number] | null;
+  fieldingRoles?: FieldingRolesTelemetry | null;
 }
 
 export const MAX_GROUND_DISTANCE_FT = 420.0;
@@ -371,6 +373,7 @@ export function buildActiveBattedBallFromPreset(
     events: preset.events ?? undefined,
     backspinRpm: preset.backspinRpm ?? null,
     sidespinRpm: preset.sidespinRpm ?? null,
+    fieldingRoles: preset.fieldingRoles ?? null,
   };
 }
 
@@ -397,6 +400,7 @@ export interface BackendDebugBattedBall {
   events?: TrajectoryEvent[] | null;
   backspin_rpm?: number | null;
   sidespin_rpm?: number | null;
+  fielding_roles?: FieldingRolesTelemetry | null;
 }
 
 /**
@@ -443,6 +447,7 @@ export function buildActiveBattedBallFromBackendTrace(
     events: Array.isArray(trace.events) ? trace.events : undefined,
     backspinRpm: trace.backspin_rpm ?? null,
     sidespinRpm: trace.sidespin_rpm ?? null,
+    fieldingRoles: trace.fielding_roles ?? null,
   };
 }
 

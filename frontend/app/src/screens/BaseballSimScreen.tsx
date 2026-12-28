@@ -535,6 +535,7 @@ export function BaseballSimScreen() {
       events: Array.isArray(trace.events) ? trace.events : undefined,
       backspinRpm: trace.backspin_rpm ?? null,
       sidespinRpm: trace.sidespin_rpm ?? null,
+      fieldingRoles: trace.fielding_roles ?? null,
     });
 
     const timeoutMs = Math.min(
