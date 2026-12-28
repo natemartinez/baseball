@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 
@@ -8,6 +8,7 @@ import type { ActiveBattedBallData, GameCameraMode } from './types';
 import {
   computeAllFielderPositions,
   statcastToScene,
+  type FielderRenderState,
 } from './fielderKinematics';
 import { CatchIndicator } from './CatchIndicator';
 import { DEFAULT_TEAM_UNIFORM, type TeamUniform } from './teamUniforms';
@@ -96,6 +97,23 @@ export function resolveBaselineFielderPosition(
   return [x, y];
 }
 
+/**
+ * Resolves the desired facing angle and rotation time constant for a fielder.
+ * Camped waits and active catches (before throw release) face home plate (`0.0`);
+ * pursuing and post-release states (where `fielderKinematics` clears `phase`)
+ * track `state.headingAngle`.
+ */
+export function resolveFielderRotationTarget(
+  state: Pick<FielderRenderState, 'phase' | 'headingAngle'>,
+): { targetHeading: number; tauSec: number } {
+  const shouldFacePlate =
+    state.phase === 'CAMPED_WAITING' || state.phase === 'CATCHING';
+  return {
+    targetHeading: shouldFacePlate ? 0.0 : state.headingAngle,
+    tauSec: shouldFacePlate ? 0.18 : 0.08,
+  };
+}
+
 export interface FielderLayerProps {
   activeBattedBall?: ActiveBattedBallData | null;
   cameraMode?: GameCameraMode | null;
@@ -141,7 +159,7 @@ export const FielderLayer = React.memo(function FielderLayer({
   const groupRefs = useRef<Map<string, THREE.Group>>(new Map());
 
   // Reset animation timer and catch indicator when active ball changes, and align baseline fielders
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (activeBattedBall?.id !== activeBallIdRef.current) {
       activeBallIdRef.current = activeBattedBall?.id ?? null;
       elapsedRef.current = 0;
@@ -203,18 +221,12 @@ export const FielderLayer = React.memo(function FielderLayer({
         const state = states.get(fielder.id);
         if (group && state) {
           group.position.set(state.scenePos[0], state.scenePos[1], state.scenePos[2]);
-          const targetHeading =
-            state.phase === 'CAMPED_WAITING' || state.phase === 'CATCHING'
-              ? 0.0
-              : state.headingAngle;
+          const { targetHeading, tauSec } = resolveFielderRotationTarget(state);
           const angleDiff = Math.atan2(
             Math.sin(targetHeading - group.rotation.y),
             Math.cos(targetHeading - group.rotation.y),
           );
-          const rotAlpha =
-            state.phase === 'CAMPED_WAITING' || state.phase === 'CATCHING'
-              ? Math.min(1.0, delta / 0.18)
-              : Math.min(1.0, delta / 0.08);
+          const rotAlpha = Math.min(1.0, delta / tauSec);
           group.rotation.y += angleDiff * rotAlpha;
         }
       }
@@ -262,9 +274,7 @@ export const FielderLayer = React.memo(function FielderLayer({
 
   return (
     <group>
-      {FIELDERS.map((fielder) => {
-        const [baseX, baseY] = resolveBaselineFielderPosition(fielder, fielderProfiles);
-        return (
+      {FIELDERS.map((fielder) => (
         <group
           key={fielder.id}
           ref={(el) => {
@@ -274,7 +284,6 @@ export const FielderLayer = React.memo(function FielderLayer({
               groupRefs.current.delete(fielder.id);
             }
           }}
-          position={[baseX, 0, -baseY]}
           visible={fielder.id !== 'C' || shouldRenderCatcherMesh(activeBattedBall, cameraMode)}
         >
           <group scale={FIELDER_MODEL_SCALE}>
@@ -349,8 +358,7 @@ export const FielderLayer = React.memo(function FielderLayer({
             </mesh>
           )}
         </group>
-        );
-      })}
+      ))}
 
       {/* Dynamic catch indicator at arrival point */}
       {catchPos && (

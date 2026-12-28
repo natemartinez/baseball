@@ -9,6 +9,7 @@ import {
   FIELDER_MODEL_SCALE,
   buildFielderProfiles,
   resolveBaselineFielderPosition,
+  resolveFielderRotationTarget,
   shouldRenderCatcherMesh,
   shouldRenderResponsibilityRing,
 } from '../FielderLayer';
@@ -233,6 +234,75 @@ describe('FielderLayer Animation Logic & Transitions', () => {
     assert.match(source, /fielderProfiles/);
     assert.match(source, /throws:\s*activeBattedBall\.throws/);
     assert.match(source, /fieldingRoles:\s*activeBattedBall\.fieldingRoles/);
+  });
+
+  it('preserves pursuer throw-release pivot heading in FielderLayer rotation logic and keeps group position imperatively owned', () => {
+    const throws = [
+      {
+        thrower_id: 'RF',
+        receiver_id: '2B',
+        target_base: '2B',
+        target_point: [72.0, 195.0, 3.0] as [number, number, number],
+        is_cutoff: true,
+        throw_start_time_s: 4.8,
+        ball_arrival_time_s: 5.9,
+        samples: [
+          [137.4, 308.6, 5.0, 4.8] as [number, number, number, number],
+          [72.0, 195.0, 3.0, 5.9] as [number, number, number, number],
+        ],
+      },
+    ];
+    const hangTime = 4.62;
+    const statesPostRelease = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [137.4, 308.6, 5.0],
+      elapsedTime: 4.8,
+      totalDuration: hangTime,
+      isFielded: true,
+      throws,
+    });
+    const rfPostRelease = statesPostRelease.get('RF')!;
+    const expectedHeading = Math.atan2(72.0 - 137.4, -195.0 - (-308.6));
+    const postRot = resolveFielderRotationTarget(rfPostRelease);
+    assert.ok(Math.abs(postRot.targetHeading - expectedHeading) < 1e-4);
+    assert.equal(postRot.tauSec, 0.08);
+
+    // Pre-catch CATCHING, no-throw CATCHING, and CAMPED_WAITING still face plate (0.0)
+    const preCatchRot = resolveFielderRotationTarget({
+      phase: 'CATCHING',
+      headingAngle: expectedHeading,
+    });
+    assert.equal(preCatchRot.targetHeading, 0.0);
+    assert.equal(preCatchRot.tauSec, 0.18);
+
+    const campedRot = resolveFielderRotationTarget({
+      phase: 'CAMPED_WAITING',
+      headingAngle: expectedHeading,
+    });
+    assert.equal(campedRot.targetHeading, 0.0);
+    assert.equal(campedRot.tauSec, 0.18);
+
+    // No-throw fielded play keeps CATCHING phase and faces plate after hangTime
+    const statesNoThrow = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [137.4, 308.6, 5.0],
+      elapsedTime: hangTime + 0.1,
+      totalDuration: hangTime,
+      isFielded: true,
+    });
+    const noThrowRot = resolveFielderRotationTarget(statesNoThrow.get('RF')!);
+    assert.equal(noThrowRot.targetHeading, 0.0);
+    assert.equal(noThrowRot.tauSec, 0.18);
+
+    // Outer fielder <group key={fielder.id}> must not pass an inline position prop
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const source = fs.readFileSync(path.resolve(currentDir, '../FielderLayer.tsx'), 'utf8');
+    const groupStart = source.indexOf('key={fielder.id}');
+    assert.ok(groupStart !== -1);
+    const groupOpenTag = source.slice(groupStart, source.indexOf('>', groupStart));
+    assert.equal(groupOpenTag.includes('position='), false);
   });
 });
 

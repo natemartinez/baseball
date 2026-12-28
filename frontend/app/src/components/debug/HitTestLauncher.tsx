@@ -99,10 +99,6 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
     lifecycleRef.current = createDebugLifecycleRunner(CONTACT_DELAY_MS, LANDING_HOLD_MS);
   }
 
-  const clearAllTimers = useCallback(() => {
-    lifecycleRef.current?.clearAllTimers();
-  }, []);
-
   const completeLifecycle = useCallback(() => {
     setActivePresetId(null);
     setBattedBallPaused(false);
@@ -113,13 +109,13 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
 
   useEffect(() => {
     return () => {
-      clearAllTimers();
+      lifecycleRef.current?.cancel();
       setBattedBallPaused(false);
       onSetCameraMode?.(null);
       onSetCameraHold?.(false);
       onReset();
     };
-  }, [clearAllTimers, setBattedBallPaused, onSetCameraMode, onSetCameraHold, onReset]);
+  }, [setBattedBallPaused, onSetCameraMode, onSetCameraHold, onReset]);
 
   const scheduleBattedBallLifecycle = useCallback(
     (battedBall: ActiveBattedBallData, startedAt: number) => {

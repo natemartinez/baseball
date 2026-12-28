@@ -288,6 +288,38 @@ describe('HitTestLauncher Component Logic & Choreography', () => {
     assert.equal(completedCount, 3);
   });
 
+  it('cancels active timers and invalidates in-flight seq without invoking reset callbacks on unmount', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const runner = createDebugLifecycleRunner();
+    const ball = {
+      ...buildActiveBattedBallFromPreset(HIT_PRESETS[3], 9),
+      hangTime: 3.0,
+      playEndTime: 6.0,
+    };
+
+    let fired = false;
+    const seq = runner.beginLaunch();
+    runner.schedule(ball, Date.now(), {
+      onContactHandoff: () => {
+        fired = true;
+      },
+      onLifecycleComplete: () => {
+        fired = true;
+      },
+    });
+
+    runner.cancel();
+    assert.equal(runner.isCurrentSeq(seq), false);
+    assert.equal(runner.getRemainingMs(), 0);
+    t.mock.timers.tick(10000);
+    assert.equal(fired, false);
+
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const source = fs.readFileSync(path.resolve(currentDir, '../HitTestLauncher.tsx'), 'utf8');
+    const unmountEffect = source.slice(source.indexOf('useEffect(() => {'), source.indexOf('const scheduleBattedBallLifecycle'));
+    assert.match(unmountEffect, /lifecycleRef\.current\?\.cancel\(\)/);
+  });
+
   it('wires HitTestLauncher.tsx to resolveDebugPlayDurationMs instead of hangTime * 1000', () => {
     const currentDir = path.dirname(fileURLToPath(import.meta.url));
     const source = fs.readFileSync(path.resolve(currentDir, '../HitTestLauncher.tsx'), 'utf8');

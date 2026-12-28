@@ -378,6 +378,7 @@ export interface DebugLifecycleCallbacks {
 
 export interface DebugLifecycleRunner {
   clearAllTimers: () => void;
+  cancel: () => void;
   beginLaunch: () => number;
   isCurrentSeq: (seq: number) => boolean;
   schedule: (
@@ -416,8 +417,15 @@ export function createDebugLifecycleRunner(
     }
   };
 
+  const cancel = () => {
+    clearAllTimers();
+    seq += 1;
+    remainingMs = 0;
+  };
+
   return {
     clearAllTimers,
+    cancel,
     beginLaunch: () => {
       clearAllTimers();
       seq += 1;
@@ -468,9 +476,7 @@ export function createDebugLifecycleRunner(
       }, remainingMs);
     },
     reset: (onReset) => {
-      clearAllTimers();
-      seq += 1;
-      remainingMs = 0;
+      cancel();
       onReset?.();
     },
     getRemainingMs: () => remainingMs,

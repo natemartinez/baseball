@@ -302,7 +302,11 @@ function resolveDefensiveRoles(
     const fid = fieldingRoles.cutoff.fielder_id.toUpperCase();
     if (fid !== activeId) {
       const incomingThrow =
-        sortedThrows.find((t) => String(t.receiver_id ?? '').toUpperCase() === fid) ?? null;
+        sortedThrows.find(
+          (t) => Boolean(t.is_cutoff) && String(t.receiver_id ?? '').toUpperCase() === fid,
+        ) ??
+        sortedThrows.find((t) => String(t.receiver_id ?? '').toUpperCase() === fid) ??
+        null;
       const outgoingThrow =
         sortedThrows.find((t) => String(t.thrower_id ?? '').toUpperCase() === fid) ?? null;
       let target: [number, number] | null = null;
@@ -935,12 +939,14 @@ export function computeAllFielderPositions(
         });
 
         let headingAngle = pursuit.headingAngle;
+        let phase: PursuitPhase | undefined = pursuit.phase;
         if (pursuerThrowTarget !== null && elapsedTime >= effDuration) {
           headingAngle = headingToward(
             pursuit.currentScenePos,
             statcastToScene(pursuerThrowTarget[0], pursuerThrowTarget[1], 0.0),
             headingAngle,
           );
+          phase = undefined;
         }
 
         result.set(fielder.id, {
@@ -950,7 +956,7 @@ export function computeAllFielderPositions(
           headingAngle,
           isPursuing: true,
           isArrived: pursuit.isArrived,
-          phase: pursuit.phase,
+          phase,
         });
       }
       continue;

@@ -1270,5 +1270,113 @@ describe('Fielder Pursuit Kinematics', () => {
     assert.equal(zeroUnfielded.get('CF')!.isArrived, false);
     assert.deepEqual(zeroUnfielded.get('SS')!.scenePos, [-45.0, 0.0, -115.0]);
   });
+
+  it('clears CATCHING phase and keeps throw-release pivot heading on fielded plays with throws', () => {
+    const throws = [
+      {
+        thrower_id: 'RF',
+        receiver_id: '2B',
+        target_base: '2B',
+        target_point: [72.0, 195.0, 3.0] as [number, number, number],
+        is_cutoff: true,
+        throw_start_time_s: 4.8,
+        ball_arrival_time_s: 5.9,
+        samples: [
+          [137.4, 308.6, 5.0, 4.8] as [number, number, number, number],
+          [72.0, 195.0, 3.0, 5.9] as [number, number, number, number],
+        ],
+      },
+    ];
+
+    const preCatch = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [137.4, 308.6, 5.0],
+      elapsedTime: 4.58,
+      totalDuration: 4.62,
+      isFielded: true,
+      throws,
+    });
+    assert.equal(preCatch.get('RF')?.phase, 'CATCHING');
+
+    const postRelease = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [137.4, 308.6, 5.0],
+      elapsedTime: 4.8,
+      totalDuration: 4.62,
+      isFielded: true,
+      throws,
+    });
+    const rf = postRelease.get('RF')!;
+    const expectedHeading = Math.atan2(72.0 - 137.4, -195.0 - (-308.6));
+    assert.notEqual(rf.phase, 'CATCHING');
+    assert.notEqual(rf.phase, 'CAMPED_WAITING');
+    assert.ok(
+      Math.abs(rf.headingAngle - expectedHeading) < 1e-4,
+      `Expected RF heading ${expectedHeading}, got ${rf.headingAngle}`,
+    );
+
+    const noThrow = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [137.4, 308.6, 5.0],
+      elapsedTime: 4.8,
+      totalDuration: 4.62,
+      isFielded: true,
+    });
+    assert.equal(noThrow.get('RF')?.phase, 'CATCHING');
+  });
+
+  it('prefers is_cutoff throw over non-cutoff throw when resolving cutoff incomingThrow target', () => {
+    const states = computeAllFielderPositions({
+      activeFielderId: 'RF',
+      activeStartStatcast: [122.0, 268.0],
+      activeTargetStatcast: [137.4, 308.6, 5.0],
+      elapsedTime: 5.0,
+      totalDuration: 4.62,
+      isFielded: true,
+      throws: [
+        {
+          thrower_id: 'SS',
+          receiver_id: '2B',
+          target_base: '2B',
+          target_point: [0.0, 127.28, 3.0],
+          is_cutoff: false,
+          throw_start_time_s: 4.0,
+          ball_arrival_time_s: 4.6,
+          samples: [
+            [-45.0, 115.0, 3.0, 4.0],
+            [0.0, 127.28, 3.0, 4.6],
+          ],
+        },
+        {
+          thrower_id: 'RF',
+          receiver_id: '2B',
+          target_base: '2B',
+          target_point: [72.0, 195.0, 3.0],
+          is_cutoff: true,
+          throw_start_time_s: 5.0,
+          ball_arrival_time_s: 6.1,
+          samples: [
+            [137.4, 308.6, 5.0, 5.0],
+            [72.0, 195.0, 3.0, 6.1],
+          ],
+        },
+      ],
+      fieldingRoles: {
+        pursuer: 'RF',
+        cutoff: { fielder_id: '2B', target: [72.0, 195.0], intended_base: '2B' },
+        covers: { '2B': { fielder_id: 'SS', target: [0.0, 127.28] } },
+      },
+    });
+    const cutoff = states.get('2B')!;
+    const distToCutoff = Math.hypot(cutoff.scenePos[0] - 72.0, -cutoff.scenePos[2] - 195.0);
+    const distToBag = Math.hypot(cutoff.scenePos[0] - 0.0, -cutoff.scenePos[2] - 127.28);
+    assert.ok(
+      distToCutoff < 1.0 && distToBag > 50.0,
+      `Expected 2B at cutoff [72, 195], got (${cutoff.scenePos[0].toFixed(2)}, ${(-cutoff.scenePos[2]).toFixed(2)})`,
+    );
+  });
 });
 

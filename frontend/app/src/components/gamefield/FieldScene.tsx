@@ -525,21 +525,24 @@ export function buildDebugZoneGeometries(
 
 function DebugZonesOverlay() {
   const showDebugZones = useGameStore((s) => s.showDebugZones);
-  const zoneGeometries = useMemo(
-    () => (showDebugZones ? buildDebugZoneGeometries() : []),
-    [showDebugZones],
-  );
+  const [zoneGeometries, setZoneGeometries] = useState<DebugZoneGeometryEntry[]>([]);
 
   useEffect(() => {
+    if (!showDebugZones) {
+      setZoneGeometries([]);
+      return;
+    }
+    const created = buildDebugZoneGeometries();
+    setZoneGeometries(created);
     return () => {
-      for (const entry of zoneGeometries) {
+      for (const entry of created) {
         entry.fillGeometry.dispose();
         entry.outlineGeometry.dispose();
       }
     };
-  }, [zoneGeometries]);
+  }, [showDebugZones]);
 
-  if (!showDebugZones) return null;
+  if (!showDebugZones || zoneGeometries.length === 0) return null;
 
   return (
     <group>

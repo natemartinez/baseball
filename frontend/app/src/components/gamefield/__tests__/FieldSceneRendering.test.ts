@@ -141,6 +141,8 @@ describe('FieldScene Outfield Wall & Warning Track Integration', () => {
     const source = fs.readFileSync(path.resolve(currentDir, '../FieldScene.tsx'), 'utf8');
     const overlaySection = source.slice(source.indexOf('function DebugZonesOverlay'));
     assert.match(overlaySection, /buildDebugZoneGeometries/);
+    assert.match(overlaySection, /useState<DebugZoneGeometryEntry\[]>\(\[]\)/);
+    assert.equal(overlaySection.includes('useMemo('), false);
     assert.match(overlaySection, /<lineLoop/);
     assert.equal(overlaySection.includes('<planeGeometry'), false);
   });
