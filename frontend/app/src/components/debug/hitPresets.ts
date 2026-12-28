@@ -1,4 +1,8 @@
 import type { ActiveBattedBallData } from '../gamefield/types';
+import {
+  buildZonePolygonStatcast,
+  type FieldingZoneDef,
+} from '../../services/fielders';
 import type {
   FieldingRolesTelemetry,
   PossessionTelemetry,
@@ -629,4 +633,21 @@ export function svgPointToStatcast(
     xFt: roundTo(xFt, 1),
     yFt: roundTo(yFt, 1),
   };
+}
+
+/**
+ * Converts a fielding zone polygon (Statcast feet) into an SVG `points` string
+ * for the 2D Mini-Field Picker.
+ */
+export function buildMiniFieldZoneSvgPoints(
+  zone: FieldingZoneDef,
+  size: number = 220,
+  maxRadiusFt: number = 410,
+): string {
+  return buildZonePolygonStatcast(zone, maxRadiusFt)
+    .map(([xFt, yFt]) => {
+      const pt = statcastToSvgPoint(xFt, yFt, size);
+      return `${pt.x},${pt.y}`;
+    })
+    .join(' ');
 }

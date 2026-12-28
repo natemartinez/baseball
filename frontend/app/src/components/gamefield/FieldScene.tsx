@@ -17,7 +17,11 @@ import type {
   SwingInputPayload,
 } from '../../types/api';
 import { useGameStore, type ControlMode, type PitchPhase } from '../../store/gameStore';
-import { FIELDING_ZONES } from '../../services/fielders';
+import {
+  FIELDING_ZONES,
+  buildZonePolygonStatcast,
+  type FieldingZoneDef,
+} from '../../services/fielders';
 import { BattedBallVisualizer } from './BattedBallVisualizer';
 import { preloadBaseballModel } from './BaseballMesh';
 import { BattingLayer } from './BattingLayer';
@@ -476,37 +480,94 @@ function SceneEnvironment() {
   return null;
 }
 
+export interface DebugZoneGeometryEntry {
+  zone: FieldingZoneDef;
+  fillGeometry: THREE.ShapeGeometry;
+  outlineGeometry: THREE.BufferGeometry;
+}
+
+/**
+ * Builds 3D fill (ShapeGeometry in XY, rotated [-PI/2, 0, 0] to [x, y, -z])
+ * and border outline (BufferGeometry in world [x, 0.09, -y]) geometries for each zone.
+ */
+export function buildDebugZoneGeometries(
+  zones: readonly FieldingZoneDef[] = FIELDING_ZONES,
+  maxRadiusFt: number = 420,
+): DebugZoneGeometryEntry[] {
+  const entries: DebugZoneGeometryEntry[] = [];
+  for (const zone of zones) {
+    const vertices = buildZonePolygonStatcast(zone, maxRadiusFt);
+    if (vertices.length < 3) continue;
+
+    const shape = new THREE.Shape();
+    shape.moveTo(vertices[0][0], vertices[0][1]);
+    for (let i = 1; i < vertices.length; i++) {
+      shape.lineTo(vertices[i][0], vertices[i][1]);
+    }
+    shape.closePath();
+
+    const fillGeometry = new THREE.ShapeGeometry(shape);
+
+    const positions = new Float32Array(vertices.length * 3);
+    for (let i = 0; i < vertices.length; i++) {
+      positions[i * 3] = vertices[i][0];
+      positions[i * 3 + 1] = 0.09;
+      positions[i * 3 + 2] = -vertices[i][1];
+    }
+    const outlineGeometry = new THREE.BufferGeometry();
+    outlineGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    outlineGeometry.computeBoundingSphere();
+
+    entries.push({ zone, fillGeometry, outlineGeometry });
+  }
+  return entries;
+}
+
 function DebugZonesOverlay() {
   const showDebugZones = useGameStore((s) => s.showDebugZones);
+  const zoneGeometries = useMemo(
+    () => (showDebugZones ? buildDebugZoneGeometries() : []),
+    [showDebugZones],
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const entry of zoneGeometries) {
+        entry.fillGeometry.dispose();
+        entry.outlineGeometry.dispose();
+      }
+    };
+  }, [zoneGeometries]);
+
   if (!showDebugZones) return null;
 
   return (
     <group>
-      {FIELDING_ZONES.map((z) => {
-        const x0 = z.xMin ?? -240;
-        const x1 = z.xMax ?? 240;
-        const y0 = z.yMin ?? -30;
-        const y1 = z.yMax ?? 420;
-        const width = Math.max(1, x1 - x0);
-        const depth = Math.max(1, y1 - y0);
-        const cx = (x0 + x1) * 0.5;
-        const cy = (y0 + y1) * 0.5;
-        return (
+      {zoneGeometries.map(({ zone, fillGeometry, outlineGeometry }) => (
+        <group key={`zone-3d-${zone.id}`}>
           <mesh
-            key={`zone-3d-${z.id}`}
-            position={[cx, 0.08, -cy]}
+            geometry={fillGeometry}
+            position={[0, 0.08, 0]}
             rotation={[-Math.PI / 2, 0, 0]}
           >
-            <planeGeometry args={[width, depth]} />
             <meshBasicMaterial
-              color={z.color}
+              color={zone.color}
               transparent
               opacity={0.16}
               depthWrite={false}
+              side={THREE.DoubleSide}
             />
           </mesh>
-        );
-      })}
+          <lineLoop geometry={outlineGeometry} frustumCulled={false}>
+            <lineBasicMaterial
+              color={zone.color}
+              transparent
+              opacity={0.8}
+              depthWrite={false}
+            />
+          </lineLoop>
+        </group>
+      ))}
     </group>
   );
 }

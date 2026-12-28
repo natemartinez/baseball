@@ -1,10 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   RESET_GAME_ACTIONS,
   SETTINGS_MENU_GROUPS,
   SHOW_BATTING_PRACTICE,
 } from '../settingsMenuModel.ts';
+import { useGameStore } from '../../../store/gameStore.ts';
 
 describe('Settings & Controls grouped menu model', () => {
   it('exposes exactly four launcher groups in order', () => {
@@ -45,5 +49,19 @@ describe('Settings & Controls grouped menu model', () => {
       RESET_GAME_ACTIONS.map((action) => action.label),
       ['Restart Current Game', 'New Matchup / Select Teams'],
     );
+  });
+
+  it('wires FIELDING ZONES ON/OFF toggle in SettingsMenuModal to showDebugZones and toggleDebugZones', () => {
+    const initial = useGameStore.getState().showDebugZones;
+    useGameStore.getState().toggleDebugZones();
+    assert.strictEqual(useGameStore.getState().showDebugZones, !initial);
+    useGameStore.getState().toggleDebugZones();
+    assert.strictEqual(useGameStore.getState().showDebugZones, initial);
+
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const source = fs.readFileSync(path.resolve(currentDir, '../SettingsMenuModal.tsx'), 'utf8');
+    assert.match(source, /showDebugZones/);
+    assert.match(source, /toggleDebugZones/);
+    assert.match(source, /FIELDING ZONES/);
   });
 });

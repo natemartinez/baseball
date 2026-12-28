@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 
 import {
@@ -22,7 +25,9 @@ import {
   OUTFIELD_TURF_SIZE,
   WALL_COLOR,
   WALL_TRIM_COLOR,
+  buildDebugZoneGeometries,
 } from '../FieldScene';
+import { FIELDING_ZONES, buildZonePolygonStatcast } from '../../../services/fielders';
 import { FoulPoles, FOUL_POLE_COLOR } from '../FoulPoles';
 import {
   WallDistanceMarkers,
@@ -88,5 +93,55 @@ describe('FieldScene Outfield Wall & Warning Track Integration', () => {
     assert.ok(OUTFIELD_TURF_SIZE >= 1000);
     assert.ok(OUTFIELD_TURF_CENTER_Z - OUTFIELD_TURF_SIZE / 2 <= -800);
     assert.ok(OUTFIELD_TURF_CENTER_Z + OUTFIELD_TURF_SIZE / 2 >= 100);
+  });
+
+  it('builds 3D ShapeGeometry and [x, 0.09, -y] lineLoop outlines for all 9 fielding zones and wires DebugZonesOverlay', () => {
+    const entries = buildDebugZoneGeometries(FIELDING_ZONES, 420);
+    assert.equal(entries.length, 9);
+
+    const cfEntry = entries.find((e) => e.zone.id === 'CF')!;
+    assert.ok(cfEntry.fillGeometry instanceof THREE.ShapeGeometry);
+    assert.ok(cfEntry.outlineGeometry instanceof THREE.BufferGeometry);
+
+    const expectedCf = buildZonePolygonStatcast(cfEntry.zone, 420);
+    const outlinePos = cfEntry.outlineGeometry.getAttribute('position');
+    assert.equal(outlinePos.count, expectedCf.length);
+    for (let i = 0; i < expectedCf.length; i++) {
+      assert.ok(Math.abs(outlinePos.getX(i) - expectedCf[i][0]) < 1e-4);
+      assert.ok(Math.abs(outlinePos.getY(i) - 0.09) < 1e-4);
+      assert.ok(Math.abs(outlinePos.getZ(i) - (-expectedCf[i][1])) < 1e-4);
+    }
+
+    // Verify rotating fillGeometry (x, y, 0) by [-Math.PI / 2, 0, 0] at [0, 0.08, 0] maps to [x, 0.08, -y]
+    const fillPos = cfEntry.fillGeometry.getAttribute('position');
+    const euler = new THREE.Euler(-Math.PI / 2, 0, 0);
+    let maxRotatedZ = -Infinity;
+    let minRotatedZ = Infinity;
+    for (let i = 0; i < fillPos.count; i++) {
+      const v = new THREE.Vector3(fillPos.getX(i), fillPos.getY(i), fillPos.getZ(i))
+        .applyEuler(euler)
+        .add(new THREE.Vector3(0, 0.08, 0));
+      assert.ok(Math.abs(v.y - 0.08) < 1e-4);
+      maxRotatedZ = Math.max(maxRotatedZ, v.z);
+      minRotatedZ = Math.min(minRotatedZ, v.z);
+    }
+    const maxCfY = Math.max(...expectedCf.map(([, y]) => y));
+    assert.ok(Math.abs(maxRotatedZ - (-145)) < 1e-3, `CF near z should be -145, got ${maxRotatedZ}`);
+    assert.ok(
+      Math.abs(minRotatedZ - (-maxCfY)) < 1e-3 && minRotatedZ <= -419.5,
+      `CF far z should match -${maxCfY}, got ${minRotatedZ}`,
+    );
+
+    for (const entry of entries) {
+      entry.fillGeometry.dispose();
+      entry.outlineGeometry.dispose();
+    }
+
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const source = fs.readFileSync(path.resolve(currentDir, '../FieldScene.tsx'), 'utf8');
+    const overlaySection = source.slice(source.indexOf('function DebugZonesOverlay'));
+    assert.match(overlaySection, /buildDebugZoneGeometries/);
+    assert.match(overlaySection, /<lineLoop/);
+    assert.equal(overlaySection.includes('<planeGeometry'), false);
   });
 });

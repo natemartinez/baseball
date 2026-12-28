@@ -61,6 +61,8 @@ export function SettingsMenuModal() {
     pitchPhase,
     gameState,
     setBaserunningControl,
+    showDebugZones,
+    toggleDebugZones,
     battingDrill,
     setBattingDrillOpen,
   } = useGameStore();
@@ -270,6 +272,45 @@ export function SettingsMenuModal() {
                   </View>
                 );
               })}
+            </View>
+
+            <View style={styles.runnerControlSection}>
+              <View style={styles.runnerControlRow}>
+                <Text style={styles.runnerControlTitle}>FIELDING ZONES</Text>
+                <View style={styles.runnerControlOptions}>
+                  {([true, false] as const).map((enabled) => {
+                    const active = showDebugZones === enabled;
+                    const label = enabled ? 'ON' : 'OFF';
+                    return (
+                      <TouchableOpacity
+                        key={label}
+                        onPress={() => {
+                          if (showDebugZones !== enabled) {
+                            toggleDebugZones();
+                          }
+                        }}
+                        activeOpacity={0.75}
+                        style={[
+                          styles.runnerControlOption,
+                          active && styles.runnerControlOptionActive,
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Fielding zones ${label.toLowerCase()}`}
+                        accessibilityState={{ selected: active }}
+                      >
+                        <Text
+                          style={[
+                            styles.runnerControlOptionText,
+                            active && styles.runnerControlOptionTextActive,
+                          ]}
+                        >
+                          {label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
             </View>
 
             {SETTINGS_MENU_GROUPS.map((group) => {

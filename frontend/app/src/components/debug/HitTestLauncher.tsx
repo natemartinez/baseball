@@ -8,13 +8,14 @@ import {
   View,
   type GestureResponderEvent,
 } from 'react-native';
-import Svg, { Circle, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, Line, Path, Polygon, Text as SvgText } from 'react-native-svg';
 
 import {
   FIELD_PICKER_TRAJECTORY_PRESETS,
   HIT_PRESETS,
   buildActiveBattedBallFromBackendTrace,
   buildActiveBattedBallFromPreset,
+  buildMiniFieldZoneSvgPoints,
   createDebugLifecycleRunner,
   resolveDebugPlayDurationMs,
   statcastToSvgPoint,
@@ -350,24 +351,17 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
                         />
                         {showDebugZones &&
                           FIELDING_ZONES.map((z) => {
-                            const x0 = z.xMin ?? -240;
-                            const x1 = z.xMax ?? 240;
-                            const y0 = z.yMin ?? -30;
-                            const y1 = z.yMax ?? 410;
-                            const tl = statcastToSvgPoint(x0, y1, MINI_FIELD_SIZE);
-                            const br = statcastToSvgPoint(x1, y0, MINI_FIELD_SIZE);
+                            const points = buildMiniFieldZoneSvgPoints(z, MINI_FIELD_SIZE, 410);
+                            if (!points) return null;
                             return (
-                              <Rect
+                              <Polygon
                                 key={`zone-2d-${z.id}`}
-                                x={tl.x}
-                                y={tl.y}
-                                width={Math.max(2, br.x - tl.x)}
-                                height={Math.max(2, br.y - tl.y)}
+                                points={points}
                                 fill={z.color}
                                 fillOpacity={0.14}
                                 stroke={z.color}
-                                strokeOpacity={0.65}
-                                strokeWidth={0.9}
+                                strokeOpacity={0.75}
+                                strokeWidth={1}
                               />
                             );
                           })}

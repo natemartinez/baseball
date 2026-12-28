@@ -7,6 +7,7 @@ import {
   HIT_PRESETS,
   FIELD_PICKER_TRAJECTORY_PRESETS,
   buildActiveBattedBallFromPreset,
+  buildMiniFieldZoneSvgPoints,
   calculateRemainingLifecycleMs,
   createDebugLifecycleRunner,
   resolveDebugPlayDurationMs,
@@ -14,6 +15,7 @@ import {
   stepAnimationElapsed,
   svgPointToStatcast,
 } from '../hitPresets';
+import { FIELDING_ZONES, buildZonePolygonStatcast } from '../../../services/fielders';
 import { DEFAULT_BATTED_BALL_RADIUS } from '../../gamefield/types';
 import { useGameStore } from '../../../store/gameStore';
 
@@ -292,6 +294,33 @@ describe('HitTestLauncher Component Logic & Choreography', () => {
 
     assert.match(source, /resolveDebugPlayDurationMs/);
     assert.equal(source.includes('battedBall.hangTime * 1000'), false);
+  });
+
+  it('converts CF 12-wedge and infield box zones to SVG Polygon points and wires <Polygon> in HitTestLauncher', () => {
+    const byId = Object.fromEntries(FIELDING_ZONES.map((z) => [z.id, z]));
+    const pPoints = buildMiniFieldZoneSvgPoints(byId.P, 220, 410);
+    const pPairs = pPoints.trim().split(/\s+/);
+    assert.equal(pPairs.length, 4);
+    const expectedP = buildZonePolygonStatcast(byId.P, 410).map(([x, y]) => {
+      const pt = statcastToSvgPoint(x, y, 220);
+      return `${pt.x},${pt.y}`;
+    });
+    assert.deepEqual(pPairs, expectedP);
+
+    const cfPoints = buildMiniFieldZoneSvgPoints(byId.CF, 220, 410);
+    const cfPairs = cfPoints.trim().split(/\s+/);
+    assert.ok(cfPairs.length >= 6, 'CF wedge SVG polygon must have curved outer arc vertices');
+    const expectedCf = buildZonePolygonStatcast(byId.CF, 410).map(([x, y]) => {
+      const pt = statcastToSvgPoint(x, y, 220);
+      return `${pt.x},${pt.y}`;
+    });
+    assert.deepEqual(cfPairs, expectedCf);
+
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const source = fs.readFileSync(path.resolve(currentDir, '../HitTestLauncher.tsx'), 'utf8');
+    assert.match(source, /\bPolygon\b/);
+    assert.match(source, /buildMiniFieldZoneSvgPoints/);
+    assert.equal(source.includes('<Rect'), false);
   });
 });
 

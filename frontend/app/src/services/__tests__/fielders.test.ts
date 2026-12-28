@@ -128,4 +128,45 @@ describe('FIELDING_ZONES CF 12-wedge geometry', () => {
       assert.ok(isPointInFieldingZone(byId.RF, x, y, 1e-4), `RF vertex (${x}, ${y}) outside RF zone`);
     }
   });
+
+  it('produces exact ray vertices along -22.5/+22.5 deg for CF and -15/+15 deg + x=±40 clips for LF/RF', () => {
+    const byId = Object.fromEntries(FIELDING_ZONES.map((z) => [z.id, z]));
+    const cfPoly = buildZonePolygonStatcast(byId.CF, 420);
+    const hasLeftRayOuter = cfPoly.some(([x, y]) => {
+      const r = Math.hypot(x, y);
+      const deg = (Math.atan2(x, y) * 180) / Math.PI;
+      return r >= 350 && r <= 420.01 && Math.abs(deg - (-22.5)) < 0.1;
+    });
+    const hasRightRayOuter = cfPoly.some(([x, y]) => {
+      const r = Math.hypot(x, y);
+      const deg = (Math.atan2(x, y) * 180) / Math.PI;
+      return r >= 350 && r <= 420.01 && Math.abs(deg - 22.5) < 0.1;
+    });
+    const hasLeftRayYMin = cfPoly.some(([x, y]) => {
+      const deg = (Math.atan2(x, y) * 180) / Math.PI;
+      return Math.abs(y - 145) < 1e-3 && Math.abs(deg - (-22.5)) < 0.1;
+    });
+    const hasRightRayYMin = cfPoly.some(([x, y]) => {
+      const deg = (Math.atan2(x, y) * 180) / Math.PI;
+      return Math.abs(y - 145) < 1e-3 && Math.abs(deg - 22.5) < 0.1;
+    });
+    assert.ok(hasLeftRayOuter, 'CF polygon must include outer -22.5 deg ray vertex');
+    assert.ok(hasRightRayOuter, 'CF polygon must include outer +22.5 deg ray vertex');
+    assert.ok(hasLeftRayYMin, 'CF polygon must clip -22.5 deg ray at y=145');
+    assert.ok(hasRightRayYMin, 'CF polygon must clip +22.5 deg ray at y=145');
+
+    const lfPoly = buildZonePolygonStatcast(byId.LF, 410);
+    assert.ok(lfPoly.some(([x, y]) => Math.abs(x - (-40)) < 1e-3 && y > 140), 'LF must clip at x = -40');
+    assert.ok(
+      lfPoly.some(([x, y]) => Math.hypot(x, y) >= 409 && Math.abs((Math.atan2(x, y) * 180) / Math.PI - (-15)) < 0.1),
+      'LF must reach -15 deg ray at outer radius',
+    );
+
+    const rfPoly = buildZonePolygonStatcast(byId.RF, 410);
+    assert.ok(rfPoly.some(([x, y]) => Math.abs(x - 40) < 1e-3 && y > 140), 'RF must clip at x = +40');
+    assert.ok(
+      rfPoly.some(([x, y]) => Math.hypot(x, y) >= 409 && Math.abs((Math.atan2(x, y) * 180) / Math.PI - 15) < 0.1),
+      'RF must reach +15 deg ray at outer radius',
+    );
+  });
 });
