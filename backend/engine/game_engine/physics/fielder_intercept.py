@@ -309,6 +309,63 @@ def _synthesized_catcher() -> FielderState:
     return FielderState(player=catcher, position_id="C", x=0.0, y=-2.5, depth_ft=2.5)
 
 
+def _priority_rank(
+    f: FielderState,
+    x: float,
+    y: float,
+    z: float,
+    s: float,
+    *,
+    is_ground_ball: bool,
+    margin_ft: float,
+) -> Tuple[int, int, float]:
+    """Ranks candidate interceptors by (zone_tier, hierarchy_rank, distance_ft).
+
+    Priority governs ONLY call-off ordering; it never alters reach or catch probability.
+    """
+    pos = str(f.position_id or "").upper().strip()
+    if is_in_responsibility_zone(pos, x, y, margin_ft=0.0):
+        tier = 0
+    elif is_in_responsibility_zone(pos, x, y, margin_ft=margin_ft):
+        tier = 1
+    else:
+        tier = 2
+
+    if not is_ground_ball:
+        if pos == "CF":
+            hierarchy_rank = 0
+        elif pos in ("LF", "RF"):
+            hierarchy_rank = 1
+        elif pos in ("1B", "2B", "3B", "SS"):
+            hierarchy_rank = 2
+        elif pos == "P":
+            hierarchy_rank = 3
+        elif pos == "C":
+            hierarchy_rank = 4 if y > 15.0 else 2
+        else:
+            hierarchy_rank = 4
+    elif s <= 165.0:
+        if pos in ("1B", "2B", "3B", "SS"):
+            hierarchy_rank = 0
+        elif pos == "P":
+            hierarchy_rank = 1
+        elif pos == "C":
+            hierarchy_rank = 2
+        elif pos in ("LF", "CF", "RF"):
+            hierarchy_rank = 3
+        else:
+            hierarchy_rank = 4
+    else:
+        if pos == "CF":
+            hierarchy_rank = 0
+        elif pos in ("LF", "RF"):
+            hierarchy_rank = 1
+        else:
+            hierarchy_rank = 2
+
+    return (tier, hierarchy_rank, f.distance_to(x, y))
+
+
 def _evaluate_airborne_tick(
     defense: ActiveDefense,
     missed_fielders: set,
@@ -334,23 +391,13 @@ def _evaluate_airborne_tick(
 
     fielders_to_check = list(defense.fielders.values())
     if "C" not in defense.fielders:
-        fielders_to_check.append(_synthesized_catcher())
+        catcher_state = getattr(defense, "catcher", None)
+        fielders_to_check.append(
+            catcher_state if catcher_state is not None else _synthesized_catcher()
+        )
 
     for f in fielders_to_check:
         if f.position_id in missed_fielders:
-            continue
-        in_c_zone = is_in_responsibility_zone("C", x, y) and f.position_id in ("C", "P", "1B", "3B")
-        if f.position_id == "1B":
-            in_zone = is_in_responsibility_zone("1B", x, y, margin_ft=0.0) or (
-                x >= 30.0 and y <= 120.0 and is_in_responsibility_zone("1B", x, y, margin_ft=15.0)
-            )
-        elif f.position_id == "3B":
-            in_zone = is_in_responsibility_zone("3B", x, y, margin_ft=0.0) or (
-                x <= -30.0 and y <= 120.0 and is_in_responsibility_zone("3B", x, y, margin_ft=15.0)
-            )
-        else:
-            in_zone = is_in_responsibility_zone(f.position_id, x, y, margin_ft=15.0)
-        if not in_c_zone and not in_zone:
             continue
 
         if not is_descending and t < f.reaction_delay_s:
@@ -426,8 +473,12 @@ def _evaluate_airborne_tick(
                 p_catch = _clamp(0.20 + 0.40 * _clamp_unit(f.fielding_rating), 0.20, 0.65)
                 fallbacks.append((dist_from_start, f, "SLIDING_CATCH", max(0.0, z), p_catch))
 
-    standing.sort(key=lambda c: c[0])
-    fallbacks.sort(key=lambda c: c[0])
+    standing.sort(
+        key=lambda c: _priority_rank(c[1], x, y, c[3], s, is_ground_ball=False, margin_ft=15.0)
+    )
+    fallbacks.sort(
+        key=lambda c: _priority_rank(c[1], x, y, c[3], s, is_ground_ball=False, margin_ft=15.0)
+    )
     return standing, fallbacks
 
 
@@ -484,8 +535,6 @@ def solve_defense_intercept(
                     continue
                 if pos_id == "P" and (s < 50.0 or ev >= 85.0):
                     continue
-                if not is_in_responsibility_zone(pos_id, x, y, margin_ft=8.0):
-                    continue
                 s_closest = f.x * sin_phi + f.y * cos_phi
                 if pos_id != "P" and ev >= 75.0:
                     d_perp = abs(f.x * cos_phi - f.y * sin_phi)
@@ -521,7 +570,11 @@ def solve_defense_intercept(
                     cands.append((dist, f))
 
             if cands:
-                cands.sort(key=lambda c: c[0])
+                cands.sort(
+                    key=lambda c: _priority_rank(
+                        c[1], x, y, 0.0, s, is_ground_ball=True, margin_ft=8.0
+                    )
+                )
                 d_intercept, winner = cands[0]
                 is_backhand = (
                     (winner.position_id in ("SS", "3B") and spray_deg > 0)
@@ -628,19 +681,15 @@ def solve_defense_intercept(
         if z > 5.5:
             continue
         candidates_out: List[Tuple[float, FielderState, bool]] = []
-        eligible_out = [
-            f for f in defense.outfielders()
-            if is_in_responsibility_zone(f.position_id, x, y, margin_ft=25.0)
-        ] or defense.outfielders()
+        eligible_out = list(defense.outfielders())
         ball_speed_xy = 0.0
         if isinstance(traj, BattedBallTrajectory):
             vx_t, vy_t, _ = traj.velocity_at_t(t)
             ball_speed_xy = math.hypot(vx_t, vy_t)
-        if not is_ground_ball and s <= 85.0:
+        if not is_ground_ball and s <= 145.0:
             eligible_infield = [
                 f for f in defense.infielders()
                 if f.position_id in ("P", "1B", "2B", "3B", "SS")
-                and is_in_responsibility_zone(f.position_id, x, y, margin_ft=20.0)
             ]
             eligible_fielders = eligible_infield + eligible_out
         else:
@@ -656,6 +705,8 @@ def solve_defense_intercept(
                     else 0.0
                 )
                 r_reach = d_sprint * f.route_efficiency + f.glove_radius_ft
+                if f.is_infield:
+                    r_reach = min(compute_pursuit_envelope(f.position_id, f.range_rating), r_reach)
             else:
                 y_landing = d_landing * cos_phi
                 r_at_hang, _, _ = _compute_airborne_pursuit_reach(
@@ -667,7 +718,11 @@ def solve_defense_intercept(
             if dist <= r_reach:
                 candidates_out.append((dist, f, f.is_infield))
         if candidates_out:
-            candidates_out.sort(key=lambda c: c[0])
+            candidates_out.sort(
+                key=lambda c: _priority_rank(
+                    c[1], x, y, z, s, is_ground_ball=True, margin_ft=25.0
+                )
+            )
             _, winner, _ = candidates_out[0]
             return _build_fielded_intercept(
                 ball_flight,

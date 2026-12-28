@@ -510,12 +510,19 @@ def test_responsibility_zones_scope_fielder_eligibility_without_forcing_catches(
 
 def test_pop_fly_in_pitcher_catcher_zone_is_caught():
     defense = ActiveDefense.default()
-    # High pop-up into pitcher-catcher zone (y ~ 25-40 ft)
-    motion_pop = solve_continuous_ball_flight(58.0, 68.0, 0.0)
+    # High pop-up into pitcher-catcher zone (y ~ 44 ft, inside P [25..80] and C [-30..50])
+    motion_pop = solve_continuous_ball_flight(50.0, 76.0, 0.0)
     res_pop = solve_defense_intercept(motion_pop, spray_deg=0.0, defense=defense)
     assert res_pop.fielded is True
     assert res_pop.fielder_id in ("P", "1B", "3B")
     assert res_pop.fielding_type in ("ROUTINE_FLY_CATCH", "RUNNING_CATCH")
+
+    # Pop-up landing behind the mound (0, 89.2) is outside P's tightened zone (y_max=80) -> 2B/SS take it
+    motion_behind_mound = solve_continuous_ball_flight(58.0, 68.0, 0.0)
+    res_behind = solve_defense_intercept(motion_behind_mound, spray_deg=0.0, defense=defense)
+    assert res_behind.fielded is True
+    assert res_behind.fielder_id in ("2B", "SS")
+    assert res_behind.fielding_type in ("ROUTINE_FLY_CATCH", "RUNNING_CATCH")
 
 
 def test_hard_grounders_toward_pitcher_zone_are_uncatchable_by_pitcher():
@@ -536,8 +543,8 @@ def test_hard_grounders_toward_pitcher_zone_are_uncatchable_by_pitcher():
 
 def test_infield_pop_fly_in_2b_zone_never_poached_by_1b_outside_1b_boundary():
     defense = ActiveDefense.default()
-    # Pop flies in 2B's zone (x in [0, 65], y in [65, 155.5]) but strictly outside 1B's zone ([30, 90] x [35, 120])
-    for ev, la, spray in ((50.0, 65.0, 20.0), (65.0, 75.0, 20.0)):
+    # Pop flies in 2B's zone ([0, 65] x [65, 155]) strictly outside 1B's zone ([15, 90] x [35, 120])
+    for ev, la, spray in ((60.0, 60.0, 15.0), (60.0, 55.0, 15.0)):
         motion = solve_continuous_ball_flight(ev, la, spray)
         res = solve_defense_intercept(motion, spray_deg=spray, defense=defense)
         assert res.fielded is True
@@ -690,5 +697,220 @@ def test_failed_catch_deflection_uses_zero_extra_rng():
     assert rng.calls == 1
     assert any(e.event_type == EVENT_DEFLECT for e in res.events)
     assert res.t_intercept >= motion["t_hang"] + 0.35
+
+
+def test_cf_calls_off_lf_in_overlap_wedge_when_both_reach_else_lf_covers():
+    # Ball in -18 deg overlap wedge at ~314 ft: both default LF (50.1/90.6) and CF (104.2/106.8) reach, CF calls off LF
+    defense = ActiveDefense.default()
+    motion_overlap = solve_continuous_ball_flight(88.0, 34.0, -18.0)
+    res_overlap = solve_defense_intercept(motion_overlap, spray_deg=-18.0, defense=defense)
+    assert res_overlap.fielded is True
+    assert res_overlap.fielder_id == "CF"
+
+    # When CF is positioned deep (NO_DOUBLES) and slow, LF still catches/retrieves in the overlap wedge
+    slow_cf_lineup = [
+        Player(
+            name=f"Player {pos}",
+            position=pos,
+            ratings={"speed": 20.0 if pos == "CF" else 85.0, "fielding": 50.0 if pos == "CF" else 85.0},
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    deep_defense = ActiveDefense.from_lineup(slow_cf_lineup, defense_override="NO_DOUBLES")
+    motion_shallow_lcf = solve_continuous_ball_flight(80.0, 29.0, -19.0)
+    res_lf_cover = solve_defense_intercept(motion_shallow_lcf, spray_deg=-19.0, defense=deep_defense)
+    assert res_lf_cover.fielded is True
+    assert res_lf_cover.fielder_id == "LF"
+
+
+def test_outfielder_calls_off_infielder_on_shallow_blooper_and_infielder_can_fallback():
+    defense = ActiveDefense.default()
+    # Pop-up at (41.7, 167.3) near 2B/CF/RF overlap
+    motion_bloop = solve_continuous_ball_flight(68.0, 56.0, 14.0)
+    res = solve_defense_intercept(motion_bloop, spray_deg=14.0, defense=defense)
+    assert res.fielded is True
+    assert res.fielder_id in ("2B", "CF", "RF")
+
+    # Shallow right-field blooper where both RF (in-zone, tier 0) and 2B (margin, tier 1) reach: RF calls off 2B
+    motion_overlap_rf = solve_continuous_ball_flight(72.0, 56.0, 22.0)
+    capable_rf_lineup = [
+        Player(
+            name=f"Player {pos}",
+            position=pos,
+            ratings={
+                "speed": 20.0 if pos == "CF" else 85.0,
+                "fielding": 85.0,
+            },
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    res_rf = solve_defense_intercept(
+        motion_overlap_rf, spray_deg=22.0, defense=ActiveDefense.from_lineup(capable_rf_lineup)
+    )
+    assert res_rf.fielded is True
+    assert res_rf.fielder_id == "RF"
+    assert res_rf.fielding_type == "RUNNING_CATCH"
+
+    # When RF and CF are slow, 2B falls back and catches it cleanly
+    slow_of_lineup = [
+        Player(
+            name=f"Player {pos}",
+            position=pos,
+            ratings={
+                "speed": 20.0 if pos in ("CF", "RF") else 85.0,
+                "fielding": 50.0 if pos in ("CF", "RF") else 85.0,
+            },
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    slow_of_defense = ActiveDefense.from_lineup(slow_of_lineup)
+    res_2b_fallback = solve_defense_intercept(motion_overlap_rf, spray_deg=22.0, defense=slow_of_defense)
+    assert res_2b_fallback.fielded is True
+    assert res_2b_fallback.fielder_id == "2B"
+    assert res_2b_fallback.fielding_type == "ROUTINE_FLY_CATCH"
+
+
+def test_evaluate_airborne_tick_uses_active_defense_catcher():
+    from backend.engine.game_engine.physics.fielder_intercept import _evaluate_airborne_tick
+
+    lineup = [
+        Player(
+            name="Gold Catcher" if pos == "C" else f"Player {pos}",
+            position=pos,
+            ratings={
+                "speed": 90.0 if pos == "C" else 20.0,
+                "fielding": 95.0 if pos == "C" else 50.0,
+                "range": 90.0 if pos == "C" else 20.0,
+                "reaction": 95.0 if pos == "C" else 20.0,
+            },
+        )
+        for pos in ("C", "P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    defense_with_c = ActiveDefense.from_lineup(lineup)
+    standing, _ = _evaluate_airborne_tick(
+        defense=defense_with_c,
+        missed_fielders=set(),
+        t=2.5,
+        s=5.0,
+        z=4.0,
+        x=0.0,
+        y=-5.0,
+        is_descending=True,
+        is_routine_trajectory=True,
+        spray_deg=180.0,
+        launch=70.0,
+        d_total=10.0,
+        fence_dist=60.0,
+    )
+    c_candidates = [c for c in standing if c[1].position_id == "C"]
+    assert len(c_candidates) == 1
+    assert c_candidates[0][1].player.name == "Gold Catcher"
+
+    # Fallback to synthesized catcher only when defense.catcher is None
+    defense_no_c = ActiveDefense.from_lineup(lineup)
+    defense_no_c.catcher = None
+    standing_no_c, _ = _evaluate_airborne_tick(
+        defense=defense_no_c,
+        missed_fielders=set(),
+        t=2.5,
+        s=5.0,
+        z=4.0,
+        x=0.0,
+        y=-5.0,
+        is_descending=True,
+        is_routine_trajectory=True,
+        spray_deg=180.0,
+        launch=70.0,
+        d_total=10.0,
+        fence_dist=60.0,
+    )
+    c_fallback = [c for c in standing_no_c if c[1].position_id == "C"]
+    assert len(c_fallback) == 1
+    assert c_fallback[0][1].player.name == "Catcher"
+
+
+def test_unrestricted_fallback_allows_out_of_zone_fielder_to_cover():
+    # Ball at ~(-45, 255), spray=-10 deg: strictly outside LF's zone even with margin_ft=15.0
+    motion = solve_continuous_ball_flight(80.0, 32.0, -10.0)
+    lineup = [
+        Player(
+            name=f"Player {pos}",
+            position=pos,
+            ratings={
+                "speed": 99.0 if pos == "LF" else 10.0,
+                "fielding": 95.0 if pos == "LF" else 30.0,
+                "range": 99.0 if pos == "LF" else 10.0,
+                "reaction": 95.0 if pos == "LF" else 20.0,
+                "route_efficiency": 99.0 if pos == "LF" else 20.0,
+            },
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    defense_slow_cf = ActiveDefense.from_lineup(lineup)
+    res_lf = solve_defense_intercept(motion, spray_deg=-10.0, defense=defense_slow_cf)
+    assert res_lf.fielded is True
+    assert res_lf.fielder_id == "LF"
+
+    # When CF is capable, primary in-zone CF takes priority over fast out-of-zone LF
+    lineup_capable_cf = [
+        Player(
+            name=f"Player {pos}",
+            position=pos,
+            ratings={
+                "speed": 99.0 if pos == "LF" else (85.0 if pos == "CF" else 10.0),
+                "fielding": 95.0 if pos == "LF" else (85.0 if pos == "CF" else 30.0),
+                "range": 99.0 if pos == "LF" else (85.0 if pos == "CF" else 10.0),
+                "reaction": 95.0 if pos == "LF" else (85.0 if pos == "CF" else 20.0),
+                "route_efficiency": 99.0 if pos == "LF" else (85.0 if pos == "CF" else 20.0),
+            },
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    defense_capable_cf = ActiveDefense.from_lineup(lineup_capable_cf)
+    res_cf = solve_defense_intercept(motion, spray_deg=-10.0, defense=defense_capable_cf)
+    assert res_cf.fielded is True
+    assert res_cf.fielder_id == "CF"
+
+
+def test_priority_rank_orders_tiers_and_hierarchy():
+    from backend.engine.game_engine.physics.fielder_intercept import _priority_rank
+
+    defense = ActiveDefense.default()
+    cf = defense.get_fielder("CF")
+    lf = defense.get_fielder("LF")
+    ss = defense.get_fielder("SS")
+    p = defense.get_fielder("P")
+    c = defense.get_fielder("C")
+    f_2b = defense.get_fielder("2B")
+    rf = defense.get_fielder("RF")
+
+    # Airborne inside CF/LF overlap (-100, 300): both tier 0, CF (0) < LF (1)
+    assert _priority_rank(cf, -100.0, 300.0, 5.0, 316.2, is_ground_ball=False, margin_ft=15.0)[:2] == (0, 0)
+    assert _priority_rank(lf, -100.0, 300.0, 5.0, 316.2, is_ground_ball=False, margin_ft=15.0)[:2] == (0, 1)
+
+    # Tier 0 infielder beats tier 1 outfielder even though CF has lower hierarchy rank
+    assert _priority_rank(f_2b, 40.0, 140.0, 5.0, 145.6, is_ground_ball=False, margin_ft=15.0) < _priority_rank(
+        cf, 40.0, 140.0, 5.0, 145.6, is_ground_ball=False, margin_ft=15.0
+    )
+    # Tier 1 outfielder beats tier 2 out-of-zone fielder
+    assert _priority_rank(cf, 40.0, 140.0, 5.0, 145.6, is_ground_ball=False, margin_ft=15.0)[:2] == (1, 0)
+    assert _priority_rank(lf, 40.0, 140.0, 5.0, 145.6, is_ground_ball=False, margin_ft=15.0)[:2] == (2, 1)
+
+    assert _priority_rank(c, 0.0, 10.0, 5.0, 10.0, is_ground_ball=False, margin_ft=15.0)[:2] == (0, 2)
+    assert _priority_rank(c, 0.0, 30.0, 5.0, 30.0, is_ground_ball=False, margin_ft=15.0)[:2] == (0, 4)
+    assert _priority_rank(p, 0.0, 30.0, 5.0, 30.0, is_ground_ball=False, margin_ft=15.0)[:2] == (0, 3)
+
+    # Ground ball s <= 165.0: infielders (0) < P (1) < C (2) < OF (3)
+    assert _priority_rank(ss, -20.0, 100.0, 0.0, 102.0, is_ground_ball=True, margin_ft=8.0)[:2] == (0, 0)
+    assert _priority_rank(p, 0.0, 60.0, 0.0, 60.0, is_ground_ball=True, margin_ft=8.0)[:2] == (0, 1)
+    assert _priority_rank(c, 0.0, 10.0, 0.0, 10.0, is_ground_ball=True, margin_ft=8.0)[:2] == (0, 2)
+    assert _priority_rank(lf, -80.0, 140.0, 0.0, 161.2, is_ground_ball=True, margin_ft=8.0)[:2] == (0, 3)
+
+    # Ground ball s > 165.0: CF (0) < LF/RF (1) < infielders (2)
+    assert _priority_rank(cf, 0.0, 200.0, 0.0, 200.0, is_ground_ball=True, margin_ft=25.0)[:2] == (0, 0)
+    assert _priority_rank(rf, 100.0, 200.0, 0.0, 223.6, is_ground_ball=True, margin_ft=25.0)[:2] == (0, 1)
+    assert _priority_rank(f_2b, 50.0, 165.0, 0.0, 172.4, is_ground_ball=True, margin_ft=25.0)[0] == 1
+    assert _priority_rank(f_2b, 50.0, 165.0, 0.0, 172.4, is_ground_ball=True, margin_ft=25.0)[1] == 2
+
 
 
