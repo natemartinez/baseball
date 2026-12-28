@@ -3,14 +3,13 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 
 import { FIELDERS, type Fielder } from '../../services/fielders';
+import type { ActiveDefenseFielder, ActiveDefensePayload } from '../../types/api';
 import type { ActiveBattedBallData, GameCameraMode } from './types';
 import {
   computeAllFielderPositions,
   statcastToScene,
-  type FielderRenderState,
 } from './fielderKinematics';
 import { CatchIndicator } from './CatchIndicator';
-import { resolveFielderThrowTarget } from './playTimeline';
 import { DEFAULT_TEAM_UNIFORM, type TeamUniform } from './teamUniforms';
 import { MetsCap } from './MetsCap';
 import { YankeeCap } from './YankeeCap';
@@ -60,6 +59,43 @@ export function shouldRenderCatcherMesh(
   return Boolean(activeBattedBall) && cameraMode !== 'PITCH';
 }
 
+/**
+ * Merges activeDefense fielders and catcher (under key `'C'`) into a flat
+ * position-keyed profile map for kinematic pursuit and baseline alignment.
+ */
+export function buildFielderProfiles(
+  activeDefense?: ActiveDefensePayload | null,
+): Record<string, ActiveDefenseFielder> {
+  if (!activeDefense) return {};
+  const profiles: Record<string, ActiveDefenseFielder> = {
+    ...(activeDefense.fielders ?? {}),
+  };
+  if (activeDefense.catcher) {
+    profiles.C = activeDefense.catcher;
+  }
+  return profiles;
+}
+
+/**
+ * Resolves a fielder's aligned Statcast `(x, y)` station from `fielderProfiles`,
+ * falling back to the static `FIELDERS` coordinates when unavailable or non-finite.
+ */
+export function resolveBaselineFielderPosition(
+  fielder: Pick<Fielder, 'id' | 'x' | 'y'>,
+  fielderProfiles?: Record<string, ActiveDefenseFielder> | null,
+): [number, number] {
+  const profile = fielderProfiles?.[fielder.id];
+  const x =
+    typeof profile?.x === 'number' && Number.isFinite(profile.x)
+      ? profile.x
+      : fielder.x;
+  const y =
+    typeof profile?.y === 'number' && Number.isFinite(profile.y)
+      ? profile.y
+      : fielder.y;
+  return [x, y];
+}
+
 export interface FielderLayerProps {
   activeBattedBall?: ActiveBattedBallData | null;
   cameraMode?: GameCameraMode | null;
@@ -86,42 +122,45 @@ export const FielderLayer = React.memo(function FielderLayer({
   const atBaselineRef = useRef(true);
   const [showCatch, setShowCatch] = useState(false);
   const activeDefense = useGameStore((s) => s.gameState?.active_defense);
+  const fielderProfiles = useMemo(
+    () => buildFielderProfiles(activeDefense),
+    [activeDefense],
+  );
   const fielderSprintSpeedsFps = useMemo(() => {
     const speeds: Record<string, number> = {};
-    const fielders = activeDefense?.fielders;
-    if (!fielders) return speeds;
-    for (const [positionId, fielder] of Object.entries(fielders)) {
+    for (const [positionId, fielder] of Object.entries(fielderProfiles)) {
       const speed = fielder.sprint_speed_fps;
       if (typeof speed === 'number' && Number.isFinite(speed)) {
         speeds[positionId] = speed;
       }
     }
     return speeds;
-  }, [activeDefense]);
+  }, [fielderProfiles]);
 
   // Map of Three.js group refs for each fielder
   const groupRefs = useRef<Map<string, THREE.Group>>(new Map());
 
-  // Reset animation timer and catch indicator when active ball changes
+  // Reset animation timer and catch indicator when active ball changes, and align baseline fielders
   useEffect(() => {
     if (activeBattedBall?.id !== activeBallIdRef.current) {
       activeBallIdRef.current = activeBattedBall?.id ?? null;
       elapsedRef.current = 0;
       setShowCatch(false);
-      if (activeBattedBall) {
-        atBaselineRef.current = false;
-      } else {
-        for (const fielder of FIELDERS) {
-          const group = groupRefs.current.get(fielder.id);
-          if (group) {
-            group.position.set(fielder.x, 0, -fielder.y);
-            group.rotation.y = 0;
-          }
-        }
-        atBaselineRef.current = true;
-      }
     }
-  }, [activeBattedBall?.id, activeBattedBall]);
+    if (activeBattedBall) {
+      atBaselineRef.current = false;
+    } else {
+      for (const fielder of FIELDERS) {
+        const group = groupRefs.current.get(fielder.id);
+        if (group) {
+          const [x, y] = resolveBaselineFielderPosition(fielder, fielderProfiles);
+          group.position.set(x, 0, -y);
+          group.rotation.y = 0;
+        }
+      }
+      atBaselineRef.current = true;
+    }
+  }, [activeBattedBall?.id, activeBattedBall, fielderProfiles]);
 
   useFrame((_state, delta) => {
     const isPaused = useGameStore.getState().isBattedBallPaused;
@@ -138,7 +177,7 @@ export const FielderLayer = React.memo(function FielderLayer({
         }
       }
 
-      // Compute kinematic positions for all 8 fielders
+      // Compute kinematic positions for all 9 fielders across pursuit, cutoff, and relay phases
       const states = computeAllFielderPositions({
         activeFielderId: activeBattedBall.fielderId,
         activeStartStatcast: activeBattedBall.fielderStart,
@@ -154,6 +193,9 @@ export const FielderLayer = React.memo(function FielderLayer({
         reactionDelaySec: activeBattedBall.reactionDelaySec,
         directionAngleDeg: activeBattedBall.directionAngleDeg,
         fielderSprintSpeedsFps,
+        fielderProfiles,
+        throws: activeBattedBall.throws,
+        fieldingRoles: activeBattedBall.fieldingRoles,
       });
 
       for (const fielder of FIELDERS) {
@@ -176,39 +218,16 @@ export const FielderLayer = React.memo(function FielderLayer({
           group.rotation.y += angleDiff * rotAlpha;
         }
       }
-
-      if (Array.isArray(activeBattedBall.throws) && activeBattedBall.throws.length > 0) {
-        for (const fielder of FIELDERS) {
-          const targetInfo = resolveFielderThrowTarget(fielder.id, activeBattedBall.throws);
-          if (!targetInfo || elapsed < targetInfo.throwStartTime) continue;
-          const group = groupRefs.current.get(fielder.id);
-          if (!group) continue;
-          const state = states.get(fielder.id);
-          const startPos = state ? state.scenePos : ([fielder.x, 0, -fielder.y] as [number, number, number]);
-          const targetScene = statcastToScene(targetInfo.target[0], targetInfo.target[1], 0);
-          const span = Math.max(0.05, targetInfo.arrivalTime - targetInfo.throwStartTime);
-          const alpha = Math.min(1, Math.max(0, (elapsed - targetInfo.throwStartTime) / span));
-          group.position.set(
-            startPos[0] + (targetScene[0] - startPos[0]) * alpha,
-            startPos[1] + (targetScene[1] - startPos[1]) * alpha,
-            startPos[2] + (targetScene[2] - startPos[2]) * alpha,
-          );
-          const heading = Math.atan2(
-            -(targetScene[0] - startPos[0]),
-            -(targetScene[2] - startPos[2]),
-          );
-          group.rotation.y = heading;
-        }
-      }
     } else if (!activeBattedBall && !atBaselineRef.current) {
-      // Cut immediately back to baseline stations without per-frame lerping
+      // Cut immediately back to aligned baseline stations without per-frame lerping
       if (showCatch) {
         setShowCatch(false);
       }
       for (const fielder of FIELDERS) {
         const group = groupRefs.current.get(fielder.id);
         if (group) {
-          group.position.set(fielder.x, 0, -fielder.y);
+          const [x, y] = resolveBaselineFielderPosition(fielder, fielderProfiles);
+          group.position.set(x, 0, -y);
           group.rotation.y = 0;
         }
       }
@@ -243,7 +262,9 @@ export const FielderLayer = React.memo(function FielderLayer({
 
   return (
     <group>
-      {FIELDERS.map((fielder) => (
+      {FIELDERS.map((fielder) => {
+        const [baseX, baseY] = resolveBaselineFielderPosition(fielder, fielderProfiles);
+        return (
         <group
           key={fielder.id}
           ref={(el) => {
@@ -253,7 +274,7 @@ export const FielderLayer = React.memo(function FielderLayer({
               groupRefs.current.delete(fielder.id);
             }
           }}
-          position={[fielder.x, 0, -fielder.y]}
+          position={[baseX, 0, -baseY]}
           visible={fielder.id !== 'C' || shouldRenderCatcherMesh(activeBattedBall, cameraMode)}
         >
           <group scale={FIELDER_MODEL_SCALE}>
@@ -328,7 +349,8 @@ export const FielderLayer = React.memo(function FielderLayer({
             </mesh>
           )}
         </group>
-      ))}
+        );
+      })}
 
       {/* Dynamic catch indicator at arrival point */}
       {catchPos && (

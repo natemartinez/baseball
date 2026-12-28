@@ -15,12 +15,16 @@ import {
   HIT_PRESETS,
   buildActiveBattedBallFromBackendTrace,
   buildActiveBattedBallFromPreset,
-  calculateRemainingLifecycleMs,
+  createDebugLifecycleRunner,
+  resolveDebugPlayDurationMs,
   statcastToSvgPoint,
   svgPointToStatcast,
   type BackendDebugBattedBall,
+  type DebugLifecycleRunner,
   type HitPreset,
 } from './hitPresets';
+
+export { resolveDebugPlayDurationMs };
 import { FIELDERS, FIELDING_ZONES } from '../../services/fielders';
 import { resolveApiBaseUrl } from '../../services/HttpGameService';
 import { getClientSessionId } from '../../services/sessionId';
@@ -89,22 +93,22 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
   const showDebugZones = useGameStore((s) => s.showDebugZones);
   const toggleDebugZones = useGameStore((s) => s.toggleDebugZones);
 
-  const seqRef = useRef(0);
-  const timer1Ref = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const timer2Ref = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const launchStartTimeRef = useRef(0);
-  const remainingMsRef = useRef(0);
+  const lifecycleRef = useRef<DebugLifecycleRunner | null>(null);
+  if (!lifecycleRef.current) {
+    lifecycleRef.current = createDebugLifecycleRunner(CONTACT_DELAY_MS, LANDING_HOLD_MS);
+  }
 
   const clearAllTimers = useCallback(() => {
-    if (timer1Ref.current) {
-      clearTimeout(timer1Ref.current);
-      timer1Ref.current = null;
-    }
-    if (timer2Ref.current) {
-      clearTimeout(timer2Ref.current);
-      timer2Ref.current = null;
-    }
+    lifecycleRef.current?.clearAllTimers();
   }, []);
+
+  const completeLifecycle = useCallback(() => {
+    setActivePresetId(null);
+    setBattedBallPaused(false);
+    onSetCameraMode?.(null);
+    onSetCameraHold?.(false);
+    onReset();
+  }, [onReset, onSetCameraHold, onSetCameraMode, setBattedBallPaused]);
 
   useEffect(() => {
     return () => {
@@ -118,29 +122,16 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
 
   const scheduleBattedBallLifecycle = useCallback(
     (battedBall: ActiveBattedBallData, startedAt: number) => {
-      const elapsedFetchMs = Date.now() - startedAt;
-      const remainingDelayMs = Math.max(0, CONTACT_DELAY_MS - elapsedFetchMs);
-
-      timer1Ref.current = setTimeout(() => {
-        onLaunchBattedBall(battedBall);
-        onSetCameraMode?.(battedBall.isGrounder ? 'GROUNDER' : 'TRACKING');
-        onSetCameraHold?.(true);
-      }, remainingDelayMs);
-
-      const flightDurationMs = battedBall.hangTime * 1000;
-      const totalLifecycleMs = remainingDelayMs + flightDurationMs + LANDING_HOLD_MS;
-      launchStartTimeRef.current = Date.now();
-      remainingMsRef.current = totalLifecycleMs;
-
-      timer2Ref.current = setTimeout(() => {
-        setActivePresetId(null);
-        setBattedBallPaused(false);
-        onSetCameraMode?.(null);
-        onSetCameraHold?.(false);
-        onReset();
-      }, totalLifecycleMs);
+      lifecycleRef.current?.schedule(battedBall, startedAt, {
+        onContactHandoff: (ball) => {
+          onLaunchBattedBall(ball);
+          onSetCameraMode?.(ball.isGrounder ? 'GROUNDER' : 'TRACKING');
+          onSetCameraHold?.(true);
+        },
+        onLifecycleComplete: completeLifecycle,
+      });
     },
-    [onLaunchBattedBall, onSetCameraMode, onSetCameraHold, onReset, setBattedBallPaused],
+    [completeLifecycle, onLaunchBattedBall, onSetCameraHold, onSetCameraMode],
   );
 
   const handleLaunchBackendHit = useCallback(
@@ -149,11 +140,9 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
       labelId: string,
       fallbackPreset?: HitPreset,
     ) => {
-      clearAllTimers();
+      const launchSeq = lifecycleRef.current?.beginLaunch() ?? 0;
       setBattedBallPaused(false);
       setActivePresetId(labelId);
-      seqRef.current += 1;
-      const launchSeq = seqRef.current;
 
       onSetCameraMode?.('PITCH');
       onSetCameraHold?.(false);
@@ -178,7 +167,7 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
             swing?: { exit_velocity_mph?: number; launch_angle_deg?: number };
             batted_ball?: BackendDebugBattedBall;
           };
-          if (seqRef.current !== launchSeq) return;
+          if (!lifecycleRef.current?.isCurrentSeq(launchSeq)) return;
           if (json?.batted_ball && Array.isArray(json.batted_ball.samples)) {
             battedBall = buildActiveBattedBallFromBackendTrace(basePreset, json.batted_ball, launchSeq);
             const ip = json.batted_ball.intercept_point;
@@ -206,10 +195,10 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
         // Offline fallback: keep local preset trajectory when backend server is unreachable
       }
 
-      if (seqRef.current !== launchSeq) return;
+      if (!lifecycleRef.current?.isCurrentSeq(launchSeq)) return;
       scheduleBattedBallLifecycle(battedBall, startedAt);
     },
-    [clearAllTimers, setBattedBallPaused, onSetCameraMode, onSetCameraHold, scheduleBattedBallLifecycle],
+    [setBattedBallPaused, onSetCameraMode, onSetCameraHold, scheduleBattedBallLifecycle],
   );
 
   const handleFieldTap = useCallback(
@@ -251,44 +240,26 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
   );
 
   const handleReset = useCallback(() => {
-    clearAllTimers();
-    setBattedBallPaused(false);
-    setActivePresetId(null);
-    onSetCameraMode?.(null);
-    onSetCameraHold?.(false);
-    onReset();
-  }, [clearAllTimers, setBattedBallPaused, onSetCameraMode, onSetCameraHold, onReset]);
+    lifecycleRef.current?.reset(completeLifecycle);
+  }, [completeLifecycle]);
 
   const handleTogglePause = useCallback(() => {
     if (!activePresetId) return;
 
     if (!isPaused) {
-      if (timer2Ref.current) {
-        clearTimeout(timer2Ref.current);
-        timer2Ref.current = null;
-      }
-      const elapsedMs = Date.now() - launchStartTimeRef.current;
-      remainingMsRef.current = calculateRemainingLifecycleMs(remainingMsRef.current, elapsedMs);
+      lifecycleRef.current?.pause();
       toggleBattedBallPaused();
     } else {
-      launchStartTimeRef.current = Date.now();
-      timer2Ref.current = setTimeout(() => {
-        setActivePresetId(null);
-        setBattedBallPaused(false);
-        onSetCameraMode?.(null);
-        onSetCameraHold?.(false);
-        onReset();
-      }, remainingMsRef.current);
+      lifecycleRef.current?.resume({
+        onLifecycleComplete: completeLifecycle,
+      });
       toggleBattedBallPaused();
     }
   }, [
     activePresetId,
+    completeLifecycle,
     isPaused,
     toggleBattedBallPaused,
-    setBattedBallPaused,
-    onSetCameraMode,
-    onSetCameraHold,
-    onReset,
   ]);
 
   return (

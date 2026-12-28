@@ -1,10 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   HIT_PRESETS,
   FIELD_PICKER_TRAJECTORY_PRESETS,
   buildActiveBattedBallFromPreset,
   calculateRemainingLifecycleMs,
+  createDebugLifecycleRunner,
+  resolveDebugPlayDurationMs,
   statcastToSvgPoint,
   stepAnimationElapsed,
   svgPointToStatcast,
@@ -160,6 +165,133 @@ describe('HitTestLauncher Component Logic & Choreography', () => {
     assert.ok(Math.abs(foul3bBack.yFt - 60) < 0.5);
 
     assert.equal(FIELD_PICKER_TRAJECTORY_PRESETS.length, 4);
+  });
+
+  it('resolves debug play duration from playEndTime when greater than hangTime with safe fallbacks', () => {
+    assert.equal(resolveDebugPlayDurationMs({ hangTime: 3.1, playEndTime: 6.4 }), 6400);
+    assert.equal(resolveDebugPlayDurationMs({ hangTime: 3.1 }), 3100);
+    assert.equal(resolveDebugPlayDurationMs({ hangTime: 3.1, playEndTime: 2.0 }), 3100);
+    assert.equal(resolveDebugPlayDurationMs({ hangTime: 0.01 }), 50);
+    assert.equal(
+      resolveDebugPlayDurationMs({ hangTime: Number.NaN, playEndTime: Number.NaN }),
+      50,
+    );
+  });
+
+  it('honors playEndTime lifecycle and cancels cleanly on rapid re-launch, reset, and pause/resume', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const runner = createDebugLifecycleRunner();
+    const relayBall = {
+      ...buildActiveBattedBallFromPreset(HIT_PRESETS[3], 1),
+      hangTime: 3.0,
+      playEndTime: 6.2,
+    };
+
+    const launched: string[] = [];
+    let completedCount = 0;
+
+    // 1) Full relay lifecycle: 160ms contact delay + 6200ms playEndTime + 1200ms hold = 7560ms
+    const seq1 = runner.beginLaunch();
+    assert.equal(runner.isCurrentSeq(seq1), true);
+    runner.schedule(relayBall, Date.now(), {
+      onContactHandoff: (ball) => launched.push(ball.id),
+      onLifecycleComplete: () => {
+        completedCount += 1;
+      },
+    });
+
+    t.mock.timers.tick(160);
+    assert.deepEqual(launched, [relayBall.id]);
+
+    // Must still be active past hangTime + 1200ms (4360ms)
+    t.mock.timers.tick(4200);
+    assert.equal(completedCount, 0);
+
+    // Completes at 7560ms total
+    t.mock.timers.tick(3200);
+    assert.equal(completedCount, 1);
+
+    // 2) Rapid re-launch cancels previous timers and invalidates stale seq
+    const seqA = runner.beginLaunch();
+    runner.schedule(relayBall, Date.now(), {
+      onContactHandoff: (ball) => launched.push(`stale-${ball.id}`),
+      onLifecycleComplete: () => {
+        completedCount += 10;
+      },
+    });
+    t.mock.timers.tick(80);
+    const ball2 = {
+      ...buildActiveBattedBallFromPreset(HIT_PRESETS[0], 2),
+      hangTime: 1.0,
+      playEndTime: 2.5,
+    };
+    const seqB = runner.beginLaunch();
+    assert.equal(runner.isCurrentSeq(seqA), false);
+    assert.equal(runner.isCurrentSeq(seqB), true);
+    runner.schedule(ball2, Date.now(), {
+      onContactHandoff: (ball) => launched.push(ball.id),
+      onLifecycleComplete: () => {
+        completedCount += 1;
+      },
+    });
+    t.mock.timers.tick(160 + 2500 + 1200);
+    assert.deepEqual(launched, [relayBall.id, ball2.id]);
+    assert.equal(completedCount, 2);
+
+    // 3) Reset cancels active timers and invalidates in-flight seq
+    const seqC = runner.beginLaunch();
+    runner.schedule(relayBall, Date.now(), {
+      onContactHandoff: (ball) => launched.push(`after-reset-${ball.id}`),
+      onLifecycleComplete: () => {
+        completedCount += 100;
+      },
+    });
+    let resetCalled = false;
+    runner.reset(() => {
+      resetCalled = true;
+    });
+    assert.equal(resetCalled, true);
+    assert.equal(runner.isCurrentSeq(seqC), false);
+    t.mock.timers.tick(10000);
+    assert.deepEqual(launched, [relayBall.id, ball2.id]);
+    assert.equal(completedCount, 2);
+
+    // 4) Pause/resume preserves remaining time computed from playEndTime
+    const seqD = runner.beginLaunch();
+    assert.equal(runner.isCurrentSeq(seqD), true);
+    runner.schedule(
+      { ...relayBall, hangTime: 2.0, playEndTime: 5.0 },
+      Date.now(),
+      {
+        onContactHandoff: (ball) => launched.push(`paused-${ball.id}`),
+        onLifecycleComplete: () => {
+          completedCount += 1;
+        },
+      },
+    );
+    // Total = 160 + 5000 + 1200 = 6360ms
+    t.mock.timers.tick(2000);
+    runner.pause();
+    assert.equal(runner.getRemainingMs(), 4360);
+    t.mock.timers.tick(10000);
+    assert.equal(completedCount, 2);
+    runner.resume({
+      onLifecycleComplete: () => {
+        completedCount += 1;
+      },
+    });
+    t.mock.timers.tick(4359);
+    assert.equal(completedCount, 2);
+    t.mock.timers.tick(1);
+    assert.equal(completedCount, 3);
+  });
+
+  it('wires HitTestLauncher.tsx to resolveDebugPlayDurationMs instead of hangTime * 1000', () => {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const source = fs.readFileSync(path.resolve(currentDir, '../HitTestLauncher.tsx'), 'utf8');
+
+    assert.match(source, /resolveDebugPlayDurationMs/);
+    assert.equal(source.includes('battedBall.hangTime * 1000'), false);
   });
 });
 

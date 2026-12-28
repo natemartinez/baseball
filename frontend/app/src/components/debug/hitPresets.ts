@@ -350,6 +350,130 @@ export function calculateRemainingLifecycleMs(
 }
 
 /**
+ * Resolves the full active play duration (ms) for debug playback, honoring
+ * `playEndTime` when relay/cut-off throws extend past `hangTime`.
+ */
+export function resolveDebugPlayDurationMs(
+  battedBall: Pick<ActiveBattedBallData, 'hangTime' | 'playEndTime'>,
+): number {
+  const hangTime =
+    typeof battedBall.hangTime === 'number' && Number.isFinite(battedBall.hangTime)
+      ? Math.max(battedBall.hangTime, 0)
+      : 0;
+  const playEndTime =
+    typeof battedBall.playEndTime === 'number' && Number.isFinite(battedBall.playEndTime)
+      ? battedBall.playEndTime
+      : hangTime;
+  return Math.max(Math.max(playEndTime, hangTime) * 1000, 50);
+}
+
+export interface DebugLifecycleCallbacks {
+  onContactHandoff?: (battedBall: ActiveBattedBallData) => void;
+  onLifecycleComplete: () => void;
+}
+
+export interface DebugLifecycleRunner {
+  clearAllTimers: () => void;
+  beginLaunch: () => number;
+  isCurrentSeq: (seq: number) => boolean;
+  schedule: (
+    battedBall: ActiveBattedBallData,
+    startedAt: number,
+    callbacks: DebugLifecycleCallbacks,
+  ) => number;
+  pause: () => void;
+  resume: (callbacks: Pick<DebugLifecycleCallbacks, 'onLifecycleComplete'>) => void;
+  reset: (onReset?: () => void) => void;
+  getRemainingMs: () => number;
+}
+
+/**
+ * Manages debug hit launch sequencing, contact handoff, play-completion reset,
+ * pause/resume tracking, and clean cancellation on rapid re-launch or reset.
+ */
+export function createDebugLifecycleRunner(
+  contactDelayMs = 160,
+  landingHoldMs = 1200,
+): DebugLifecycleRunner {
+  let seq = 0;
+  let timer1: ReturnType<typeof setTimeout> | null = null;
+  let timer2: ReturnType<typeof setTimeout> | null = null;
+  let launchStartTime = 0;
+  let remainingMs = 0;
+
+  const clearAllTimers = () => {
+    if (timer1) {
+      clearTimeout(timer1);
+      timer1 = null;
+    }
+    if (timer2) {
+      clearTimeout(timer2);
+      timer2 = null;
+    }
+  };
+
+  return {
+    clearAllTimers,
+    beginLaunch: () => {
+      clearAllTimers();
+      seq += 1;
+      return seq;
+    },
+    isCurrentSeq: (candidateSeq: number) => candidateSeq === seq,
+    schedule: (battedBall, startedAt, callbacks) => {
+      clearAllTimers();
+      const elapsedFetchMs = Date.now() - startedAt;
+      const remainingDelayMs = Math.max(0, contactDelayMs - elapsedFetchMs);
+
+      timer1 = setTimeout(() => {
+        timer1 = null;
+        callbacks.onContactHandoff?.(battedBall);
+      }, remainingDelayMs);
+
+      const playDurationMs = resolveDebugPlayDurationMs(battedBall);
+      const totalLifecycleMs = remainingDelayMs + playDurationMs + landingHoldMs;
+      launchStartTime = Date.now();
+      remainingMs = totalLifecycleMs;
+
+      timer2 = setTimeout(() => {
+        timer2 = null;
+        remainingMs = 0;
+        callbacks.onLifecycleComplete();
+      }, totalLifecycleMs);
+
+      return totalLifecycleMs;
+    },
+    pause: () => {
+      if (timer2) {
+        clearTimeout(timer2);
+        timer2 = null;
+      }
+      const elapsedMs = Date.now() - launchStartTime;
+      remainingMs = calculateRemainingLifecycleMs(remainingMs, elapsedMs);
+    },
+    resume: (callbacks) => {
+      if (timer2) {
+        clearTimeout(timer2);
+        timer2 = null;
+      }
+      launchStartTime = Date.now();
+      timer2 = setTimeout(() => {
+        timer2 = null;
+        remainingMs = 0;
+        callbacks.onLifecycleComplete();
+      }, remainingMs);
+    },
+    reset: (onReset) => {
+      clearAllTimers();
+      seq += 1;
+      remainingMs = 0;
+      onReset?.();
+    },
+    getRemainingMs: () => remainingMs,
+  };
+}
+
+/**
  * Builds an ActiveBattedBallData object from a calibrated preset.
  */
 export function buildActiveBattedBallFromPreset(
