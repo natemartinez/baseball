@@ -11,8 +11,8 @@ import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple, Union
 
-from .ai_swing import CpuSwingPlanner, sanitize_delivery_for_bat
-from .bat import Bat, SwingInput
+from .ai_swing import CpuSwingPlanner
+from .bat import Bat, SwingInput, sanitize_delivery_for_bat
 from .batter_info import BatterInstanceManager
 from .contact import derive_fielding_rng, resolve_contact_outcome
 from ..models.baserunner import Baserunner

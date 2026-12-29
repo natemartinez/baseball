@@ -14,6 +14,7 @@ from backend.engine.batting_engine.bat import (
     Bat,
     SwingInput,
     bat_radius_at,
+    sanitize_delivery_for_bat,
 )
 from backend.engine.batting_engine.batter_info.batters import InGameBatterRatings
 from backend.engine.pitching_engine.pitch_execution.pitch_shape import (
@@ -27,26 +28,6 @@ from backend.engine.pitching_engine.pitcher_info.pitch_effectiveness import (
 
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
-
-
-def sanitize_delivery_for_bat(delivery: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Returns a shallow copy of `delivery` with numeric fields safe for `Bat.resolve_swing`."""
-    raw = dict(delivery or {})
-    if raw.get("realized_x") is None:
-        raw["realized_x"] = 0.0
-    if raw.get("realized_z") is None:
-        raw["realized_z"] = 2.5
-    if raw.get("pitch_effectiveness") is None:
-        raw["pitch_effectiveness"] = 80.0
-    if raw.get("velocity_mph") is None:
-        raw["velocity_mph"] = 93.0
-    if raw.get("release_speed_mph") is None:
-        raw["release_speed_mph"] = raw["velocity_mph"]
-    if raw.get("horizontal_break_in") is None:
-        raw["horizontal_break_in"] = 0.0
-    if raw.get("induced_vertical_break_in") is None:
-        raw["induced_vertical_break_in"] = 0.0
-    return raw
 
 
 class CpuSwingPlanner:

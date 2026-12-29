@@ -273,6 +273,27 @@ def _initial_vertical_velocity(path: PitchPath) -> float:
     return (baseline_y - path.release[1] + 0.5 * GRAVITY * duration * duration) / duration
 
 
+_DELIVERY_NUMERIC_DEFAULTS: Dict[str, float] = {
+    "realized_x": 0.0,
+    "realized_z": 2.5,
+    "pitch_effectiveness": 80.0,
+    "velocity_mph": 93.0,
+    "horizontal_break_in": 0.0,
+    "induced_vertical_break_in": 0.0,
+}
+
+
+def sanitize_delivery_for_bat(delivery: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Returns a shallow copy of `delivery` with numeric fields safe for `Bat.resolve_swing`."""
+    raw = dict(delivery or {})
+    for key, default in _DELIVERY_NUMERIC_DEFAULTS.items():
+        if raw.get(key) is None:
+            raw[key] = default
+    if raw.get("release_speed_mph") is None:
+        raw["release_speed_mph"] = raw["velocity_mph"]
+    return raw
+
+
 def build_pitch_path(delivery: Dict[str, Any], pitcher_hand: str = "R") -> PitchPath:
     """Constructs a `PitchPath` from a pitching delivery dictionary."""
     speed_mph = float(delivery.get("release_speed_mph") or delivery.get("velocity_mph") or 93.0)

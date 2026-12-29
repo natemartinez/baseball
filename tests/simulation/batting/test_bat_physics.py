@@ -401,3 +401,34 @@ def test_bat_resolve_swing_derives_physically_signed_backspin_and_sidespin():
     assert undercut.sidespin_rpm is not None and topped.sidespin_rpm is not None
     assert undercut.backspin_rpm > topped.backspin_rpm
     assert BACKSPIN_MIN_RPM <= topped.backspin_rpm <= BACKSPIN_MAX_RPM
+
+
+def test_sanitize_delivery_for_bat_preserves_zero_and_inherits_velocity():
+    from backend.engine.batting_engine.bat import sanitize_delivery_for_bat
+
+    empty = sanitize_delivery_for_bat(None)
+    assert empty["realized_x"] == 0.0
+    assert empty["realized_z"] == 2.5
+    assert empty["pitch_effectiveness"] == 80.0
+    assert empty["velocity_mph"] == 93.0
+    assert empty["release_speed_mph"] == 93.0
+    assert empty["horizontal_break_in"] == 0.0
+    assert empty["induced_vertical_break_in"] == 0.0
+
+    raw = {
+        "realized_x": 0.0,
+        "realized_z": 0.0,
+        "pitch_effectiveness": 0.0,
+        "velocity_mph": 97.5,
+        "horizontal_break_in": 0.0,
+        "induced_vertical_break_in": 0.0,
+    }
+    clean = sanitize_delivery_for_bat(raw)
+    assert clean is not raw
+    assert clean["realized_x"] == 0.0
+    assert clean["realized_z"] == 0.0
+    assert clean["pitch_effectiveness"] == 0.0
+    assert clean["release_speed_mph"] == 97.5
+
+    explicit_rel = sanitize_delivery_for_bat({"velocity_mph": 91.0, "release_speed_mph": 99.0})
+    assert explicit_rel["release_speed_mph"] == 99.0
