@@ -172,6 +172,9 @@ def _base_receiver_id(
     if code == '1B':
         return 'P' if excluded == '1B' else '1B'
     if code == '3B':
+        for candidate in ('3B', 'SS', 'P'):
+            if candidate != excluded:
+                return candidate
         return '3B'
     if code == '2B':
         best = '2B'
@@ -186,6 +189,9 @@ def _base_receiver_id(
                 best = candidate
         return best
     if code == 'HOME':
+        for candidate in ('C', 'P'):
+            if candidate != excluded:
+                return candidate
         return 'C'
     return '1B'
 
@@ -1625,32 +1631,51 @@ class _PlaySimulator:
             tb = str(throw.get('target_base') or '').upper()
             if tb in BASE_CODES and not throw.get('is_cutoff'):
                 active_bases.add(tb)
-        all_cover_targets = {
-            '1B': {
+        busy_fielders = {pursuer_id}
+        if cutoff_id is not None:
+            busy_fielders.add(cutoff_id)
+        assigned_covers: set[str] = set()
+
+        def _pick_cover(candidates: Tuple[str, ...], fallback: str) -> str:
+            for candidate in candidates:
+                if candidate not in busy_fielders and candidate not in assigned_covers:
+                    return candidate
+            for candidate in candidates:
+                if candidate not in busy_fielders:
+                    return candidate
+            return fallback
+
+        covers_payload: Dict[str, Dict[str, Any]] = {}
+        if '1B' in active_bases:
+            assigned_covers.add(first_cover)
+            covers_payload['1B'] = {
                 'fielder_id': first_cover,
                 'target': [round(BASE_COORDINATES['1B'][0], 1), round(BASE_COORDINATES['1B'][1], 1)],
-            },
-            '2B': {
+            }
+        if '2B' in active_bases:
+            assigned_covers.add(second_cover)
+            covers_payload['2B'] = {
                 'fielder_id': second_cover,
                 'target': [round(BASE_COORDINATES['2B'][0], 1), round(BASE_COORDINATES['2B'][1], 1)],
-            },
-            '3B': {
-                'fielder_id': '3B',
+            }
+        if '3B' in active_bases:
+            third_cover = _pick_cover(('3B', 'SS', 'P'), '3B')
+            assigned_covers.add(third_cover)
+            covers_payload['3B'] = {
+                'fielder_id': third_cover,
                 'target': [round(BASE_COORDINATES['3B'][0], 1), round(BASE_COORDINATES['3B'][1], 1)],
-            },
-            'HOME': {
-                'fielder_id': 'C',
+            }
+        if 'HOME' in active_bases:
+            home_cover = _pick_cover(('C', 'P'), 'C')
+            assigned_covers.add(home_cover)
+            covers_payload['HOME'] = {
+                'fielder_id': home_cover,
                 'target': [round(BASE_COORDINATES['HOME'][0], 1), round(BASE_COORDINATES['HOME'][1], 1)],
-            },
-        }
+            }
         fielding_roles: Dict[str, Any] = {
             'pursuer': pursuer_id,
             'cutoff': cutoff_payload,
-            'covers': {
-                base: entry
-                for base, entry in all_cover_targets.items()
-                if base in active_bases
-            },
+            'covers': covers_payload,
         }
 
         legacy_source = None

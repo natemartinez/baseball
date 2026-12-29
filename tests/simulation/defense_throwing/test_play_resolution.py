@@ -574,3 +574,106 @@ def test_1b_grounder_throws_to_pitcher_when_far_and_forwards_unassisted_when_clo
     assert 'HOME' in sf_covers
     assert '3B' not in sf_covers
     assert '2B' not in sf_covers
+
+
+def test_3b_and_home_covers_swap_when_3b_or_catcher_is_pursuer():
+    from backend.engine.game_engine.physics.play_resolution import _PlaySimulator
+
+    defense = ActiveDefense.default()
+
+    assert _base_receiver_id('3B', (-60.0, 90.0), defense, exclude_id='3B') == 'SS'
+    assert _base_receiver_id('HOME', (0.0, 15.0), defense, exclude_id='C') == 'P'
+
+    # 3B fields a ball with active 3B base (no 2B active) -> SS covers 3B
+    intercept_3b = SimpleNamespace(
+        fielded=True,
+        fielder_id='3B',
+        fielding_type='LINE_DRIVE_STOP',
+        s_intercept=math.hypot(-55.0, 90.0),
+        t_intercept=0.8,
+        intercept_x=-55.0,
+        intercept_y=90.0,
+        intercept_z=0.0,
+    )
+    sim_3b = _PlaySimulator(
+        ball_flight={'t_hang': 0.5},
+        intercept=intercept_3b,
+        defense=defense,
+        bases={'second': {'id': 'r2', 'name': 'R2', 'speed': 70}},
+        runners=None,
+        batter_runner=None,
+        batter_speed=60.0,
+        outs=0,
+        inning=1,
+        score_diff=0,
+        batting_aggression=0.5,
+        launch_angle_deg=10.0,
+        exit_velocity_mph=85.0,
+        is_caught_fly=False,
+    )
+    out_3b = sim_3b._run()
+    covers_3b = out_3b['fielding_roles']['covers']
+    assert covers_3b['3B']['fielder_id'] == 'SS'
+    assert covers_3b['1B']['fielder_id'] == '1B'
+
+    # 3B fields a ball with 1B & 2B occupied (SS covers 2B) -> P covers 3B (no double-book)
+    sim_3b_loaded = _PlaySimulator(
+        ball_flight={'t_hang': 0.2},
+        intercept=intercept_3b,
+        defense=defense,
+        bases={
+            'first': {'id': 'r1', 'name': 'R1', 'speed': 70},
+            'second': {'id': 'r2', 'name': 'R2', 'speed': 70},
+        },
+        runners=None,
+        batter_runner=None,
+        batter_speed=60.0,
+        outs=0,
+        inning=1,
+        score_diff=0,
+        batting_aggression=0.5,
+        launch_angle_deg=-3.0,
+        exit_velocity_mph=85.0,
+        is_caught_fly=False,
+    )
+    out_3b_loaded = sim_3b_loaded._run()
+    covers_3b_loaded = out_3b_loaded['fielding_roles']['covers']
+    assert covers_3b_loaded['3B']['fielder_id'] != '3B'
+    assigned_3b = [v['fielder_id'] for v in covers_3b_loaded.values()]
+    assert len(assigned_3b) == len(set(assigned_3b))
+
+    # C fields a bases-loaded grounder with active HOME base -> P covers HOME
+    intercept_c = SimpleNamespace(
+        fielded=True,
+        fielder_id='C',
+        fielding_type='GROUND_SCOOP',
+        s_intercept=math.hypot(5.0, 18.0),
+        t_intercept=0.6,
+        intercept_x=5.0,
+        intercept_y=18.0,
+        intercept_z=0.0,
+    )
+    sim_c = _PlaySimulator(
+        ball_flight={'t_hang': 0.2},
+        intercept=intercept_c,
+        defense=defense,
+        bases={
+            'first': {'id': 'r1', 'name': 'R1', 'speed': 70},
+            'second': {'id': 'r2', 'name': 'R2', 'speed': 70},
+            'third': {'id': 'r3', 'name': 'R3', 'speed': 70},
+        },
+        runners=None,
+        batter_runner=None,
+        batter_speed=60.0,
+        outs=0,
+        inning=1,
+        score_diff=0,
+        batting_aggression=0.5,
+        launch_angle_deg=-5.0,
+        exit_velocity_mph=75.0,
+        is_caught_fly=False,
+    )
+    out_c = sim_c._run()
+    covers_c = out_c['fielding_roles']['covers']
+    assert covers_c['HOME']['fielder_id'] == 'P'
+    assert covers_c['1B']['fielder_id'] == '1B'
