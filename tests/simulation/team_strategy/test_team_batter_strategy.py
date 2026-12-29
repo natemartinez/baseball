@@ -1,6 +1,6 @@
 import random
 
-from backend.engine.batting_engine.swing_decision.strategy import BatterStrategy
+from backend.engine.ai.batting.swing_decision.strategy import BatterStrategy
 from backend.engine.game_engine.game_logic.game_flow import GameFlowState, ManagerOverrides
 from backend.engine.models.team_strategy import (
     TeamAnalyticsProfile,
@@ -145,7 +145,7 @@ def test_orchestrator_wires_team_strategy_flow_and_manager_override():
 
 
 def test_invalid_override_batter_approach_falls_back_without_rng_drift():
-    from backend.engine.game_engine.orchestration.controllers import AIBatterController
+    from backend.engine.ai.batting import AIBatterController
 
     delivery = {"realized_zone_cat": "SHADOW", "is_strike": False, "nominal_zone": "lower-away", "velocity_mph": 92.0}
     ratings = BatterStrategy({"vision": 68.0, "power": 72.0}).ratings

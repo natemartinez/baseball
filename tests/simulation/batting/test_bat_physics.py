@@ -235,7 +235,7 @@ def test_standalone_import_of_bat_and_cpu_swing_planner_has_no_cycle():
         [
             sys.executable,
             "-c",
-            "from backend.engine.batting_engine.bat import Bat; from backend.engine.batting_engine import CpuSwingPlanner",
+            "from backend.engine.batting_engine.bat import Bat; from backend.engine.ai.batting import CpuSwingPlanner",
         ],
         capture_output=True,
         text=True,

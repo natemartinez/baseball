@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 
-from backend.engine.batting_engine.swing_decision import (
+from backend.engine.ai.batting.swing_decision import (
     BatterStrategy,
     SwingEvaluation,
     MODEL_CONFIG,

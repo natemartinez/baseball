@@ -14,7 +14,7 @@ import pytest
 
 
 from backend.database.db import get_player
-from backend.engine.batting_engine.batter_strategy import (
+from backend.engine.ai.batting.swing_decision import (
     MODEL_CONFIG,
     BatterStrategy,
 )

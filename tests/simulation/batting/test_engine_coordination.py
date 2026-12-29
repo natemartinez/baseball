@@ -1,7 +1,8 @@
+import subprocess
 import sys
-from pathlib import Path
 
-
+from backend.engine.ai.batting import BatterStrategy, CpuSwingPlanner
+import backend.engine.ai.batting.swing_decision as sd
 from backend.engine.batting_engine import (
     Bat,
     BatContactResult,
@@ -9,14 +10,12 @@ from backend.engine.batting_engine import (
     BattingEngine,
     BatterActivity,
     BatterInstanceManager,
-    CpuSwingPlanner,
     InGameBatterRatings,
-    BatterStrategy,
     SwingInput,
 )
 import backend.engine.batting_engine.batter_info as bi
-import backend.engine.batting_engine.swing_decision as sd
 import backend.engine.batting_engine.contact as ct
+
 
 def test_engine_coordination_and_subpackage_alignment():
     assert bi.BatterInstanceManager is BatterInstanceManager
@@ -30,4 +29,18 @@ def test_engine_coordination_and_subpackage_alignment():
     assert CpuSwingPlanner is not None
     assert BattingEngine is not None
     assert BatterActivity is not None
+
+
+def test_batting_engine_does_not_eagerly_import_ai_package():
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import backend.engine.batting_engine; assert 'backend.engine.ai' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
 

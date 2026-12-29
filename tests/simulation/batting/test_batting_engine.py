@@ -16,13 +16,12 @@ import sys
 
 from backend.api.app import create_app
 from backend.database.db import get_player
+from backend.engine.ai.batting import BatterStrategy, CpuSwingPlanner
 from backend.engine.batting_engine import (
     Bat,
     BattingEngine,
     BatterActivity,
     BatterInstanceManager,
-    BatterStrategy,
-    CpuSwingPlanner,
     DEFAULT_BATTER_ZONES,
     InGameBatterRatings,
     SwingInput,

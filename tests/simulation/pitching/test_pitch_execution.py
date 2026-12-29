@@ -390,7 +390,7 @@ def test_gameday_packet_release_matches_lhp_hand():
 # --- Pitch Shape Separation ---
 import random
 
-from backend.engine.batting_engine.ai_swing import CpuSwingPlanner
+from backend.engine.ai.batting import CpuSwingPlanner
 from backend.engine.batting_engine.bat import Bat
 from backend.engine.batting_engine.batters import InGameBatterRatings
 from backend.engine.pitching_engine.pitch_execution.pitch_shape import (
