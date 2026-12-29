@@ -360,11 +360,13 @@ function resolveDefensiveRoles(
 
   const covers = new Map<string, ResolvedCoverInfo>();
   const coveredBases = new Set<string>();
+  const requestedBases = new Set<string>();
   const explicitCovers = fieldingRoles?.covers;
 
   if (explicitCovers) {
     for (const [rawBase, assignment] of Object.entries(explicitCovers)) {
       const base = rawBase.toUpperCase();
+      requestedBases.add(base);
       const fid = String(assignment?.fielder_id ?? '').toUpperCase();
       if (!fid || fid === activeId || fid === cutoff?.fielderId || covers.has(fid)) {
         continue;
@@ -387,13 +389,15 @@ function resolveDefensiveRoles(
     }
   }
 
+  const shouldFillBase = (base: string) => !explicitCovers || requestedBases.has(base);
+
   if (activeTargetStatcast) {
     const targetX = activeTargetStatcast[0];
     const targetY = activeTargetStatcast[1];
     const isFirstSideGrounder = Boolean(isGrounder) && targetX > 15.0 && targetY < 110.0;
 
     const assignDefaultCover = (base: string, candidateIds: readonly string[]) => {
-      if (coveredBases.has(base)) return;
+      if (coveredBases.has(base) || !shouldFillBase(base)) return;
       const baseTarget = BASE_COORDS_STATCAST[base];
       if (!baseTarget) return;
       for (const candidate of candidateIds) {
@@ -1294,6 +1298,56 @@ export function computeAllFielderPositions(
     });
   }
 
+  // Deterministic lightweight XZ separation so two fielders never overlap/clip
+  if (activeTargetStatcast) {
+    applyFielderSeparation(result, activeId, cutoff?.fielderId ?? null, covers);
+  }
+
   return result;
+}
+
+const DEFAULT_MIN_FIELDER_SEPARATION_FT = 3.0;
+
+function applyFielderSeparation(
+  states: Map<string, FielderRenderState>,
+  activeId: string | null,
+  cutoffId: string | null,
+  covers: Map<string, ResolvedCoverInfo>,
+  minSeparationFt: number = DEFAULT_MIN_FIELDER_SEPARATION_FT,
+): void {
+  const priorityOf = (id: string): number => {
+    if (id === activeId) return 0;
+    if (id === cutoffId) return 1;
+    if (covers.has(id)) return 2;
+    return 3;
+  };
+  const entries = Array.from(states.values()).sort((a, b) => {
+    const pDiff = priorityOf(a.id) - priorityOf(b.id);
+    return pDiff !== 0 ? pDiff : a.id.localeCompare(b.id);
+  });
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const a = entries[i];
+    const pA = priorityOf(a.id);
+    for (let j = i + 1; j < entries.length; j += 1) {
+      const b = entries[j];
+      const pB = priorityOf(b.id);
+      const dx = b.scenePos[0] - a.scenePos[0];
+      const dz = b.scenePos[2] - a.scenePos[2];
+      const dist = Math.hypot(dx, dz);
+      if (dist >= minSeparationFt) continue;
+
+      const overlap = minSeparationFt - dist;
+      const ux = dist > 1e-4 ? dx / dist : 1.0;
+      const uz = dist > 1e-4 ? dz / dist : 0.0;
+      if (pA < pB) {
+        b.scenePos = [b.scenePos[0] + ux * overlap, b.scenePos[1], b.scenePos[2] + uz * overlap];
+      } else {
+        const half = overlap * 0.5;
+        a.scenePos = [a.scenePos[0] - ux * half, a.scenePos[1], a.scenePos[2] - uz * half];
+        b.scenePos = [b.scenePos[0] + ux * half, b.scenePos[1], b.scenePos[2] + uz * half];
+      }
+    }
+  }
 }
 

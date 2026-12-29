@@ -1178,7 +1178,7 @@ describe('Fielder Pursuit Kinematics', () => {
     );
   });
 
-  it('merges default base covers when fieldingRoles.covers is partial or skips a double-booked fielder', () => {
+  it('replaces double-booked explicit base covers but does not auto-cover omitted bases when fieldingRoles is present', () => {
     const partial = computeAllFielderPositions({
       activeFielderId: 'RF',
       activeStartStatcast: [122.0, 268.0],
@@ -1191,19 +1191,19 @@ describe('Fielder Pursuit Kinematics', () => {
         pursuer: 'RF',
         cutoff: { fielder_id: '2B', target: [62.0, 165.0], intended_base: '3B' },
         covers: {
-          // Intentionally double-booked onto pursuer RF (should be skipped and filled with default 1B)
+          // Intentionally double-booked onto pursuer RF (should be replaced with default 1B)
           '1B': { fielder_id: 'RF', target: [63.64, 63.64] },
-          // Intentionally omit 2B, 3B, HOME so defaults must fill them
+          // Intentionally omit 2B, 3B, HOME (no runner heading there -> must NOT sprint to those bags)
         },
       },
     });
     const distTo = (s: { scenePos: [number, number, number] }, x: number, y: number) =>
       Math.hypot(s.scenePos[0] - x, -s.scenePos[2] - y);
 
-    assert.ok(distTo(partial.get('1B')!, 63.64, 63.64) < 0.2, 'Expected default 1B cover filled after skipping pursuer');
-    assert.ok(distTo(partial.get('SS')!, 0.0, 127.28) < 0.2, 'Expected default SS cover at 2B bag when omitted');
-    assert.ok(distTo(partial.get('3B')!, -63.64, 63.64) < 0.2, 'Expected default 3B cover at 3B bag when omitted');
-    assert.ok(distTo(partial.get('C')!, 0.0, 0.0) < 0.2, 'Expected default C cover at HOME when omitted');
+    assert.ok(distTo(partial.get('1B')!, 63.64, 63.64) < 0.2, 'Expected replacement 1B cover filled after skipping pursuer');
+    assert.ok(distTo(partial.get('SS')!, -45.0, 115.0) <= 2.5, 'Expected SS not to sprint to omitted 2B bag');
+    assert.ok(distTo(partial.get('3B')!, -60.5, 78.1) <= 2.5, 'Expected 3B not to sprint to omitted 3B bag');
+    assert.ok(distTo(partial.get('C')!, 0.0, -2.5) <= 2.5, 'Expected C not to sprint to omitted HOME');
   });
 
   it('keeps 1B from chasing into 2B fielding spot when P covers 1B on a 1B-side grounder', () => {
@@ -1377,6 +1377,33 @@ describe('Fielder Pursuit Kinematics', () => {
       distToCutoff < 1.0 && distToBag > 50.0,
       `Expected 2B at cutoff [72, 195], got (${cutoff.scenePos[0].toFixed(2)}, ${(-cutoff.scenePos[2]).toFixed(2)})`,
     );
+  });
+
+  it('prevents non-primary fielders from overlapping/colliding with primary pursuer or covering teammates', () => {
+    const states = computeAllFielderPositions({
+      activeFielderId: '1B',
+      activeStartStatcast: [63.3, 81.0],
+      activeTargetStatcast: [63.64, 63.64, 0.0],
+      elapsedTime: 5.0,
+      totalDuration: 1.0,
+      isFielded: true,
+      isGrounder: true,
+      fieldingRoles: {
+        pursuer: '1B',
+        cutoff: null,
+        covers: {
+          '1B': { fielder_id: 'P', target: [63.64, 63.64] },
+        },
+      },
+    });
+    const first = states.get('1B')!;
+    const pitcher = states.get('P')!;
+    const sep = Math.hypot(
+      first.scenePos[0] - pitcher.scenePos[0],
+      first.scenePos[2] - pitcher.scenePos[2],
+    );
+    assert.ok(Math.hypot(first.scenePos[0] - 63.64, -first.scenePos[2] - 63.64) < 0.05);
+    assert.ok(sep >= 2.99, `Expected >= 3.0 ft separation between 1B and P, got ${sep.toFixed(3)}`);
   });
 });
 

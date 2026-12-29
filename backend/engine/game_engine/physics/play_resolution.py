@@ -170,7 +170,7 @@ def _base_receiver_id(
     code = str(base or '1B').upper()
     excluded = str(exclude_id or '').upper() if exclude_id is not None else ''
     if code == '1B':
-        return '1B'
+        return 'P' if excluded == '1B' else '1B'
     if code == '3B':
         return '3B'
     if code == '2B':
@@ -243,8 +243,6 @@ def _cutoff_receiver(
         return None
     if target_code == 'HOME':
         cutoff_id = 'SS' if hx <= 25.0 else '1B'
-    elif target_code == '3B':
-        cutoff_id = 'SS'
     else:
         cutoff_id = 'SS' if hx <= 0.0 else '2B'
     dist_from_target = min(dist_total * 0.55, 120.0 if target_code == 'HOME' else 85.0)
@@ -371,6 +369,7 @@ def _build_segment(
         'error_type': evaluated.error_type,
         'samples': samples,
         'is_cutoff': bool(is_cutoff),
+        'is_unassisted': bool(evaluated.is_unassisted),
         'out_attempt': bool(out_attempt),
     }
 
@@ -474,6 +473,7 @@ class _PlaySimulator:
             bases, runners, batter_runner, batter_speed
         )
         self.first_occupied = bases_map.get('first') is not None
+        self.targeted_bases: set[str] = set()
 
         self.runners: List[_RunnerState] = []
         for field_name, start_base in (('third', '3B'), ('second', '2B'), ('first', '1B')):
@@ -563,6 +563,8 @@ class _PlaySimulator:
     ) -> None:
         runner.status = 'RUNNING'
         runner.target_base = target_base
+        if target_base in BASE_CODES:
+            self.targeted_bases.add(target_base)
         runner.leg_start_time = round(max(0.0, float(start_time)), 3)
         runner.arrival_time = round(
             max(0.0, float(start_time) + max(0.05, float(duration))), 3
@@ -601,11 +603,18 @@ class _PlaySimulator:
             float(holder.get('z', 0.0)),
         )
         thrower_id = str(holder.get('fielder_id') or '').upper()
-        receiver_id, receiver_base, target_coords = _receiver_target(
-            base_code, holder_xy, self.defense, exclude_id=thrower_id
-        )
-        target_x, target_y, _ = target_coords
-        dist = math.hypot(target_x - holder_xy[0], target_y - holder_xy[1])
+        base_coords = _base_coords(base_code)
+        dist = math.hypot(base_coords[0] - holder_xy[0], base_coords[1] - holder_xy[1])
+        if thrower_id == '1B' and base_code == '1B' and dist <= 12.0:
+            receiver_id, receiver_base, target_coords = '1B', '1B', base_coords
+        elif base_code == '1B' and self.intercept_fielder_id == '1B':
+            receiver_id, receiver_base, target_coords = 'P', '1B', base_coords
+        else:
+            receiver_id, receiver_base, target_coords = _receiver_target(
+                base_code, holder_xy, self.defense, exclude_id=thrower_id
+            )
+            target_x, target_y, _ = target_coords
+            dist = math.hypot(target_x - holder_xy[0], target_y - holder_xy[1])
 
         if thrower_id not in ELIGIBLE_RECEIVER_SET and dist > RELAY_THRESHOLD_FT:
             cutoff = _cutoff_receiver(holder_xy, base_code, self.defense)
@@ -831,7 +840,10 @@ class _PlaySimulator:
             if candidates:
                 candidates.sort(key=lambda item: (item[0], item[1], item[2]))
                 _, _, _, runner, seg, total, base = candidates[0]
-                direct_to_target = str(seg.get('target_base') or '').upper() == base
+                direct_to_target = (
+                    (not seg.get('is_cutoff'))
+                    and str(seg.get('target_base') or '').upper() == base
+                )
                 if direct_to_target:
                     self._attach_runner_meta(seg, runner)
                     self._schedule_throw(seg, now, target_runner=runner)
@@ -840,20 +852,22 @@ class _PlaySimulator:
                 return
 
             if holder.get('fielder_id') not in ELIGIBLE_RECEIVER_SET:
-                receiver_id, target_base, coords, used_cutoff = _return_target_plan(
-                    holder_xy, self.defense
+                lead_pool = unprotected if unprotected else running
+                lead_runner = min(
+                    lead_pool,
+                    key=lambda r: (
+                        -BASE_INDEX.get(str(r.target_base), 0),
+                        float(r.arrival_time or 0.0),
+                        r.key,
+                    ),
                 )
-                seg = _build_segment(
-                    str(holder.get('fielder_id') or 'CF'),
-                    (float(holder.get('x', 0.0)), float(holder.get('y', 0.0)), float(holder.get('z', 0.0))),
+                lead_base = str(lead_runner.target_base)
+                seg, _ = self._plan_throw_to_base(
+                    holder,
+                    lead_base,
                     base_time,
-                    receiver_id,
-                    target_base,
-                    coords,
-                    self.defense,
-                    self.fielding_type,
-                    is_cutoff=used_cutoff,
                     out_attempt=False,
+                    runner=None,
                 )
                 self._schedule_throw(seg, now, target_runner=None)
                 return
@@ -876,7 +890,10 @@ class _PlaySimulator:
                 out_attempt=True,
                 runner=runner,
             )
-            direct_to_target = str(seg.get('target_base') or '').upper() == base
+            direct_to_target = (
+                (not seg.get('is_cutoff'))
+                and str(seg.get('target_base') or '').upper() == base
+            )
             if direct_to_target:
                 self._attach_runner_meta(seg, runner)
                 self._schedule_throw(seg, now, target_runner=runner)
@@ -1114,7 +1131,7 @@ class _PlaySimulator:
             return
 
         target_base = str(seg.get('target_base') or '').upper()
-        if seg.get('out_attempt'):
+        if seg.get('out_attempt') and not seg.get('is_cutoff'):
             runner = self._find_runner(seg.get('_target_runner_key'))
             if (
                 runner is not None
@@ -1569,6 +1586,8 @@ class _PlaySimulator:
                 cleaned.pop('error_type', None)
             if not cleaned.get('is_cutoff'):
                 cleaned.pop('is_cutoff', None)
+            if not cleaned.get('is_unassisted'):
+                cleaned.pop('is_unassisted', None)
             cleaned.pop('is_close_play', None)
             throws_out.append(cleaned)
 
@@ -1601,26 +1620,36 @@ class _PlaySimulator:
             self.defense,
             exclude_id=second_exclude,
         )
+        active_bases = set(self.targeted_bases)
+        for throw in self.throws:
+            tb = str(throw.get('target_base') or '').upper()
+            if tb in BASE_CODES and not throw.get('is_cutoff'):
+                active_bases.add(tb)
+        all_cover_targets = {
+            '1B': {
+                'fielder_id': first_cover,
+                'target': [round(BASE_COORDINATES['1B'][0], 1), round(BASE_COORDINATES['1B'][1], 1)],
+            },
+            '2B': {
+                'fielder_id': second_cover,
+                'target': [round(BASE_COORDINATES['2B'][0], 1), round(BASE_COORDINATES['2B'][1], 1)],
+            },
+            '3B': {
+                'fielder_id': '3B',
+                'target': [round(BASE_COORDINATES['3B'][0], 1), round(BASE_COORDINATES['3B'][1], 1)],
+            },
+            'HOME': {
+                'fielder_id': 'C',
+                'target': [round(BASE_COORDINATES['HOME'][0], 1), round(BASE_COORDINATES['HOME'][1], 1)],
+            },
+        }
         fielding_roles: Dict[str, Any] = {
             'pursuer': pursuer_id,
             'cutoff': cutoff_payload,
             'covers': {
-                '1B': {
-                    'fielder_id': first_cover,
-                    'target': [round(BASE_COORDINATES['1B'][0], 1), round(BASE_COORDINATES['1B'][1], 1)],
-                },
-                '2B': {
-                    'fielder_id': second_cover,
-                    'target': [round(BASE_COORDINATES['2B'][0], 1), round(BASE_COORDINATES['2B'][1], 1)],
-                },
-                '3B': {
-                    'fielder_id': '3B',
-                    'target': [round(BASE_COORDINATES['3B'][0], 1), round(BASE_COORDINATES['3B'][1], 1)],
-                },
-                'HOME': {
-                    'fielder_id': 'C',
-                    'target': [round(BASE_COORDINATES['HOME'][0], 1), round(BASE_COORDINATES['HOME'][1], 1)],
-                },
+                base: entry
+                for base, entry in all_cover_targets.items()
+                if base in active_bases
             },
         }
 

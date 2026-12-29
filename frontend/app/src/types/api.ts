@@ -522,6 +522,7 @@ export interface ThrowTelemetry {
   is_error?: boolean;
   error_type?: string | null;
   is_cutoff?: boolean;
+  is_unassisted?: boolean;
   out_attempt?: boolean;
   runner_id?: number | string | null;
   runner_arrival_time_s?: number | null;

@@ -191,12 +191,15 @@ def test_relay_threshold_and_cutoff_receiver_rules():
     assert cid_r == '1B'
     assert math.hypot(cxyz_r[0], cxyz_r[1]) == pytest.approx(120.0, abs=0.2)
 
-    # 3B: always SS; cap at 85 ft from 3B
-    cid_3b, base_3b, cxyz_3b = _cutoff_receiver((144.0, 240.0), '3B', defense)
-    assert cid_3b == 'SS'
+    # 3B: SS if hx <= 0 (LF/left-CF), 2B if hx > 0 (RF/right-CF); cap at 85 ft from 3B
+    cid_3b_r, base_3b, cxyz_3b = _cutoff_receiver((144.0, 240.0), '3B', defense)
+    assert cid_3b_r == '2B'
     assert base_3b == '3B'
     tx3, ty3, _ = BASE_COORDINATES['3B']
     assert math.hypot(cxyz_3b[0] - tx3, cxyz_3b[1] - ty3) == pytest.approx(85.0, abs=0.2)
+
+    cid_3b_l, _, _ = _cutoff_receiver((-144.0, 240.0), '3B', defense)
+    assert cid_3b_l == 'SS'
 
     # 2B: x <= 0 -> SS, x > 0 -> 2B; cap at 85 ft from 2B
     cid_2b_l, _, cxyz_2b_l = _cutoff_receiver((0.0, 335.0), '2B', defense)
@@ -239,6 +242,7 @@ def test_rf_single_runner_on_first_uses_aligned_cutoff_and_skips_throw_times_s()
     )
     first_throw = sim['throws'][0]
     assert first_throw['is_cutoff'] is True
+    assert first_throw['target_base'] == '2B'
     assert first_throw['receiver_id'] == '2B'
     tp = first_throw['target_point']
     assert tp is not None and len(tp) == 3
@@ -257,14 +261,14 @@ def test_rf_single_runner_on_first_uses_aligned_cutoff_and_skips_throw_times_s()
     roles = sim['fielding_roles']
     assert roles['pursuer'] == 'RF'
     assert roles['cutoff'] == {
-        'fielder_id': '2B',
+        'fielder_id': '2B' if target_base == '2B' else ('SS' if target_base in ('3B', 'HOME') else '2B'),
         'target': [tp[0], tp[1]],
         'intended_base': target_base,
     }
-    assert roles['covers']['2B']['fielder_id'] == 'SS'
     assert roles['covers']['1B']['fielder_id'] == '1B'
-    assert roles['covers']['3B']['fielder_id'] == '3B'
-    assert roles['covers']['HOME']['fielder_id'] == 'C'
+    assert roles['covers']['2B']['fielder_id'] == ('2B' if roles['cutoff']['fielder_id'] == 'SS' else 'SS')
+    assert '3B' not in roles['covers']
+    assert 'HOME' not in roles['covers']
 
 
 def test_ss_grounder_double_play_never_throws_to_self():
@@ -408,3 +412,165 @@ def test_batted_ball_trace_with_fielding_roles_stays_under_budget():
         trace = res['batted_ball']
         assert 'fielding_roles' in trace
         assert len(json.dumps(trace)) < TRACE_JSON_BUDGET_BYTES
+
+
+def test_cutoff_throw_never_records_premature_out_at_cutoff_spot():
+    from backend.engine.game_engine.physics.play_resolution import _PlaySimulator
+
+    defense = ActiveDefense.default()
+    intercept = SimpleNamespace(
+        fielded=True,
+        fielder_id='RF',
+        fielding_type='ROUTINE_FLY_CATCH',
+        s_intercept=math.hypot(140.0, 260.0),
+        t_intercept=3.2,
+        intercept_x=140.0,
+        intercept_y=260.0,
+        intercept_z=5.0,
+    )
+    sim = _PlaySimulator(
+        ball_flight={'t_hang': 3.2},
+        intercept=intercept,
+        defense=defense,
+        bases={'third': {'id': 'r3', 'name': 'R3', 'speed': 55}},
+        runners=None,
+        batter_runner=None,
+        batter_speed=40.0,
+        outs=0,
+        inning=1,
+        score_diff=0,
+        batting_aggression=0.5,
+        launch_angle_deg=22.0,
+        exit_velocity_mph=95.0,
+        is_caught_fly=True,
+    )
+    r3 = next(r for r in sim.runners if r.role == 'BASE_RUNNER')
+    sim._schedule_leg(r3, 'HOME', start_time=3.2, duration=3.8, reason='tag_up', is_force=False, is_tag=True)
+    sim.possession = {'fielder_id': 'RF', 'x': 140.0, 'y': 260.0, 'z': 5.0, 'time': 3.2}
+    sim._defense_act(3.2)
+
+    assert len(sim.throws) == 1
+    seg1 = sim.throws[0]
+    assert seg1['is_cutoff'] is True
+    assert seg1['receiver_id'] == '1B'
+    assert seg1['target_base'] == 'HOME'
+    assert seg1['out_attempt'] is False
+
+    sim._handle_throw_arrive(seg1, seg1['ball_arrival_time_s'])
+    assert sim.outs_recorded == 0
+    assert r3.status == 'RUNNING'
+    assert r3.out_base is None
+
+
+def test_beaten_outfield_throw_routes_through_lead_runner_cutoff():
+    defense = ActiveDefense.default()
+
+    # CF sac fly (R3 tagging HOME): CF -> SS (HOME cutoff), not 2B
+    cf_sf = resolve_contact_outcome(
+        95.0, 32.0, 2.0, defense=defense,
+        base_runners={'third': {'id': 'r3', 'name': 'R3', 'speed': 75}}, outs=0,
+    )
+    t_cf = cf_sf['batted_ball']['throws'][0]
+    assert t_cf['is_cutoff'] is True
+    assert t_cf['target_base'] == 'HOME'
+    assert t_cf['receiver_id'] == 'SS'
+
+    # RF sac fly (R3 tagging HOME): RF -> 1B (HOME cutoff), not 2B
+    rf_sf = resolve_contact_outcome(
+        96.0, 30.0, 28.0, defense=defense,
+        base_runners={'third': {'id': 'r3', 'name': 'R3', 'speed': 85}}, outs=0,
+    )
+    t_rf = rf_sf['batted_ball']['throws'][0]
+    assert t_rf['is_cutoff'] is True
+    assert t_rf['target_base'] == 'HOME'
+    assert t_rf['receiver_id'] == '1B'
+
+    # RF single (R1 heading 3B): RF -> 2B (3B cutoff), SS covers 2B
+    rf_1b = resolve_contact_outcome(
+        96.0, 14.0, 30.0, defense=defense,
+        base_runners={'first': {'id': 'r1', 'name': 'R1', 'speed': 70}}, outs=0,
+    )
+    t_rf1 = rf_1b['batted_ball']['throws'][0]
+    assert t_rf1['is_cutoff'] is True
+    assert t_rf1['target_base'] == '3B'
+    assert t_rf1['receiver_id'] == '2B'
+    assert rf_1b['batted_ball']['fielding_roles']['covers']['2B']['fielder_id'] == 'SS'
+
+    # LF single (R1 holds at 2B, batter to 1B): LF -> SS cutoff, 2B covers 2B
+    lf_1b = resolve_contact_outcome(
+        96.0, 14.0, -30.0, defense=defense,
+        base_runners={'first': {'id': 'r1', 'name': 'R1', 'speed': 70}}, outs=0,
+    )
+    t_lf1 = lf_1b['batted_ball']['throws'][0]
+    assert t_lf1['is_cutoff'] is True
+    assert t_lf1['receiver_id'] == 'SS'
+    assert lf_1b['batted_ball']['fielding_roles']['covers']['2B']['fielder_id'] == '2B'
+
+
+def test_fielding_roles_covers_only_bases_with_runners_heading_there():
+    defense = ActiveDefense.default()
+
+    empty_fly = resolve_contact_outcome(95.0, 32.0, 0.0, defense=defense, outs=0)
+    empty_covers = empty_fly['batted_ball']['fielding_roles']['covers']
+    assert empty_covers == {}
+
+
+def test_1b_grounder_throws_to_pitcher_when_far_and_forwards_unassisted_when_close():
+    defense = ActiveDefense.default()
+
+    # > 12 ft from bag: 1B throws to P covering 1B (never 1B -> 1B)
+    far_1b = resolve_contact_outcome(88.0, -2.0, 32.0, defense=defense, outs=0)
+    t_far = far_1b['batted_ball']['throws'][0]
+    assert t_far['thrower_id'] == '1B'
+    assert t_far['target_base'] == '1B'
+    assert t_far['receiver_id'] == 'P'
+    assert not t_far.get('is_unassisted')
+    assert far_1b['batted_ball']['fielding_roles']['covers']['1B']['fielder_id'] == 'P'
+
+    # 1B-2B-1B DP: relay back to 1B also goes to P covering 1B
+    dp_1b = resolve_contact_outcome(
+        88.0, -2.0, 32.0, defense=defense,
+        base_runners={'first': {'id': 'r1', 'name': 'R1', 'speed': 70}}, outs=0,
+    )
+    throws_dp = dp_1b['batted_ball']['throws']
+    assert len(throws_dp) == 2
+    assert (throws_dp[0]['thrower_id'], throws_dp[0]['receiver_id'], throws_dp[0]['target_base']) == ('1B', '2B', '2B')
+    assert (throws_dp[1]['thrower_id'], throws_dp[1]['receiver_id'], throws_dp[1]['target_base']) == ('2B', 'P', '1B')
+
+    # <= 12 ft from bag: true unassisted 1B step forwards is_unassisted=True
+    close_intercept = SimpleNamespace(
+        fielded=True,
+        fielder_id='1B',
+        fielding_type='GROUND_SCOOP',
+        s_intercept=math.hypot(60.0, 70.0),
+        t_intercept=0.8,
+        intercept_x=60.0,
+        intercept_y=70.0,
+        intercept_z=0.0,
+    )
+    sim_unassisted = simulate_play(
+        ball_flight={'t_hang': 0.2},
+        intercept=close_intercept,
+        spray_deg=40.6,
+        defense=defense,
+        runners=(False, False, False),
+        batter_speed=70.0,
+        outs=0,
+        launch_angle_deg=-2.0,
+        exit_velocity_mph=85.0,
+        is_caught_fly=False,
+    )
+    t_un = sim_unassisted['throws'][0]
+    assert t_un['thrower_id'] == '1B'
+    assert t_un['receiver_id'] == '1B'
+    assert t_un['target_base'] == '1B'
+    assert t_un['is_unassisted'] is True
+
+    cf_sf = resolve_contact_outcome(
+        95.0, 32.0, 2.0, defense=defense,
+        base_runners={'third': {'id': 'r3', 'name': 'R3', 'speed': 75}}, outs=0,
+    )
+    sf_covers = cf_sf['batted_ball']['fielding_roles']['covers']
+    assert 'HOME' in sf_covers
+    assert '3B' not in sf_covers
+    assert '2B' not in sf_covers
