@@ -3,6 +3,7 @@ import { View, Text, Modal, TouchableOpacity, ScrollView, StyleSheet } from 'rea
 import { useGameStore } from '../../store/gameStore';
 import { StrategyDeciderWidget } from '../hud/StrategyDeciderWidget';
 import { StrikeZoneGridWidget } from '../hud/StrikeZoneGridWidget';
+import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
 import { getZoneNominalTarget } from '../../services/gamedayMath';
 import { Colors } from '../../theme/colors';
 
@@ -38,6 +39,10 @@ export function StrategyPanel({ embedded = false, onClose }: StrategyPanelProps)
   const selectedPitchItem = useMemo(
     () => currentPitcher?.arsenal?.find((p) => p.name === selectedPitchName) ?? null,
     [currentPitcher?.arsenal, selectedPitchName],
+  );
+  const selectedPitchAnimation = useMemo(
+    () => resolvePitchAnimation(selectedPitchItem),
+    [selectedPitchItem],
   );
   const commandRating = selectedPitchItem?.control_rating ?? currentPitcher?.control ?? 82;
   const defaultGlove = getZoneNominalTarget(selectedTargetZone || 'heart');
@@ -82,6 +87,7 @@ export function StrategyPanel({ embedded = false, onClose }: StrategyPanelProps)
             onSetGloveTarget={setGloveTarget}
             variant="selector"
             showPitchRadius={pitchRadiusVisible}
+            selectedPitchAnimation={selectedPitchAnimation}
           />
         )}
 

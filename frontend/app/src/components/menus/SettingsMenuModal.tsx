@@ -58,6 +58,9 @@ export function SettingsMenuModal() {
     swapLineup,
     swapRotation,
     isPitching,
+    pitchPhase,
+    gameState,
+    setBaserunningControl,
     battingDrill,
     setBattingDrillOpen,
   } = useGameStore();
@@ -228,6 +231,47 @@ export function SettingsMenuModal() {
             showsVerticalScrollIndicator={false}
             nestedScrollEnabled
           >
+            <View style={styles.runnerControlSection}>
+              <Text style={styles.runnerControlTitle}>BASERUNNING CONTROL</Text>
+              {(['home', 'away'] as const).map((team) => {
+                const currentMode = gameState?.baserunning_control?.[team] ?? 'AUTO';
+                const disabled = isPitching || pitchPhase !== 'IDLE';
+                return (
+                  <View key={team} style={styles.runnerControlRow}>
+                    <Text style={styles.runnerControlTeam}>{team.toUpperCase()}</Text>
+                    <View style={styles.runnerControlOptions}>
+                      {(['AUTO', 'MANUAL'] as const).map((mode) => {
+                        const active = currentMode === mode;
+                        return (
+                          <TouchableOpacity
+                            key={mode}
+                            onPress={() => void setBaserunningControl(team, mode)}
+                            disabled={disabled}
+                            activeOpacity={0.75}
+                            style={[
+                              styles.runnerControlOption,
+                              active && styles.runnerControlOptionActive,
+                              disabled && styles.treeRowDisabled,
+                            ]}
+                            accessibilityLabel={`${team} baserunning ${mode.toLowerCase()}`}
+                          >
+                            <Text
+                              style={[
+                                styles.runnerControlOptionText,
+                                active && styles.runnerControlOptionTextActive,
+                              ]}
+                            >
+                              {mode}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+
             {SETTINGS_MENU_GROUPS.map((group) => {
               const accent = ACCENT_BY_KEY[group.accentKey];
               const children = groupChildren(group);
@@ -472,5 +516,53 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: Colors.textSecondary,
     letterSpacing: 0.4,
+  },
+  runnerControlSection: {
+    marginBottom: 12,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.borderPrimary,
+    backgroundColor: Colors.bgCard,
+    gap: 8,
+  },
+  runnerControlTitle: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.cyan,
+    letterSpacing: 0.6,
+  },
+  runnerControlRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  runnerControlTeam: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+  },
+  runnerControlOptions: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  runnerControlOption: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: Colors.borderSecondary,
+  },
+  runnerControlOptionActive: {
+    borderColor: Colors.cyan,
+    backgroundColor: Colors.cyan,
+  },
+  runnerControlOptionText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: Colors.textSecondary,
+  },
+  runnerControlOptionTextActive: {
+    color: Colors.bgDeep,
   },
 });

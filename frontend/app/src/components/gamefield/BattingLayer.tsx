@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useRef } from 'react';
+import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 
 import type { BattingLayerProps } from './types';
+import type { PlayerRigHandle } from './BatterModel';
+import type { PlayerActorRole } from './playerActorModel';
+import type { TeamUniform } from './teamUniforms';
 import type { SwingInputPayload } from '../../types/api';
 import {
   CHARGE_MS,
@@ -12,7 +16,7 @@ import {
   computeHumanTimingOffsetMs,
   type Vec3,
 } from './battingMath';
-import { BatterModel, type BatterModelHandle } from './BatterModel';
+import { BaseballBat } from './BaseballBat';
 import {
   resolveBatterHelmetCenter,
   resolveBatterHelmetRadius,
@@ -20,7 +24,6 @@ import {
   resolveBatterStanceHandle,
 } from './batterPlacement';
 import { solveBatterPose, type BatterPhase } from './batterPose';
-import type { TeamUniform } from './teamUniforms';
 import { useThree } from './useThree';
 
 const DEFAULT_AIM: Vec3 = { x: 0, y: 2.5, z: 0 };
@@ -49,7 +52,13 @@ export function BattingLayer({
   onSwingSubmit,
   showBat = true,
   uniform,
-}: BattingLayerProps & { uniform?: TeamUniform }) {
+  batterRigRef,
+  batterRoleRef,
+}: BattingLayerProps & {
+  uniform?: TeamUniform;
+  batterRigRef?: MutableRefObject<PlayerRigHandle | null>;
+  batterRoleRef?: MutableRefObject<PlayerActorRole>;
+}) {
   const camera = useThree((state) => state.camera);
   const gl = useThree((state) => state.gl);
 
@@ -105,7 +114,6 @@ export function BattingLayer({
   );
 
   const batGroupRef = useRef<THREE.Group>(null);
-  const batterRef = useRef<BatterModelHandle>(null);
   const reticleRef = useRef<THREE.Mesh>(null);
   const aimRef = useRef<Vec3>({ ...DEFAULT_AIM });
 
@@ -378,10 +386,14 @@ export function BattingLayer({
       batLengthFt: spec.bat_length_ft,
       pitchLift: pitchLiftRef.current,
     });
-    batterRef.current?.applyPose(pose);
+    const batterActive = !batterRoleRef || batterRoleRef.current === 'BATTER';
+    if (batterActive && batterRigRef?.current) {
+      batterRigRef.current.applyBatterPose(pose);
+    }
 
     const group = batGroupRef.current;
     if (group) {
+      group.visible = batVisible && batterActive;
       group.position.set(
         pose.batHandleWorldPos.x,
         pose.batHandleWorldPos.y,
@@ -401,12 +413,6 @@ export function BattingLayer({
 
   return (
     <>
-      <BatterModel
-        ref={batterRef}
-        batterSide={resolvedSide}
-        uniform={uniform}
-      />
-
       <group
         ref={batGroupRef}
         name="bat"
@@ -416,30 +422,37 @@ export function BattingLayer({
           initialPose.batHandleWorldPos.z,
         ]}
         quaternion={initialQuaternion}
-        visible={batVisible}
+        visible={batVisible && (batterRoleRef?.current ?? 'BATTER') === 'BATTER'}
       >
-        {sections.map((section, index) => (
-          <mesh
-            key={`bat-visual-${index}`}
-            position={[0, section.offset + section.length / 2, 0]}
-            castShadow={false}
-          >
-            <cylinderGeometry
-              args={[
-                section.radiusEnd,
-                section.radiusStart,
-                section.length,
-                12,
-              ]}
-            />
-            <meshStandardMaterial
-              color="#D9A066"
-              roughness={0.62}
-              emissive="#3B2413"
-              emissiveIntensity={0.12}
-            />
-          </mesh>
-        ))}
+        <BaseballBat
+          lengthFt={spec.bat_length_ft}
+          fallback={
+            <>
+              {sections.map((section, index) => (
+                <mesh
+                  key={`bat-visual-${index}`}
+                  position={[0, section.offset + section.length / 2, 0]}
+                  castShadow={false}
+                >
+                  <cylinderGeometry
+                    args={[
+                      section.radiusEnd,
+                      section.radiusStart,
+                      section.length,
+                      12,
+                    ]}
+                  />
+                  <meshStandardMaterial
+                    color="#D9A066"
+                    roughness={0.62}
+                    emissive="#3B2413"
+                    emissiveIntensity={0.12}
+                  />
+                </mesh>
+              ))}
+            </>
+          }
+        />
       </group>
 
       {inputEnabled && (

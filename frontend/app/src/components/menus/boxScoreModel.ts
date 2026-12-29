@@ -40,9 +40,13 @@ function buildFallbackTeam(
       position: entry.player.position,
       team: teamName,
       at_bats: Number(stats?.at_bats ?? 0),
+      runs: Number((stats as { runs?: number } | undefined)?.runs ?? 0),
       hits: Number(stats?.hits ?? 0),
       rbis: Number(stats?.rbis ?? 0),
       home_runs: Number(stats?.home_runs ?? 0),
+      grounded_into_double_play: Number(
+        (stats as { grounded_into_double_play?: number } | undefined)?.grounded_into_double_play ?? 0,
+      ),
     };
   });
 

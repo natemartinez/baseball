@@ -3,6 +3,7 @@ import type {
   ExecutionTelemetry,
   TimingTier,
   PitcherAbilityTier,
+  PitchAnimation,
 } from './gameday';
 export * from './gameday';
 
@@ -76,7 +77,10 @@ export type PitchResultType =
   | 'DOUBLE'
   | 'TRIPLE'
   | 'HOME_RUN'
-  | 'HIT_BY_PITCH';
+  | 'HIT_BY_PITCH'
+  | 'FIELDERS_CHOICE'
+  | 'DOUBLE_PLAY'
+  | 'ERROR';
 
 export type BatterDecision = 'TAKE' | 'SWING';
 
@@ -161,6 +165,8 @@ export interface PlayerSummary {
   jersey_number: number;
   position: string;
   team: string;
+  /** Player speed rating (0-100) copied from the originating Player object. */
+  speed?: number;
 }
 
 export interface BatterGameStats {
@@ -168,6 +174,8 @@ export interface BatterGameStats {
   hits: number;
   rbis: number;
   home_runs: number;
+  runs: number;
+  grounded_into_double_play: number;
 }
 
 export interface BatterInfo {
@@ -178,6 +186,8 @@ export interface BatterInfo {
   team: string;
   /** Batting side: R, L, or S (switch). */
   handedness?: 'R' | 'L' | 'S';
+  /** Player speed rating (0-100) from the same snapshot used for baserunning. */
+  speed?: number;
   power: number;
   contact: number;
   vision: number;
@@ -215,6 +225,7 @@ export interface PitchArsenalItem {
   tunnel_partners?: string[];
   statcast: StatcastMetrics;
   menu_badge?: { label: string; value: string } | null;
+  animation?: PitchAnimation;
 }
 
 export interface PitcherGameStats {
@@ -266,6 +277,60 @@ export interface Bases {
   first: PlayerSummary | null;
   second: PlayerSummary | null;
   third: PlayerSummary | null;
+}
+
+export type BaserunningControlMode = 'AUTO' | 'MANUAL';
+
+export interface BaserunningControl {
+  home: BaserunningControlMode;
+  away: BaserunningControlMode;
+}
+
+export type RunnerDecisionIntent = 'AUTO' | 'ADVANCE' | 'HOLD' | 'TAG_UP' | 'RETURN';
+
+export interface RunnerDecision {
+  decision_id: string;
+  runner_id: number | string | null;
+  runner_name: string;
+  from_base: 'first' | 'second' | 'third' | string;
+  target_base: string;
+  kind: 'EXTRA_BASE' | 'TAG_UP' | string;
+  options: RunnerDecisionIntent[];
+  auto_intent: RunnerDecisionIntent;
+}
+
+export interface BaserunningControlRequest {
+  team: 'home' | 'away';
+  mode: BaserunningControlMode;
+}
+
+export interface ResolveRunnerDecisionsRequest {
+  runner_decisions: Record<string, RunnerDecisionIntent>;
+  action_id?: string;
+  prefer_patch?: boolean;
+  client_state_revision?: number;
+}
+
+export interface BaserunningEventTelemetry {
+  runner_id: number | string | null;
+  start_base: string | null;
+  end_base: string | null;
+  reason: string | null;
+  safe: boolean | null;
+}
+
+export interface BaserunningTelemetry {
+  runs: number;
+  rbi: number;
+  outs_recorded: number;
+  events: BaserunningEventTelemetry[];
+  run_scorers: Array<{ id: number | string | null; name: string | null }>;
+  out_runners: Array<{ id: number | string | null; name: string | null }>;
+  double_play: boolean;
+  fielders_choice: boolean;
+  error: string | null;
+  sac_fly: boolean;
+  result_override: string | null;
 }
 
 export interface PitchOptionWeight {
@@ -346,6 +411,10 @@ export interface ActiveDefenseFielder {
   x: number;
   y: number;
   depth_ft: number;
+  /** Player speed rating carried from the fielder's Player object. */
+  speed?: number;
+  /** Hydrated top sprint speed (ft/s) from the fielder's Player object. */
+  sprint_speed_fps?: number;
 }
 
 export interface ActiveDefensePayload {
@@ -365,6 +434,8 @@ export interface BoxScoreBatterLine {
   hits: number;
   rbis: number;
   home_runs: number;
+  runs: number;
+  grounded_into_double_play: number;
 }
 
 export interface BoxScorePitcherLine {
@@ -411,9 +482,52 @@ export interface GameState {
   team_strategies?: Record<string, TeamStrategyProfile>;
   active_defense?: ActiveDefensePayload;
   box_score?: BoxScore;
+  state_revision?: number;
+  rules_version?: string;
+  baserunning_control?: BaserunningControl;
 }
 
 export type BattedBallSample = [number, number, number, number?];
+
+export type TrajectoryEventType =
+  | 'TOUCHDOWN'
+  | 'BOUNCE'
+  | 'WALL_HIT'
+  | 'OVER_WALL_HR'
+  | 'DEFLECT'
+  | 'REST';
+
+export interface TrajectoryEvent {
+  t: number;
+  type: TrajectoryEventType;
+  p: [number, number, number];
+}
+
+export interface ThrowTelemetry {
+  thrower_id: string;
+  receiver_id?: string | null;
+  target_base?: string | null;
+  target_point?: [number, number, number] | null;
+  throw_start_time_s: number;
+  ball_arrival_time_s: number;
+  is_error?: boolean;
+  error_type?: string | null;
+  is_cutoff?: boolean;
+  out_attempt?: boolean;
+  runner_id?: number | string | null;
+  runner_arrival_time_s?: number | null;
+  margin_s?: number | null;
+  is_out?: boolean | null;
+  samples?: BattedBallSample[];
+  [key: string]: unknown;
+}
+
+export interface PossessionTelemetry {
+  fielder_id?: string | null;
+  possession_time_s?: number | null;
+  eligible_infielder?: boolean;
+  settle_end_time_s?: number | null;
+}
 
 export interface BattedBallTelemetry {
   exit_velocity_mph: number;
@@ -436,12 +550,28 @@ export interface BattedBallTelemetry {
   reaction_delay_s?: number | null;
   direction_angle_deg?: number | null;
   model_version: string;
+  events?: TrajectoryEvent[] | null;
+  backspin_rpm?: number | null;
+  sidespin_rpm?: number | null;
+  outcome_locked?: boolean;
+  resolution_mode?: 'locked' | 'contested';
+  is_clean_hit?: boolean;
+  force_play?: boolean;
+  throws?: ThrowTelemetry[] | null;
+  /** Compact legacy throw summary retained for older consumers. */
+  throw?: ThrowTelemetry | null;
+  throw_times_s?: Record<string, number> | null;
+  possession?: PossessionTelemetry | null;
+  play_end_time_s?: number | null;
+  settle_window_s?: number | null;
 }
 
 export interface PitchDetails {
   pitch_name: string;
   velocity_mph: number;
   spin_rpm: number;
+  spin_axis_deg?: number;
+  animation?: PitchAnimation;
   intended_zone?: string;
   actual_zone: string;
   /** Null while the pitch is in flight (throw phase). */
@@ -452,6 +582,7 @@ export interface PitchDetails {
   launch_angle_deg?: number;
   spray_angle_deg?: number | null;
   batted_ball?: BattedBallTelemetry | null;
+  baserunning?: BaserunningTelemetry | null;
   description: string;
   strategy_name?: string;
   command_quality?: CommandQuality;
@@ -460,6 +591,8 @@ export interface PitchDetails {
   /** Present only when SWING_DECISION_TELEMETRY is enabled on the backend. */
   swing_decision?: Record<string, unknown>;
   execution?: ExecutionTelemetry;
+  outcome_locked?: boolean;
+  resolution_mode?: 'locked' | 'contested';
 }
 
 /** A pitch whose reaction and outcome have been revealed. */
@@ -476,6 +609,8 @@ export interface PitchResultResponse {
 export interface PitchThrowResponse {
   status?: string;
   phase: 'THROWN';
+  throw_id?: string;
+  state_revision?: number;
   execution?: ExecutionTelemetry;
   /** Delivery telemetry only: reaction and outcome are intentionally null. */
   pitch_details: PitchDetails;
@@ -488,10 +623,20 @@ export interface PitchThrowResponse {
 }
 
 export interface PitchResolveResponse {
-  phase: 'RESOLVED' | 'AWAITING_REACTION';
+  phase: 'RESOLVED' | 'AWAITING_REACTION' | 'AWAITING_RUNNER_DECISIONS';
+  status?: string;
+  play_id?: string;
+  state_revision?: number;
+  outcome_locked?: boolean;
+  resolution_mode?: 'locked' | 'contested';
   pitch_details?: ResolvedPitchDetails;
-  game_state: GameState;
+  game_state?: GameState;
+  game?: GameState;
+  state_patch?: Record<string, unknown>;
+  base_state_revision?: number;
+  patch_applied?: boolean;
   reaction_context?: BatterReactionContext;
+  runner_decisions?: RunnerDecision[];
 }
 
 export interface BatterReactionContext {
@@ -544,8 +689,13 @@ export interface TeamRotation {
 export interface InitialStateResponse {
   teams: string[];
   game: GameState | null;
+  game_state?: GameState | null;
   lineups: TeamLineup[];
   rotations: TeamRotation[];
+  state_revision?: number;
+  rules_version?: string;
+  status?: string;
+  baserunning_control?: BaserunningControl;
 }
 
 export interface TeamDto {
@@ -607,6 +757,9 @@ export interface ResolvePitchRequest {
   batter_approach?: string;
   contact?: SwingContactReport;
   swing_input?: SwingInputPayload;
+  action_id?: string;
+  prefer_patch?: boolean;
+  client_state_revision?: number;
 }
 
 export interface SwapLineupRequest {

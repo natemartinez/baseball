@@ -3,6 +3,15 @@
  * Standardized 2D vertical cross-section at home plate.
  */
 
+export interface PitchAnimation {
+  /** Normalized [0, 360): 0 = pure topspin/+X, 90 = glove-side sidespin/+Y, 180 = pure backspin/-X. */
+  spin_axis_deg: number;
+  /** Unit spin-axis vector in catcher-view frame: +X catcher right, +Y up, +Z pitcher->catcher. */
+  spin_axis: [number, number, number];
+  spin_rate_rpm: number;
+  angular_velocity_rad_s: number;
+}
+
 export type GamedayZoneCategory = 'HEART' | 'SHADOW' | 'CHASE' | 'WASTE';
 
 export type PitcherAbilityTier = 'ELITE' | 'GREAT' | 'GOOD' | 'OKAY' | 'MEDIOCRE' | 'POOR';
@@ -113,6 +122,7 @@ export interface Gameday2DPitchPacket {
     pitchId?: string;
     spinRateRpm?: number;
     spinAxisDeg?: number;
+    animation?: PitchAnimation;
     abilityTier?: PitcherAbilityTier;
     timingTier?: TimingTier;
     timingLabel?: string;

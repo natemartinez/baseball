@@ -11,14 +11,13 @@ import {
 } from 'react-native';
 import { useGameStore } from '../../store/gameStore';
 import { Colors } from '../../theme/colors';
+import { PitchStarRating } from '../common/PitchStarRating';
+import { calculateCombinedEffectiveCommand } from '../../services/effectivenessModel';
 import {
-  getAbilityTier,
-  getAbilityTierColor,
-} from '../../services/gamedayMath';
-import {
-  computeBaselineEffectiveness,
-  calculateCombinedEffectiveCommand,
-} from '../../services/effectivenessModel';
+  getPitchStarTierStyle,
+  resolvePitchRatingState,
+  starQuartersToEffectiveness,
+} from '../../services/pitchRatingModel';
 import type { PitchArsenalItem } from '../../types/api';
 
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
@@ -32,7 +31,7 @@ export function PlayerCardModal() {
     setSelectedPitchName,
     pitcherStamina,
     pitcherConfidence,
-    pitcherEffectiveness,
+    pitcherPitchRatings,
   } = useGameStore();
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -107,7 +106,7 @@ export function PlayerCardModal() {
   const pId = pitcher.id ?? 1;
   const staminaPct = pitcherStamina[pId] ?? 100;
   const confidences = pitcherConfidence[pId] ?? {};
-  const effMap = pitcherEffectiveness[pId] ?? {};
+  const ratingMap = pitcherPitchRatings[pId] ?? {};
   const holisticConfidence = confidences['overall'] ?? 50;
   const pitcherControl = pitcher.control ?? 75;
 
@@ -180,14 +179,13 @@ export function PlayerCardModal() {
               </View>
             ) : (
               (pitcher.arsenal ?? []).map((item: PitchArsenalItem) => {
-                const itemEff =
-                  effMap[item.name] ??
-                  computeBaselineEffectiveness(
-                    item.velocity_mph ?? 93,
-                    item.break_rating ?? 75,
-                    item.spin_rpm ?? 2400,
-                    item.control_rating ?? 75,
-                  );
+                const rating = resolvePitchRatingState(
+                  item,
+                  ratingMap[item.name],
+                  pitcherControl,
+                );
+                const tierStyle = getPitchStarTierStyle(rating.starQuarters);
+                const itemEff = starQuartersToEffectiveness(rating.starQuarters);
                 const itemConf = confidences[item.name] ?? holisticConfidence;
                 const baseCmd = item.command ?? item.control_rating ?? pitcherControl;
                 const effCmd = calculateCombinedEffectiveCommand(
@@ -196,8 +194,7 @@ export function PlayerCardModal() {
                   itemEff,
                   item.id || item.name,
                 );
-                const tier = getAbilityTier(effCmd);
-                const tierColor = getAbilityTierColor(tier);
+                const tierColor = tierStyle.text;
                 const isSelected = item.name === selectedPitchName;
 
                 const veloText =
@@ -224,8 +221,9 @@ export function PlayerCardModal() {
                         <Text style={[styles.pitchName, isSelected && styles.pitchNameSelected]}>
                           {item.name}
                         </Text>
+                        <PitchStarRating starQuarters={rating.starQuarters} size={10} />
                         <View style={[styles.tierBadge, { backgroundColor: `${tierColor}20`, borderColor: tierColor }]}>
-                          <Text style={[styles.tierBadgeText, { color: tierColor }]}>{tier}</Text>
+                          <Text style={[styles.tierBadgeText, { color: tierColor }]} numberOfLines={1}>{tierStyle.tier}</Text>
                         </View>
                       </View>
                       <Text style={styles.veloText}>{veloText}</Text>
@@ -245,8 +243,8 @@ export function PlayerCardModal() {
                         <Text style={styles.statCellVal}>{item.spin_rpm ? `${item.spin_rpm}` : '--'}</Text>
                       </View>
                       <View style={styles.statCell}>
-                        <Text style={styles.statCellLabel}>EFF</Text>
-                        <Text style={[styles.statCellVal, { color: '#38BDF8' }]}>{Math.round(itemEff)}%</Text>
+                        <Text style={styles.statCellLabel}>BAR</Text>
+                        <Text style={[styles.statCellVal, { color: tierColor }]}>{Math.round(rating.barPct)}%</Text>
                       </View>
                     </View>
                   </TouchableOpacity>

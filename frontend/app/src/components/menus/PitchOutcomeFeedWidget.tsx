@@ -86,12 +86,15 @@ export function PitchFeedItemCard({ pitch, pitchIndex }: { pitch: ResolvedPitchD
   );
 }
 
-function resultBadgeColor(result: PitchResultType): string {
+export function resultBadgeColor(result: PitchResultType): string {
   switch (result) {
     case 'HOME_RUN': return Colors.red;
     case 'DOUBLE':
     case 'TRIPLE': return Colors.redLight;
     case 'SINGLE': return Colors.green;
+    case 'DOUBLE_PLAY': return '#FF7043';
+    case 'FIELDERS_CHOICE': return Colors.amberLight;
+    case 'ERROR': return Colors.redLight;
     case 'SWINGING_STRIKE': return '#FF9100';
     case 'CALLED_STRIKE': return Colors.amber;
     case 'FOUL': return '#FFEA00';

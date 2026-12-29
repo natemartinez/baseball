@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -19,13 +19,28 @@ import type {
 import { useGameStore, type ControlMode, type PitchPhase } from '../../store/gameStore';
 import { FIELDING_ZONES } from '../../services/fielders';
 import { BattedBallVisualizer } from './BattedBallVisualizer';
+import { preloadBaseballModel } from './BaseballMesh';
 import { BattingLayer } from './BattingLayer';
+import { PlayerActorLayer } from './PlayerActorLayer';
+import type { PlayerRigHandle } from './BatterModel';
+import type { PlayerActorRole } from './playerActorModel';
 import { computePitchCompletionS } from './battingMath';
 import { FielderLayer } from './FielderLayer';
 import { FoulPoles } from './FoulPoles';
+import { PitchReferenceLine } from './PitchReferenceLine';
 import { PitchTrailPreview } from './PitchTrailPreview';
 import { PitchVisualizer } from './PitchVisualizer';
-import type { PitchTrailPreviewInput } from './pitchTrailProfile';
+import {
+  breakPowerForFamily,
+  type PitchTrailPreviewInput,
+} from './pitchTrailProfile';
+import {
+  INITIAL_TUNNEL_REFERENCE_STATE,
+  advanceTunnelReference,
+  clearTunnelReference,
+  resolveTunnelReferenceColor,
+  type TunnelReferenceState,
+} from './pitchTunnel';
 import type { TeamUniform } from './teamUniforms';
 import { Skybox } from './Skybox';
 import { WallDistanceMarkers } from './WallDistanceMarkers';
@@ -84,6 +99,7 @@ export function FieldScene({
   cpuSwingPlan,
   onBattingSwingSubmit,
   pitchPreview,
+  tunnelComparisonEnabled = false,
   battingUniform,
   fieldingUniform,
 }: {
@@ -102,6 +118,7 @@ export function FieldScene({
   cpuSwingPlan?: CpuSwingPlan | null;
   onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
   pitchPreview?: PitchTrailPreviewInput | null;
+  tunnelComparisonEnabled?: boolean;
   battingUniform?: TeamUniform;
   fieldingUniform?: TeamUniform;
 }) {
@@ -109,10 +126,60 @@ export function FieldScene({
   const chargeRef = battingChargeRef ?? fallbackChargeRef;
   const pitchElapsedRef = useRef(0);
   const isBatting = controlMode === 'BATTING';
+  const batterRigRef = useRef<PlayerRigHandle | null>(null);
+  const batterRoleRef = useRef<PlayerActorRole>('BATTER');
+
+  const [tunnelState, setTunnelState] = useState<TunnelReferenceState>(
+    INITIAL_TUNNEL_REFERENCE_STATE,
+  );
+  const tunnelStateRef = useRef(tunnelState);
 
   useEffect(() => {
     pitchElapsedRef.current = 0;
   }, [activePitch?.id]);
+
+  useEffect(() => {
+    void preloadBaseballModel();
+  }, []);
+
+  useEffect(() => {
+    const cleared = clearTunnelReference(tunnelStateRef.current);
+    tunnelStateRef.current = cleared;
+    setTunnelState(cleared);
+  }, [controlMode, tunnelComparisonEnabled]);
+
+  useEffect(() => {
+    if (!tunnelComparisonEnabled) return;
+    const next = advanceTunnelReference(
+      tunnelStateRef.current,
+      activePitch ?? null,
+    );
+    if (next !== tunnelStateRef.current) {
+      tunnelStateRef.current = next;
+      setTunnelState(next);
+    }
+  }, [activePitch?.id, tunnelComparisonEnabled]);
+
+  const tunnelReference = useMemo(() => {
+    const previous = tunnelState.reference;
+    if (!previous) return null;
+    return {
+      id: previous.id,
+      path: {
+        release: previous.release,
+        plate: previous.plate,
+        pfx: previous.pfx,
+        flightTime: previous.flightTime,
+        breakPower: breakPowerForFamily(previous.trail?.family ?? 'OTHER'),
+      },
+      color: resolveTunnelReferenceColor(previous),
+    };
+  }, [tunnelState.reference]);
+  const showTunnelReference =
+    tunnelComparisonEnabled &&
+    cameraMode === 'PITCH' &&
+    Boolean(tunnelReference) &&
+    Boolean(activePitch || pitchPreview);
 
   const completionDurationS = useMemo(
     () =>
@@ -317,6 +384,13 @@ export function FieldScene({
 
       <DebugZonesOverlay />
 
+      <PlayerActorLayer
+        batterRigRef={batterRigRef}
+        batterRoleRef={batterRoleRef}
+        battingUniform={battingUniform}
+        fieldingUniform={fieldingUniform}
+      />
+
       <BattingLayer
         activePitch={activePitch ?? null}
         pitchPhase={pitchPhase}
@@ -329,7 +403,19 @@ export function FieldScene({
         onSwingSubmit={onBattingSwingSubmit}
         showBat={cameraMode === 'PITCH'}
         uniform={battingUniform}
+        batterRigRef={batterRigRef}
+        batterRoleRef={batterRoleRef}
       />
+
+      {tunnelReference && showTunnelReference && (
+        <PitchReferenceLine
+          path={tunnelReference.path}
+          color={tunnelReference.color}
+          opacity={0.25}
+          sampleCount={32}
+          dashed={false}
+        />
+      )}
 
       {pitchPreview &&
         cameraMode === 'PITCH' &&
@@ -345,6 +431,8 @@ export function FieldScene({
           plate={activePitch.plate}
           pfx={activePitch.pfx}
           flightTime={activePitch.flightTime}
+          animation={activePitch.animation}
+          trail={activePitch.trail}
           completionDurationS={completionDurationS}
           pitchElapsedRef={pitchElapsedRef}
           onComplete={onPitchComplete ?? NOOP}

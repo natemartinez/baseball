@@ -8,15 +8,12 @@ import {
   Easing,
   Platform,
   StyleSheet,
+  type LayoutChangeEvent,
 } from 'react-native';
 
 /** Default font-size multiplier for pitch buttons/chips (+33%). */
 const PITCH_BUTTON_FONT_SCALE = 1.33;
 
-/** Target charging sweet spot in milliseconds. */
-const TARGET_SWEET_SPOT_MS = 1000.0;
-/** Max charging hold duration before auto-release. */
-const MAX_HOLD_MS = 1500.0;
 /** Native driver isn't available on react-native-web. */
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 import type {
@@ -26,16 +23,31 @@ import type {
 } from '../../types/api';
 import { Colors } from '../../theme/colors';
 import { PITCH_NAME_FONT } from '../../theme/fonts';
-import { evaluateChargingTiming } from '../../services/gamedayMath';
+import { BaseballSpinIcon } from '../common/BaseballSpinIcon';
+import { PitchStarRating } from '../common/PitchStarRating';
 import {
   formatShortPitchName,
-  getPitchMedalStyle,
   type PitchInfoRow,
+  HOLD_TO_SELECT_MS,
+  INITIAL_PITCH_SELECTION_STATE,
+  armPitchSelection,
+  armAndBeginPitchHold,
+  cancelPitchHold,
+  canConfirmPitchHold,
+  completePitchHold,
+  isPitchHoldComplete,
+  resetPitchSelection,
+  type PitchSelectionState,
 } from './pitchSelectorState';
+import { PitchTimingControl } from './PitchTimingControl';
+import { resolveSelectedPitchEffectiveness } from './pitchTimingUi';
 import {
-  computeBaselineEffectiveness,
-  calculateCombinedEffectiveCommand,
-} from '../../services/effectivenessModel';
+  getPitchStarTierStyle,
+  resolvePitchRatingState,
+  starQuartersToEffectiveness,
+  starQuartersToStars,
+  type PitchRatingState,
+} from '../../services/pitchRatingModel';
 import {
   resolveInitialWidgetViewMode,
   resolveUpdatedWidgetViewMode,
@@ -63,8 +75,6 @@ interface PitchSelectorWidgetProps {
   disabled?: boolean;
   /** Horizontal footer layout (default) or a vertical side-panel stack. */
   layout?: 'horizontal' | 'vertical';
-  /** Callback reporting charging progress (0.0 to 1.5) or null when not charging. */
-  onChargingProgress?: (progress: number | null) => void;
   /** Current pitcher stamina percentage (0 to 100, defaults to 100). */
   staminaPct?: number;
   /** Current confidence percentage for the selected pitch (0 to 100, defaults to 50). */
@@ -75,6 +85,10 @@ interface PitchSelectorWidgetProps {
   effectivenessPct?: number;
   /** Individual effectiveness percentages for pitches in the arsenal. */
   pitchEffectiveness?: Record<string, number>;
+  /** Persistent star rating state per pitch name. */
+  pitchRatings?: Record<string, PitchRatingState>;
+  /** Maximum height allowed for the vertical side selector; content condenses to fit. */
+  maxHeight?: number;
   /** Reports the current chips/throw view so the field can show the pre-pitch recommendation marker. */
   onViewModeChange?: (mode: WidgetViewMode) => void;
 }
@@ -93,12 +107,14 @@ function getConfidenceColor(pct: number): string {
 }
 
 interface PitcherMetersSectionProps {
+  pitcherName?: string;
   staminaPct: number;
   confidencePct: number;
   layout?: 'horizontal' | 'vertical';
 }
 
 export function PitcherMetersSection({
+  pitcherName,
   staminaPct,
   confidencePct,
   layout = 'horizontal',
@@ -110,7 +126,13 @@ export function PitcherMetersSection({
   const confidenceColor = getConfidenceColor(clampedConfidence);
 
   return (
-    <View style={isVertical ? styles.metersColumn : styles.metersRow}>
+    <View style={styles.metersSection}>
+      {pitcherName ? (
+        <Text style={styles.metersPitcherName} numberOfLines={1}>
+          {pitcherName}
+        </Text>
+      ) : null}
+      <View style={isVertical ? styles.metersColumn : styles.metersRow}>
       {/* Stamina Meter */}
       <View
         style={[styles.meterContainer, !isVertical && styles.meterContainerRow]}
@@ -158,6 +180,7 @@ export function PitcherMetersSection({
           />
         </View>
       </View>
+      </View>
     </View>
   );
 }
@@ -178,15 +201,24 @@ function PitchSelectorWidgetComponent({
   isActionPending = false,
   disabled = false,
   layout = 'horizontal',
-  onChargingProgress,
   staminaPct = 100,
   confidencePct = 50,
   pitchConfidences,
   effectivenessPct,
   pitchEffectiveness,
+  pitchRatings,
+  maxHeight,
   onViewModeChange,
 }: PitchSelectorWidgetProps) {
   const isVertical = layout === 'vertical';
+  const verticalContainerMaxHeight =
+    isVertical && maxHeight != null && Number.isFinite(maxHeight)
+      ? Math.max(0, Math.floor(maxHeight))
+      : undefined;
+  const verticalContentMaxHeight =
+    verticalContainerMaxHeight != null
+      ? Math.max(0, verticalContainerMaxHeight - 20)
+      : undefined;
 
   const pitchNames = useMemo(
     () => (pitcher.arsenal ?? []).map((p) => p.name),
@@ -195,6 +227,27 @@ function PitchSelectorWidgetComponent({
   const [viewMode, setViewMode] = useState<WidgetViewMode>(() =>
     resolveInitialWidgetViewMode(selectedPitchName, pitchNames)
   );
+  const [selection, setSelection] = useState<PitchSelectionState>(
+    INITIAL_PITCH_SELECTION_STATE,
+  );
+  const [holdProgress, setHoldProgress] = useState(0);
+  const [verticalContentHeight, setVerticalContentHeight] = useState(0);
+  const handleVerticalContentLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextHeight = event.nativeEvent.layout.height;
+    setVerticalContentHeight((prev) =>
+      Math.abs(prev - nextHeight) < 0.5 ? prev : nextHeight,
+    );
+  }, []);
+  const verticalContentScale =
+    verticalContentMaxHeight != null &&
+    verticalContentMaxHeight > 0 &&
+    verticalContentHeight > verticalContentMaxHeight
+      ? verticalContentMaxHeight / verticalContentHeight
+      : 1;
+  const verticalFrameHeight =
+    verticalContentMaxHeight != null && verticalContentHeight > 0
+      ? Math.min(verticalContentHeight, verticalContentMaxHeight)
+      : undefined;
 
   useEffect(() => {
     onViewModeChange?.(viewMode);
@@ -204,27 +257,87 @@ function PitchSelectorWidgetComponent({
   const isTransitioningRef = useRef(false);
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const prevActionPendingRef = useRef(isActionPending);
+  const selectionRef = useRef<PitchSelectionState>(
+    INITIAL_PITCH_SELECTION_STATE,
+  );
+  const holdRafRef = useRef<number | null>(null);
+  const holdStartTimeRef = useRef<number | null>(null);
+  const holdTokenRef = useRef(0);
+  const suppressClickRef = useRef<string | null>(null);
+
+  const clearHoldTimer = useCallback(() => {
+    if (holdRafRef.current != null) {
+      cancelAnimationFrame(holdRafRef.current);
+      holdRafRef.current = null;
+    }
+    holdStartTimeRef.current = null;
+    if (isMountedRef.current) {
+      setHoldProgress(0);
+    }
+  }, []);
+
+  const resetSelectionState = useCallback(() => {
+    clearHoldTimer();
+    holdTokenRef.current += 1;
+    suppressClickRef.current = null;
+    const next = resetPitchSelection();
+    selectionRef.current = next;
+    if (isMountedRef.current) {
+      setSelection(next);
+    }
+  }, [clearHoldTimer]);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      fadeAnim.stopAnimation();
-      if (rafIdRef.current != null) {
-        cancelAnimationFrame(rafIdRef.current);
+      if (holdRafRef.current != null) {
+        cancelAnimationFrame(holdRafRef.current);
+        holdRafRef.current = null;
       }
-      isChargingRef.current = false;
+      holdStartTimeRef.current = null;
+      holdTokenRef.current += 1;
+      suppressClickRef.current = null;
+      fadeAnim.stopAnimation();
     };
   }, [fadeAnim]);
 
   useEffect(() => {
+    resetSelectionState();
+  }, [pitcher.id, resetSelectionState]);
+
+  useEffect(() => {
+    if (viewMode === 'timing') {
+      suppressClickRef.current = null;
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
     if (shouldResetToChipsOnPitchComplete(prevActionPendingRef.current, isActionPending)) {
       setViewMode('chips');
+      resetSelectionState();
       fadeAnim.setValue(1);
       isTransitioningRef.current = false;
     }
     prevActionPendingRef.current = isActionPending;
-  }, [isActionPending, fadeAnim]);
+  }, [isActionPending, fadeAnim, resetSelectionState]);
+
+  useEffect(() => {
+    if (disabled || isActionPending) {
+      resetSelectionState();
+    }
+  }, [disabled, isActionPending, resetSelectionState]);
+
+  useEffect(() => {
+    const current = selectionRef.current;
+    if (!current.armedPitchName) return;
+    if (
+      !pitchNames.includes(current.armedPitchName) ||
+      selectedPitchName !== current.armedPitchName
+    ) {
+      resetSelectionState();
+    }
+  }, [pitchNames, selectedPitchName, resetSelectionState]);
 
   const switchView = useCallback(
     (nextMode: WidgetViewMode) => {
@@ -265,227 +378,296 @@ function PitchSelectorWidgetComponent({
     }
   }, [selectedPitchName, pitchNames, viewMode, switchView]);
 
-  const handleSelectPitch = useCallback(
-    (name: string) => {
-      if (!canSwitchOrSelectPitch(disabled, isActionPending)) return;
-      onSelectPitchName(name);
-      switchView('throw');
-    },
-    [disabled, isActionPending, onSelectPitchName, switchView],
-  );
+  const pitcherControl = pitcher.control ?? 75;
+  const resolvedPitchRatings = useMemo(() => {
+    const map: Record<string, PitchRatingState> = {};
+    for (const item of pitcher.arsenal ?? []) {
+      map[item.name] = resolvePitchRatingState(
+        item,
+        pitchRatings?.[item.name],
+        pitcherControl,
+      );
+    }
+    return map;
+  }, [pitcher.arsenal, pitchRatings, pitcherControl]);
+  const resolvedEffectivenessMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [name, rating] of Object.entries(resolvedPitchRatings)) {
+      map[name] = starQuartersToEffectiveness(rating.starQuarters);
+    }
+    return map;
+  }, [resolvedPitchRatings]);
+  const selectedPitchEffectiveness =
+    resolvedEffectivenessMap[selectedPitchName] ??
+    resolveSelectedPitchEffectiveness(pitcher, selectedPitchName, pitchEffectiveness);
 
-  const pressStartTimeRef = useRef<number | null>(null);
-  const rafIdRef = useRef<number | null>(null);
-  const isChargingRef = useRef(false);
-  const [isCharging, setIsCharging] = useState(false);
-  const [chargeRatio, setChargeRatio] = useState(0);
-
-  const handlePressIn = useCallback(() => {
-    if (disabled || isActionPending || !selectedPitchName) return;
-    pressStartTimeRef.current = performance.now();
-    isChargingRef.current = true;
-    setIsCharging(true);
-    setChargeRatio(0);
-    onChargingProgress?.(0);
-
-    const loop = () => {
-      if (!isChargingRef.current || pressStartTimeRef.current == null) return;
-      const now = performance.now();
-      const elapsed = now - pressStartTimeRef.current;
-      const ratio = elapsed / TARGET_SWEET_SPOT_MS;
-      setChargeRatio(ratio);
-      onChargingProgress?.(Math.min(ratio, 1.5));
-
-      if (elapsed >= MAX_HOLD_MS) {
-        // Auto-release at 1500ms max hold (LATE • POOR)
-        if (rafIdRef.current != null) {
-          cancelAnimationFrame(rafIdRef.current);
-          rafIdRef.current = null;
-        }
-        isChargingRef.current = false;
-        setIsCharging(false);
-        setChargeRatio(0);
-        pressStartTimeRef.current = null;
-        onChargingProgress?.(null);
-        onThrowPitch('POOR', 'LATE • POOR');
+  const confirmHold = useCallback(
+    (name: string, token: number) => {
+      const current = selectionRef.current;
+      if (
+        !isMountedRef.current ||
+        token !== holdTokenRef.current ||
+        !canConfirmPitchHold(current, name)
+      ) {
         return;
       }
-      rafIdRef.current = requestAnimationFrame(loop);
-    };
-    rafIdRef.current = requestAnimationFrame(loop);
-  }, [disabled, isActionPending, selectedPitchName, onChargingProgress, onThrowPitch]);
+      if (holdRafRef.current != null) {
+        cancelAnimationFrame(holdRafRef.current);
+        holdRafRef.current = null;
+      }
+      holdStartTimeRef.current = null;
+      holdTokenRef.current += 1;
+      suppressClickRef.current = name;
+      const next = completePitchHold(current, name);
+      selectionRef.current = next;
+      setSelection(next);
+      setHoldProgress(0);
+      switchView('timing');
+    },
+    [switchView],
+  );
 
-  const handlePressOut = useCallback(() => {
-    if (!isChargingRef.current || pressStartTimeRef.current == null) return;
-    if (rafIdRef.current != null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    const now = performance.now();
-    const elapsed = now - pressStartTimeRef.current;
-    isChargingRef.current = false;
-    setIsCharging(false);
-    setChargeRatio(0);
-    pressStartTimeRef.current = null;
-    onChargingProgress?.(null);
+  const handleClickPitch = useCallback(
+    (name: string) => {
+      if (!canSwitchOrSelectPitch(disabled, isActionPending)) return;
+      if (suppressClickRef.current === name) {
+        suppressClickRef.current = null;
+        return;
+      }
+      if (selectionRef.current.stage === 'confirming') return;
+      clearHoldTimer();
+      holdTokenRef.current += 1;
+      onSelectPitchName(name);
+      const next = armPitchSelection(selectionRef.current, name);
+      selectionRef.current = next;
+      setSelection(next);
+    },
+    [disabled, isActionPending, clearHoldTimer, onSelectPitchName],
+  );
 
-    const selectedPitchItem = (pitcher.arsenal ?? []).find((p) => p.name === selectedPitchName);
-    const selectedPitchEff =
-      (selectedPitchName && pitchEffectiveness?.[selectedPitchName] != null)
-        ? pitchEffectiveness[selectedPitchName]
-        : (selectedPitchItem
-          ? computeBaselineEffectiveness(
-            selectedPitchItem.velocity_mph ?? 93,
-            selectedPitchItem.break_rating ?? 75,
-            selectedPitchItem.spin_rpm ?? 2400,
-            selectedPitchItem.control_rating ?? 75,
-          )
-          : 80.0);
+  const handleHoldStart = useCallback(
+    (name: string) => {
+      if (!canSwitchOrSelectPitch(disabled, isActionPending)) return;
+      const current = selectionRef.current;
+      if (current.stage === 'confirming' && current.armedPitchName === name) {
+        return;
+      }
+      clearHoldTimer();
+      suppressClickRef.current = null;
+      holdTokenRef.current += 1;
+      if (selectedPitchName !== name) {
+        onSelectPitchName(name);
+      }
+      const next = armAndBeginPitchHold(current, name);
+      if (next.stage === 'idle') return;
+      selectionRef.current = next;
+      setSelection(next);
 
-    const result = evaluateChargingTiming(elapsed, TARGET_SWEET_SPOT_MS, selectedPitchEff);
-    onThrowPitch(result.timingTier, result.timingLabel);
-  }, [pitcher.arsenal, selectedPitchName, pitchEffectiveness, onChargingProgress, onThrowPitch]);
+      const token = holdTokenRef.current + 1;
+      holdTokenRef.current = token;
+      holdStartTimeRef.current = performance.now();
+      setHoldProgress(0);
 
-  const pitcherControl = pitcher.control ?? 75;
+      const loop = () => {
+        if (!isMountedRef.current || token !== holdTokenRef.current) return;
+        const start = holdStartTimeRef.current;
+        if (start == null) return;
+        const elapsed = performance.now() - start;
+        if (isPitchHoldComplete(elapsed)) {
+          holdRafRef.current = null;
+          holdStartTimeRef.current = null;
+          setHoldProgress(1);
+          confirmHold(name, token);
+          return;
+        }
+        setHoldProgress(
+          Math.max(0, Math.min(1, elapsed / HOLD_TO_SELECT_MS)),
+        );
+        holdRafRef.current = requestAnimationFrame(loop);
+      };
+      holdRafRef.current = requestAnimationFrame(loop);
+    },
+    [
+      disabled,
+      isActionPending,
+      selectedPitchName,
+      clearHoldTimer,
+      onSelectPitchName,
+      confirmHold,
+    ],
+  );
+
+  const handleHoldEnd = useCallback(
+    (name: string) => {
+      const current = selectionRef.current;
+      if (
+        current.stage !== 'confirming' ||
+        current.armedPitchName !== name
+      ) {
+        return;
+      }
+      const start = holdStartTimeRef.current;
+      if (start == null) return;
+      const elapsed = performance.now() - start;
+      if (isPitchHoldComplete(elapsed)) {
+        if (holdRafRef.current != null) {
+          cancelAnimationFrame(holdRafRef.current);
+          holdRafRef.current = null;
+        }
+        holdStartTimeRef.current = null;
+        confirmHold(name, holdTokenRef.current);
+        return;
+      }
+      if (holdRafRef.current != null) {
+        cancelAnimationFrame(holdRafRef.current);
+        holdRafRef.current = null;
+      }
+      holdStartTimeRef.current = null;
+      holdTokenRef.current += 1;
+      const next = cancelPitchHold(current, name);
+      selectionRef.current = next;
+      setSelection(next);
+      setHoldProgress(0);
+    },
+    [confirmHold],
+  );
+
+  const handleChangePitch = useCallback(() => {
+    suppressClickRef.current = null;
+    switchView('chips');
+  }, [switchView]);
+
   const chips = useMemo(() => {
     return (pitcher.arsenal ?? []).map((item) => {
-      const itemEff =
-        pitchEffectiveness?.[item.name] ??
-        computeBaselineEffectiveness(
-          item.velocity_mph ?? 93,
-          item.break_rating ?? 75,
-          item.spin_rpm ?? 2400,
-          item.control_rating ?? 75,
-        );
+      const rating =
+        resolvedPitchRatings[item.name] ??
+        resolvePitchRatingState(item, undefined, pitcherControl);
+      const isArmed =
+        selection.stage !== 'idle' && selection.armedPitchName === item.name;
+      const isConfirming =
+        selection.stage === 'confirming' &&
+        selection.armedPitchName === item.name;
       return (
         <ArsenalChip
           key={item.name}
           item={item}
+          rating={rating}
           layout={layout}
           isSelected={item.name === selectedPitchName}
           isRecommended={item.name === recommendedPitch}
           disabled={isActionPending || disabled}
-          onSelect={() => handleSelectPitch(item.name)}
-          effectiveness={itemEff}
-          confidencePct={confidencePct}
-          pitcherControl={pitcherControl}
+          showHoldMessage={
+            selection.stage !== 'idle' && selection.armedPitchName === item.name
+          }
+          isConfirming={isConfirming}
+          holdProgress={isArmed ? holdProgress : 0}
+          onPressIn={() => handleHoldStart(item.name)}
+          onPressOut={() => handleHoldEnd(item.name)}
+          onPress={() => handleClickPitch(item.name)}
         />
       );
     });
   }, [
     pitcher.arsenal,
-    pitchEffectiveness,
+    resolvedPitchRatings,
     layout,
     selectedPitchName,
     recommendedPitch,
     isActionPending,
     disabled,
-    handleSelectPitch,
-    confidencePct,
+    selection,
+    holdProgress,
+    handleHoldStart,
+    handleHoldEnd,
+    handleClickPitch,
     pitcherControl,
   ]);
-
-  const buttonDisabled = disabled || isActionPending || !selectedPitchName;
-
-  const renderPitchNameHeader = (vertical: boolean) => (
-    <View style={[styles.pitchNameHeader, vertical && styles.pitchNameHeaderVertical]}>
-      <Text
-        style={styles.pitchNameText}
-        numberOfLines={1}
-        accessibilityRole="header"
-        accessibilityLabel={`Selected pitch: ${selectedPitchName || 'None'}`}
-      >
-        {selectedPitchName ? formatShortPitchName(selectedPitchName) : 'PITCH'}
-      </Text>
-      <TouchableOpacity
-        onPress={() => switchView('chips')}
-        disabled={disabled || isActionPending}
-        style={[
-          styles.changePitchButton,
-          (disabled || isActionPending) && styles.changePitchButtonDisabled,
-        ]}
-        activeOpacity={0.75}
-        accessibilityRole="button"
-        accessibilityLabel="Change selected pitch"
-        accessibilityState={{ disabled: disabled || isActionPending }}
-      >
-        <Text style={styles.changePitchButtonText}>Change Pitch</Text>
-      </TouchableOpacity>
-    </View>
-  );
 
   // During pitch execution (isActionPending is true), hide the widget completely.
   if (isActionPending) {
     return null;
   }
 
+  const widgetContent = (
+    <Animated.View
+      style={[
+        styles.viewTransitionContainer,
+        {
+          opacity: fadeAnim,
+          transform: [
+            {
+              scale: fadeAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.98, 1],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
+      {viewMode === 'timing' ? (
+        <PitchTimingControl
+          selectedPitchName={selectedPitchName}
+          disabled={disabled}
+          isActionPending={isActionPending}
+          pitchEffectiveness={selectedPitchEffectiveness}
+          layout={layout}
+          onChangePitch={handleChangePitch}
+          onThrowPitch={onThrowPitch}
+        />
+      ) : isVertical ? (
+        <View style={styles.chipsViewColumn}>
+          <View style={styles.arsenalColumn}>{chips}</View>
+        </View>
+      ) : (
+        <View style={styles.chipsViewRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.arsenalRow}
+          >
+            {chips}
+          </ScrollView>
+        </View>
+      )}
+    </Animated.View>
+  );
+
   return (
-    <View style={[styles.container, isVertical && styles.containerVertical]}>
-          {/* Animated view switch container */}
-          <Animated.View
+    <View
+      style={[
+        styles.container,
+        isVertical && styles.containerVertical,
+        verticalContainerMaxHeight != null
+          ? { maxHeight: verticalContainerMaxHeight }
+          : null,
+      ]}
+    >
+      {verticalContainerMaxHeight != null ? (
+        <View
+          style={[
+            styles.verticalFitFrame,
+            verticalFrameHeight != null ? { height: verticalFrameHeight } : null,
+          ]}
+        >
+          <View
+            onLayout={handleVerticalContentLayout}
             style={[
-              styles.viewTransitionContainer,
-              {
-                opacity: fadeAnim,
-                transform: [
-                  {
-                    scale: fadeAnim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.98, 1],
-                    }),
-                  },
-                ],
-              },
+              styles.verticalFitContent,
+              verticalContentScale !== 1
+                ? {
+                    transform: [{ scale: verticalContentScale }],
+                    transformOrigin: 'top center',
+                  }
+                : null,
             ]}
           >
-            {viewMode === 'throw' ? (
-              isVertical ? (
-                <View style={styles.throwViewColumn}>
-                  {renderPitchNameHeader(true)}
-                  <ThrowButton
-                    disabled={buttonDisabled}
-                    isCharging={isCharging}
-                    chargeRatio={chargeRatio}
-                    onPressIn={handlePressIn}
-                    onPressOut={handlePressOut}
-                    layout="vertical"
-                  />
-                </View>
-              ) : (
-                <View style={styles.throwViewRow}>
-                  {renderPitchNameHeader(false)}
-                  <View style={styles.throwButtonHorizontalWrapper}>
-                    <ThrowButton
-                      disabled={buttonDisabled}
-                      isCharging={isCharging}
-                      chargeRatio={chargeRatio}
-                      onPressIn={handlePressIn}
-                      onPressOut={handlePressOut}
-                      layout="horizontal"
-                    />
-                  </View>
-                </View>
-              )
-            ) : (
-              isVertical ? (
-                <View style={styles.chipsViewColumn}>
-                  <View style={styles.arsenalColumn}>
-                    {chips}
-                  </View>
-                </View>
-              ) : (
-                <View style={styles.chipsViewRow}>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.arsenalRow}
-                  >
-                    {chips}
-                  </ScrollView>
-                </View>
-              )
-            )}
-          </Animated.View>
+            {widgetContent}
+          </View>
+        </View>
+      ) : (
+        widgetContent
+      )}
     </View>
   );
 }
@@ -506,8 +688,9 @@ export const PitchSelectorWidget = React.memo(
       prev.pitchConfidences === next.pitchConfidences &&
       prev.effectivenessPct === next.effectivenessPct &&
       prev.pitchEffectiveness === next.pitchEffectiveness &&
+      prev.pitchRatings === next.pitchRatings &&
+      prev.maxHeight === next.maxHeight &&
       prev.onViewModeChange === next.onViewModeChange &&
-      prev.onChargingProgress === next.onChargingProgress &&
       prev.onSelectPitchName === next.onSelectPitchName &&
       prev.onThrowPitch === next.onThrowPitch
     );
@@ -522,20 +705,27 @@ export function PitchInfoPanel({ rows }: { rows: PitchInfoRow[] }) {
       {rows.map((row) => (
         <View key={row.name} style={styles.pitchInfoRow}>
           <View style={styles.pitchInfoRowHeader}>
+            <BaseballSpinIcon
+              animation={row.animation}
+              size={18}
+              fallback={<View style={styles.pitchInfoIconFallback} />}
+            />
             <Text style={styles.pitchInfoName} numberOfLines={1}>
               {row.shortName}
             </Text>
+            <PitchStarRating starQuarters={row.starQuarters} size={9} />
             <Text
               style={[
                 styles.pitchInfoTier,
                 { color: row.tierColor, borderColor: row.borderColor },
               ]}
+              numberOfLines={1}
             >
               {row.tier}
             </Text>
           </View>
           <Text style={styles.pitchInfoMeta} numberOfLines={2}>
-            LVL {row.level} · VEL {row.velocityDisplay}
+            VEL {row.velocityDisplay}
           </Text>
           <Text style={styles.pitchInfoMeta} numberOfLines={2}>
             BRK {row.breakDisplay}
@@ -546,150 +736,37 @@ export function PitchInfoPanel({ rows }: { rows: PitchInfoRow[] }) {
   );
 }
 
-// ─── Dedicated THROW Button ──────────────────────────────────────────────────
-
-interface ThrowButtonProps {
-  disabled?: boolean;
-  isCharging: boolean;
-  chargeRatio: number;
-  onPressIn: () => void;
-  onPressOut: () => void;
-  layout?: 'horizontal' | 'vertical';
-}
-
-function ThrowButton({
-  disabled = false,
-  isCharging,
-  chargeRatio,
-  onPressIn,
-  onPressOut,
-  layout = 'horizontal',
-}: ThrowButtonProps) {
-  const isVertical = layout === 'vertical';
-
-  let dynamicColor = '#2563EB'; // Base Blue
-  let timingHint = 'HOLD TO THROW';
-  if (isCharging) {
-    if (chargeRatio < 0.65) {
-      dynamicColor = '#EF4444'; // Red
-      timingHint = 'EARLY • POOR';
-    } else if (chargeRatio < 0.85) {
-      dynamicColor = '#F59E0B'; // Amber
-      timingHint = 'EARLY • OKAY';
-    } else if (chargeRatio < 0.95) {
-      dynamicColor = '#10B981'; // Green
-      timingHint = 'EARLY • GOOD';
-    } else if (chargeRatio <= 1.05) {
-      dynamicColor = '#00E5FF'; // Cyan sweet spot!
-      timingHint = 'PERFECT!';
-    } else if (chargeRatio <= 1.15) {
-      dynamicColor = '#10B981'; // Green
-      timingHint = 'LATE • GOOD';
-    } else if (chargeRatio <= 1.35) {
-      dynamicColor = '#F59E0B'; // Amber
-      timingHint = 'LATE • OKAY';
-    } else {
-      dynamicColor = '#EF4444'; // Red
-      timingHint = 'LATE • POOR';
-    }
-  }
-
-  const fillPercent = Math.min(100, Math.max(0, (chargeRatio / 1.0) * 100));
-
-  return (
-    <TouchableOpacity
-      activeOpacity={0.9}
-      onPressIn={onPressIn}
-      onPressOut={onPressOut}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={
-        isCharging
-          ? (chargeRatio >= 0.95 && chargeRatio <= 1.05 ? 'Release now' : 'Charging pitch')
-          : 'Throw pitch'
-      }
-      accessibilityHint="Press and hold to charge, release in the sweet spot"
-      accessibilityState={{ disabled, busy: isCharging }}
-      style={[
-        styles.throwButton,
-        isVertical ? styles.throwButtonVertical : styles.throwButtonHorizontal,
-        disabled && styles.throwButtonDisabled,
-        isCharging && { borderColor: dynamicColor },
-      ]}
-    >
-      {/* Background Charging Fill */}
-      {isCharging && (
-        <View
-          style={[
-            styles.throwButtonFill,
-            {
-              width: `${fillPercent}%`,
-              backgroundColor: dynamicColor,
-              opacity: 0.35,
-            },
-          ]}
-        />
-      )}
-
-      <View style={styles.throwButtonContent}>
-        <Text
-          style={[
-            styles.throwButtonText,
-            isCharging && { color: dynamicColor },
-            disabled && { color: Colors.textMuted },
-          ]}
-        >
-          {isCharging ? (chargeRatio >= 0.95 && chargeRatio <= 1.05 ? 'RELEASE NOW!' : 'CHARGING...') : 'THROW'}
-        </Text>
-        <Text
-          style={[
-            styles.throwButtonSubtext,
-            isCharging && { color: dynamicColor },
-          ]}
-        >
-          {isCharging
-            ? `${(chargeRatio * 1000).toFixed(0)} ms • ${timingHint}`
-            : disabled
-              ? 'READY'
-              : 'PRESS & HOLD'}
-        </Text>
-      </View>
-    </TouchableOpacity>
-  );
-}
-
 // ─── Arsenal Chip ────────────────────────────────────────────────────────────
 
 const ArsenalChip = React.memo(function ArsenalChip({
   item,
+  rating,
   layout = 'horizontal',
   isSelected,
   isRecommended,
   disabled = false,
-  onSelect,
-  effectiveness = 80,
-  confidencePct = 50,
-  pitcherControl = 75,
+  showHoldMessage = false,
+  isConfirming = false,
+  holdProgress = 0,
+  onPress,
+  onPressIn,
+  onPressOut,
 }: {
   item: PitchArsenalItem;
+  rating: PitchRatingState;
   layout?: 'horizontal' | 'vertical';
   isSelected: boolean;
   isRecommended?: boolean;
   disabled?: boolean;
-  onSelect: () => void;
-  effectiveness?: number;
-  confidencePct?: number;
-  pitcherControl?: number;
+  showHoldMessage?: boolean;
+  isConfirming?: boolean;
+  holdProgress?: number;
+  onPress: () => void;
+  onPressIn?: () => void;
+  onPressOut?: () => void;
 }) {
-  const chipEffectiveness = Math.max(0, Math.min(100, effectiveness));
-  const baseCmd = item.command ?? item.control_rating ?? pitcherControl;
-  const effCmd = calculateCombinedEffectiveCommand(
-    baseCmd,
-    confidencePct,
-    chipEffectiveness,
-    item.id || item.name,
-  );
-  const medalStyle = getPitchMedalStyle(effCmd);
+  const tierStyle = getPitchStarTierStyle(rating.starQuarters);
+  const stars = starQuartersToStars(rating.starQuarters);
   const recommendedPulse = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -727,25 +804,46 @@ const ArsenalChip = React.memo(function ArsenalChip({
     outputRange: [0.1, 0.38],
   });
 
+  const clampedHoldProgress = Math.max(0, Math.min(1, holdProgress));
+  const holdFillPercent = Math.round(clampedHoldProgress * 100);
+
   return (
     <TouchableOpacity
-      onPress={onSelect}
+      onPress={onPress}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       disabled={disabled}
       activeOpacity={0.85}
       accessibilityRole="button"
-      accessibilityLabel={`${item.name}, ${formatVelocityRange(item)}, effectiveness ${Math.round(chipEffectiveness)} percent${isRecommended ? ', recommended' : ''}`}
-      accessibilityState={{ selected: isSelected, disabled }}
+      accessibilityLabel={`${item.name}, ${stars.toFixed(2)} out of 5 stars, ${tierStyle.tier}${isRecommended ? ', recommended' : ''}${showHoldMessage ? ', hold to select' : ''}${isConfirming ? ', confirming' : ''}`}
+      accessibilityHint={showHoldMessage ? 'Press and hold to select this pitch' : undefined}
+      accessibilityState={{ selected: isSelected, disabled, busy: isConfirming }}
       style={[
         styles.arsenalChip,
         layout === 'vertical' && styles.arsenalChipVertical,
         disabled && styles.arsenalChipDisabled,
         {
-          backgroundColor: isSelected ? 'rgba(37, 99, 235, 0.22)' : 'transparent',
-          borderColor: medalStyle.border,
-          borderWidth: isSelected ? 2 : 1.5,
+          backgroundColor: isSelected
+            ? 'rgba(37, 99, 235, 0.22)'
+            : 'rgba(148, 163, 184, 0.28)',
+          borderColor: tierStyle.border,
+          borderWidth: isSelected ? 3 : 2.5,
+          ...(showHoldMessage ? { borderColor: '#60A5FA' } : {}),
         },
       ]}
     >
+      {showHoldMessage && clampedHoldProgress > 0 && (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.chipHoldFill,
+            {
+              width: `${holdFillPercent}%`,
+              opacity: isConfirming ? 0.5 : 0.24,
+            },
+          ]}
+        />
+      )}
       {isRecommended && (
         <Animated.View
           pointerEvents="none"
@@ -758,7 +856,6 @@ const ArsenalChip = React.memo(function ArsenalChip({
 
       {/* Pitch Name */}
       <View style={styles.chipNameVeloRow}>
-        <View style={styles.pitchNameCircle} />
         <Text
           style={[
             styles.arsenalName,
@@ -771,6 +868,22 @@ const ArsenalChip = React.memo(function ArsenalChip({
         >
           {formatShortPitchName(item.name)}
         </Text>
+      </View>
+      <View style={styles.chipStarsRow} pointerEvents="none">
+        <PitchStarRating starQuarters={rating.starQuarters} size={13} />
+      </View>
+      <View style={styles.chipHoldMessageRow} pointerEvents="none">
+        {showHoldMessage ? (
+          <Text
+            style={[
+              styles.chipHoldMessage,
+              isConfirming && styles.chipHoldMessageConfirming,
+            ]}
+            numberOfLines={1}
+          >
+            HOLD to select
+          </Text>
+        ) : null}
       </View>
     </TouchableOpacity>
   );
@@ -822,6 +935,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 6,
   },
+  pitchInfoIconFallback: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: Colors.textSecondary,
+    flexShrink: 0,
+  },
   pitchInfoName: {
     flex: 1,
     fontSize: 10,
@@ -862,17 +983,24 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
     letterSpacing: 0.5,
   },
+  metersSection: {
+    width: '100%',
+    gap: 12,
+  },
+  metersPitcherName: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    paddingRight: 66,
+  },
   metersRow: {
     flexDirection: 'row',
-    gap: 12,
-    paddingVertical: 2,
-    marginBottom: 4,
+    gap: 10,
   },
   metersColumn: {
     width: '100%',
-    gap: 16,
-    paddingVertical: 2,
-    marginBottom: 4,
+    gap: 10,
   },
   meterContainer: {
     gap: 4,
@@ -913,7 +1041,7 @@ const styles = StyleSheet.create({
   },
   arsenalRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
     paddingVertical: 2,
     flexGrow: 1,
   },
@@ -974,28 +1102,55 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   arsenalColumn: {
-    gap: 6,
+    gap: 10,
+  },
+  verticalFitFrame: {
+    width: '100%',
+  },
+  verticalFitContent: {
+    width: '100%',
   },
   arsenalChip: {
     flex: 1,
     position: 'relative',
     overflow: 'hidden',
     borderRadius: 8,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    borderWidth: 2.5,
+    paddingHorizontal: 2,
+    paddingVertical: 3,
     alignItems: 'center',
-    minWidth: 99,
-    gap: 3,
+    minWidth: 76,
+    gap: 1,
   },
   arsenalChipVertical: {
-    width: '75%',
+    width: '58%',
     alignSelf: 'center',
     minWidth: 0,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 2,
+    paddingVertical: 2,
   },
   arsenalChipDisabled: { opacity: 0.45 },
+  chipHoldFill: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    bottom: 0,
+    backgroundColor: '#3B82F6',
+  },
+  chipHoldMessageRow: {
+    minHeight: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipHoldMessage: {
+    fontSize: 9 * PITCH_BUTTON_FONT_SCALE,
+    fontWeight: '900',
+    color: '#93C5FD',
+    letterSpacing: 0.4,
+  },
+  chipHoldMessageConfirming: {
+    color: '#FFFFFF',
+  },
   holdFill: {
     position: 'absolute',
     top: 0,
@@ -1024,17 +1179,12 @@ const styles = StyleSheet.create({
     width: '100%',
     minWidth: 0,
   },
-  pitchNameCircle: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2.5,
-    borderColor: Colors.textSecondary,
-    backgroundColor: 'transparent',
-    flexShrink: 0,
+  chipStarsRow: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   arsenalName: {
-    fontSize: 12 * PITCH_BUTTON_FONT_SCALE,
+    fontSize: 15 * PITCH_BUTTON_FONT_SCALE,
     textAlign: 'center',
     fontFamily: PITCH_NAME_FONT,
     flexShrink: 1,

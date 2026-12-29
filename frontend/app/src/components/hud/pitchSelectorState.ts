@@ -3,12 +3,16 @@
  * Pure state manager logic and transitions for PitchSelectorWidget.
  */
 
-import type { PitchArsenalItem } from '../../types/api';
+import type { PitchAnimation, PitchArsenalItem } from '../../types/api';
 import { getZoneNominalTarget } from '../../services/gamedayMath';
 import {
-  calculateCombinedEffectiveCommand,
-  computeBaselineEffectiveness,
-} from '../../services/effectivenessModel';
+  getPitchStarTierStyle,
+  resolvePitchRatingState,
+  starQuartersToStars,
+  type PitchRatingState,
+  type PitchStarTier,
+} from '../../services/pitchRatingModel';
+import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
 
 export const SIDE_PITCH_SELECTOR_PREVIOUS_WIDTH = 260;
 export const SIDE_PITCH_SELECTOR_MAX_WIDTH = Math.round(
@@ -16,7 +20,103 @@ export const SIDE_PITCH_SELECTOR_MAX_WIDTH = Math.round(
 ); // 209px (+20% over 174px)
 export const SIDE_PITCH_SELECTOR_MIN_WIDTH = 120;
 
-export type WidgetViewMode = 'chips' | 'throw';
+export type WidgetViewMode = 'chips' | 'timing';
+
+export const HOLD_TO_SELECT_MS = 550;
+
+export type PitchSelectionStage = 'idle' | 'armed' | 'confirming';
+
+export interface PitchSelectionState {
+  stage: PitchSelectionStage;
+  armedPitchName: string | null;
+}
+
+export const INITIAL_PITCH_SELECTION_STATE: PitchSelectionState = {
+  stage: 'idle',
+  armedPitchName: null,
+};
+
+export function armPitchSelection(
+  _state: PitchSelectionState,
+  clickedPitchName: string,
+): PitchSelectionState {
+  if (!clickedPitchName) return INITIAL_PITCH_SELECTION_STATE;
+  return {
+    stage: 'armed',
+    armedPitchName: clickedPitchName,
+  };
+}
+
+export function armAndBeginPitchHold(
+  state: PitchSelectionState,
+  pressedPitchName: string,
+): PitchSelectionState {
+  return beginPitchHold(
+    armPitchSelection(state, pressedPitchName),
+    pressedPitchName,
+  );
+}
+
+export function beginPitchHold(
+  state: PitchSelectionState,
+  pressedPitchName: string,
+): PitchSelectionState {
+  if (
+    state.stage !== 'armed' ||
+    !state.armedPitchName ||
+    state.armedPitchName !== pressedPitchName
+  ) {
+    return state;
+  }
+  return {
+    stage: 'confirming',
+    armedPitchName: state.armedPitchName,
+  };
+}
+
+export function cancelPitchHold(
+  state: PitchSelectionState,
+  pressedPitchName?: string,
+): PitchSelectionState {
+  if (state.stage !== 'confirming' || !state.armedPitchName) return state;
+  if (pressedPitchName != null && pressedPitchName !== state.armedPitchName) {
+    return state;
+  }
+  return {
+    stage: 'armed',
+    armedPitchName: state.armedPitchName,
+  };
+}
+
+export function canConfirmPitchHold(
+  state: PitchSelectionState,
+  heldPitchName: string,
+): boolean {
+  return (
+    state.stage === 'confirming' &&
+    Boolean(state.armedPitchName) &&
+    state.armedPitchName === heldPitchName
+  );
+}
+
+export function completePitchHold(
+  state: PitchSelectionState,
+  heldPitchName: string,
+): PitchSelectionState {
+  if (!canConfirmPitchHold(state, heldPitchName)) return state;
+  return INITIAL_PITCH_SELECTION_STATE;
+}
+
+export function resetPitchSelection(): PitchSelectionState {
+  return INITIAL_PITCH_SELECTION_STATE;
+}
+
+export function isPitchHoldComplete(
+  elapsedMs: number,
+  thresholdMs: number = HOLD_TO_SELECT_MS,
+): boolean {
+  return Number.isFinite(elapsedMs) && elapsedMs >= thresholdMs;
+}
 
 /**
  * Resolves the initial view mode for the pitch selector widget.
@@ -55,7 +155,7 @@ export function shouldResetToChipsOnPitchComplete(
 
 /**
  * Synchronizes view mode when pitcher repertoire or active pitcher updates.
- * If currently in 'throw' mode and the selected pitch is not in the pitcher's arsenal
+ * If currently in 'timing' mode and the selected pitch is not in the pitcher's arsenal
  * (e.g. relief pitcher entered who does not throw the pitch), falls back to 'chips' mode.
  */
 export function resolveUpdatedWidgetViewMode(
@@ -68,7 +168,7 @@ export function resolveUpdatedWidgetViewMode(
     arsenalPitchNames &&
     arsenalPitchNames.includes(selectedPitchName),
   );
-  if (!isValid && currentMode === 'throw') {
+  if (!isValid && currentMode === 'timing') {
     return 'chips';
   }
   return currentMode;
@@ -142,72 +242,6 @@ export function resolvePitchMenuBadge(item: {
   return { label: 'VEL', value: '--' };
 }
 
-export type PitchMedalTier = 'COMMON' | 'BRONZE' | 'SILVER' | 'GOLD' | 'DIAMOND';
-
-export interface PitchMedalStyle {
-  tier: PitchMedalTier;
-  text: string;
-  border: string;
-  bg: string;
-  glow?: string;
-}
-
-export const PITCH_MEDAL_PALETTE: Record<PitchMedalTier, Omit<PitchMedalStyle, 'tier'>> = {
-  COMMON: {
-    text: '#9CA3AF',
-    border: 'rgba(107, 114, 128, 0.55)',
-    bg: 'rgba(75, 85, 99, 0.25)',
-  },
-  BRONZE: {
-    text: '#D97706',
-    border: 'rgba(180, 83, 9, 0.5)',
-    bg: 'rgba(120, 53, 15, 0.25)',
-  },
-  SILVER: {
-    text: '#94A3B8',
-    border: '#727983ff',
-    bg: 'rgba(51, 65, 85, 0.45)',
-  },
-  GOLD: {
-    text: '#FACC15',
-    border: 'rgba(234, 179, 8, 0.6)',
-    bg: 'rgba(161, 98, 7, 0.25)',
-  },
-  DIAMOND: {
-    text: '#22D3EE',
-    border: '#38BDF8',
-    bg: 'rgba(6, 182, 212, 0.22)',
-    glow: '0px 0px 10px rgba(34, 211, 238, 0.38)',
-  },
-};
-
-export function getPitchMedalTier(rating: number): PitchMedalTier {
-  if (rating >= 90) return 'DIAMOND';
-  if (rating >= 80) return 'GOLD';
-  if (rating >= 70) return 'SILVER';
-  if (rating >= 60) return 'BRONZE';
-  return 'COMMON';
-}
-
-export function getPitchMedalStyle(rating: number): PitchMedalStyle {
-  const tier = getPitchMedalTier(rating);
-  return { tier, ...PITCH_MEDAL_PALETTE[tier] };
-}
-
-export function getPitchMedalBorderColor(rating: number): string {
-  return getPitchMedalStyle(rating).border;
-}
-
-export function formatPitchLevelBadge(rating: number): {
-  level: number;
-  tierLabel: PitchMedalTier;
-} {
-  return {
-    level: Math.round(rating),
-    tierLabel: getPitchMedalTier(rating),
-  };
-}
-
 /**
  * Resolves a strategy recommended_zone label to its specific nominal Statcast
  * target. Zone labels are handedness-relative ("in"/"away" are relative to the
@@ -269,48 +303,38 @@ export function resolveSidePitchSelectorLayout(
 export interface PitchInfoRow {
   name: string;
   shortName: string;
-  level: number;
-  tier: PitchMedalTier;
+  starQuarters: number;
+  stars: number;
+  barPct: number;
+  tier: PitchStarTier;
   borderColor: string;
   tierColor: string;
   velocityDisplay: string;
   breakRating: number;
   breakDisplay: string;
+  animation: PitchAnimation | null;
 }
 
 /**
- * Builds the info-panel rows using the same effective-command/tier math as
- * the arsenal chip border colors, so the info button always matches the chip.
+ * Builds the info-panel rows from the persistent pitch rating state (or its
+ * deterministic baseline), using the shared star/tier palette.
  */
 export function buildPitchInfoRows(
   arsenal: PitchArsenalItem[] | null | undefined,
   options: {
-    pitchEffectiveness?: Record<string, number>;
-    confidencePct?: number;
+    pitchRatings?: Record<string, PitchRatingState>;
     pitcherControl?: number;
   } = {},
 ): PitchInfoRow[] {
-  const confidence = options.confidencePct ?? 50;
   const fallbackControl = options.pitcherControl ?? 75;
 
   return (arsenal ?? []).map((item) => {
-    const effectiveness =
-      options.pitchEffectiveness?.[item.name] ??
-      computeBaselineEffectiveness(
-        item.velocity_mph ?? 93,
-        item.break_rating ?? 75,
-        item.spin_rpm ?? 2400,
-        item.control_rating ?? 75,
-      );
-    const baseCmd = item.command ?? item.control_rating ?? fallbackControl;
-    const effCmd = calculateCombinedEffectiveCommand(
-      baseCmd,
-      confidence,
-      effectiveness,
-      item.id || item.name,
+    const rating = resolvePitchRatingState(
+      item,
+      options.pitchRatings?.[item.name],
+      fallbackControl,
     );
-    const tier = getPitchMedalTier(effCmd);
-    const medal = PITCH_MEDAL_PALETTE[tier];
+    const tierStyle = getPitchStarTierStyle(rating.starQuarters);
     const velocityDisplay = resolvePitchMenuBadge(item).value;
     const breakRating = Math.round(item.break_rating ?? 0);
     const hb = item.horizontal_break_in;
@@ -326,13 +350,16 @@ export function buildPitchInfoRows(
     return {
       name: item.name,
       shortName: formatShortPitchName(item.name),
-      level: Math.round(effCmd),
-      tier,
-      borderColor: medal.border,
-      tierColor: medal.text,
+      starQuarters: rating.starQuarters,
+      stars: starQuartersToStars(rating.starQuarters),
+      barPct: rating.barPct,
+      tier: tierStyle.tier,
+      borderColor: tierStyle.border,
+      tierColor: tierStyle.text,
       velocityDisplay,
       breakRating,
       breakDisplay,
+      animation: resolvePitchAnimation(item),
     };
   });
 }

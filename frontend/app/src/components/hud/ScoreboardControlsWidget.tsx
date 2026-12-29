@@ -1,12 +1,14 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import type {
+  BattedBallTelemetry,
   GameState,
   PitchResultType,
   ResolvedPitchDetails,
   TeamLineup,
 } from '../../types/api';
 import { ScorebugWidget } from './ScorebugWidget';
+import { BattedBallMetricsWidget } from './BattedBallMetricsWidget';
 import { formatGameOverSummary } from './gameOverState';
 import { Colors } from '../../theme/colors';
 import type { ControlMode } from '../../store/gameStore';
@@ -16,6 +18,7 @@ interface ScoreboardControlsWidgetProps {
   gameState: GameState | null;
   lineups?: TeamLineup[];
   latestPitch?: ResolvedPitchDetails | null;
+  battedBallTelemetry?: BattedBallTelemetry | null;
   onOpenSettings?: () => void;
   activeSeed?: number | null;
   controlMode?: ControlMode;
@@ -37,6 +40,7 @@ export function ScoreboardControlsWidget({
   gameState,
   lineups = [],
   latestPitch,
+  battedBallTelemetry,
   onOpenSettings,
   activeSeed = null,
   controlMode,
@@ -133,6 +137,13 @@ export function ScoreboardControlsWidget({
           <Text style={styles.resultMeta} numberOfLines={1}>
             {latestPitch.pitch_name} • {latestPitch.velocity_mph} mph
           </Text>
+        </View>
+      )}
+
+      {/* Batted-ball flight telemetry */}
+      {battedBallTelemetry && (
+        <View pointerEvents="none" style={styles.battedBallMetricsRow}>
+          <BattedBallMetricsWidget telemetry={battedBallTelemetry} />
         </View>
       )}
 
@@ -284,6 +295,11 @@ const styles = StyleSheet.create({
   resultDot: { width: 8, height: 8, borderRadius: 4 },
   resultLabel: { fontSize: 10, fontWeight: '900', letterSpacing: 0.4 },
   resultMeta: { fontSize: 10, color: Colors.textSecondary },
+  battedBallMetricsRow: {
+    alignSelf: 'flex-start',
+    width: '100%',
+    maxWidth: 280,
+  },
   inactiveBox: { backgroundColor: Colors.bgInput, borderRadius: 8, height: 44, alignItems: 'center', justifyContent: 'center' },
   inactiveText: { color: Colors.textMuted, fontSize: 12 },
   gameOverBanner: {

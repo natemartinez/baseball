@@ -130,17 +130,28 @@ describe('BatterModel placement and wiring', () => {
     assert.ok(BATTER_COLORS.jersey);
   });
 
-  it('mounts the animated BatterModel through BattingLayer across camera modes', () => {
+  it('mounts persistent PlayerRig actors through PlayerActorLayer while BattingLayer drives the batter pose', () => {
     const sceneSource = readFileSync(new URL('../FieldScene.tsx', import.meta.url), 'utf8');
     const layerSource = readFileSync(new URL('../BattingLayer.tsx', import.meta.url), 'utf8');
+    const actorLayerSource = readFileSync(new URL('../PlayerActorLayer.tsx', import.meta.url), 'utf8');
+    const rigSource = readFileSync(new URL('../BatterModel.tsx', import.meta.url), 'utf8');
     assert.match(sceneSource, /<BattingLayer/);
+    assert.match(sceneSource, /<PlayerActorLayer/);
     assert.match(sceneSource, /showBat=\{cameraMode === 'PITCH'\}/);
     assert.doesNotMatch(sceneSource, /<BatterModel/);
-    assert.match(layerSource, /import \{ BatterModel, type BatterModelHandle \} from '\.\/BatterModel'/);
-    assert.match(
-      layerSource,
-      /<BatterModel[\s\S]*?ref=\{batterRef\}[\s\S]*?batterSide=\{resolvedSide\}/,
-    );
+    assert.doesNotMatch(layerSource, /<BatterModel/);
+    assert.doesNotMatch(layerSource, /import \{ BatterModel/);
+    assert.match(layerSource, /applyBatterPose\(pose\)/);
+    assert.match(layerSource, /batterRigRef\.current/);
+    assert.match(layerSource, /batterRoleRef\.current === 'BATTER'/);
     assert.match(layerSource, /solveBatterPose\(/);
+    assert.match(actorLayerSource, /OFFENSIVE_ACTOR_SLOTS\.map/);
+    assert.match(actorLayerSource, /<PlayerRig[\s\S]*?key=\{slot\}/);
+    assert.doesNotMatch(actorLayerSource, /<BatterModel/);
+    assert.match(rigSource, /export const PlayerRig/);
+    assert.match(rigSource, /export const BatterModel = PlayerRig/);
+    assert.match(rigSource, /applyRunnerPose/);
+    assert.match(rigSource, /setRootPosition/);
+    assert.match(rigSource, /setRole\(role: PlayerActorRole\)/);
   });
 });

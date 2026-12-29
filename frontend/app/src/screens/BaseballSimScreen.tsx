@@ -9,7 +9,9 @@ import {
   StatusBar,
   TouchableOpacity,
   Animated,
+  Easing,
   Platform,
+  Image,
   useWindowDimensions,
 } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
@@ -33,9 +35,13 @@ import {
   buildPitchInfoRows,
   type WidgetViewMode,
 } from '../components/hud/pitchSelectorState';
+import {
+  resolvePitchRatingState,
+  starQuartersToEffectiveness,
+  type PitchRatingState,
+} from '../services/pitchRatingModel';
 import { GameField } from '../components/gamefield/GameField';
 import { resolveBatterSide } from '../components/gamefield/battingMath';
-import { BattedBallMetricsWidget } from '../components/hud/BattedBallMetricsWidget';
 import type {
   ActiveBattedBallData,
   ActivePitchData,
@@ -57,6 +63,12 @@ import type {
 import { LineupDialogWidget } from '../components/menus/LineupDialogWidget';
 import { RotationBullpenDialogWidget } from '../components/menus/RotationBullpenDialogWidget';
 import { PitchSelectorWidget, PitcherMetersSection, PitchInfoPanel } from '../components/hud/PitchSelectorWidget';
+import { BatterMetersSection, BatterInfoPanel } from '../components/hud/BatterInfoWidget';
+import {
+  resolveBatterHandednessStateProfile,
+  resolveInfoBoxHiddenOffset,
+} from '../components/hud/playerInfoLayout';
+import { resolvePitchAnimation } from '../components/common/pitchAnimationResolver';
 import { StrategyMenuModal } from '../components/menus/StrategyMenuModal';
 import { PitchFeedModal } from '../components/menus/PitchFeedModal';
 import { PitchTrajectoryModal } from '../components/menus/PitchTrajectoryModal';
@@ -65,6 +77,7 @@ import { TeamSelectionModal } from '../components/menus/TeamSelectionModal';
 import { PlayerCardModal } from '../components/menus/PlayerCardModal';
 import { SwingMeterWidget } from '../components/hud/SwingMeterWidget';
 import { BattingDrillHud } from '../components/hud/BattingDrillHud';
+import { RunnerDecisionPanel } from '../components/hud/RunnerDecisionPanel';
 import { BattingDrillModal } from '../components/menus/BattingDrillModal';
 import { HitTestLauncher } from '../components/debug/HitTestLauncher';
 import { getZoneNominalTarget, getAbilityTier } from '../services/gamedayMath';
@@ -75,19 +88,31 @@ import {
   resolveHorizontalBreakInches,
   type PitcherHand,
 } from '../services/pitchTrajectory';
-import type { PitchTrailPreviewInput } from '../components/gamefield/pitchTrailProfile';
+import {
+  resolvePitchTrailLook,
+  type PitchTrailPreviewInput,
+} from '../components/gamefield/pitchTrailProfile';
 import { resolvePitcherThrowingShoulder } from '../components/gamefield/pitcherRelease';
+import { resolvePlayEndTime } from '../components/gamefield/playTimeline';
 import { resolveTeamUniform } from '../components/gamefield/teamUniforms';
 import { Colors } from '../theme/colors';
 
-import { isValidBattedBallTrace } from '../services/battedBallValidation';
+import {
+  isValidBattedBallTrace,
+  resolveBattedBallTelemetryForDisplay,
+} from '../services/battedBallValidation';
 export { isValidBattedBallTrace };
 
 const RESULT_CAMERA_HOLD_MS = 1600;
+const BATTED_BALL_CONTACT_DELAY_MS = 50;
+const TUNNEL_COMPARISON_ENABLED = false;
+const EMPTY_PITCH_RATINGS: Record<string, PitchRatingState> = {};
 const SHOW_DEBUG_TOOLS =
   (typeof __DEV__ !== 'undefined' && __DEV__) ||
   process.env['EXPO_PUBLIC_ENABLE_DEBUG_TOOLS'] === 'true';
 const SHOW_PLATE_MATCHUP_OVERLAY = false;
+const PITCH_INFO_ICON = require('../../assets/pitch_info_icon.png');
+const BATTER_INFO_ICON = require('../../assets/batter_info_icon.png');
 
 /**
  * BaseballSimScreen — Root screen of the simulation client.
@@ -130,7 +155,7 @@ export function BaseballSimScreen() {
     errorEnvelope,
     pitcherStamina,
     pitcherConfidence,
-    pitcherEffectiveness,
+    pitcherPitchRatings,
   } = useGameStore(
     useShallow((s) => ({
       gameState: s.gameState,
@@ -162,7 +187,7 @@ export function BaseballSimScreen() {
       errorEnvelope: s.errorEnvelope,
       pitcherStamina: s.pitcherStamina,
       pitcherConfidence: s.pitcherConfidence,
-      pitcherEffectiveness: s.pitcherEffectiveness,
+      pitcherPitchRatings: s.pitcherPitchRatings,
     })),
   );
 
@@ -171,6 +196,7 @@ export function BaseballSimScreen() {
     loadInitialState,
     startNewGame,
     throwPitch,
+    prefetchResolvePitch,
     resolvePitch,
     revealPitch,
     beginBattedBall,
@@ -193,6 +219,7 @@ export function BaseballSimScreen() {
       loadInitialState: s.loadInitialState,
       startNewGame: s.startNewGame,
       throwPitch: s.throwPitch,
+      prefetchResolvePitch: s.prefetchResolvePitch,
       resolvePitch: s.resolvePitch,
       revealPitch: s.revealPitch,
       beginBattedBall: s.beginBattedBall,
@@ -259,6 +286,8 @@ export function BaseballSimScreen() {
   const [manualCameraMode, setManualCameraMode] = useState<GameCameraMode>('PITCH');
 
   const fieldHudAnim = useRef(new Animated.Value(1)).current;
+  const pitcherInfoSlideAnim = useRef(new Animated.Value(0)).current;
+  const batterInfoSlideAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     if (isPlayerCardModalOpen) {
@@ -275,14 +304,6 @@ export function BaseballSimScreen() {
       }).start();
     }
   }, [isPlayerCardModalOpen, fieldHudAnim]);
-
-  const [chargingProgress, setChargingProgress] = useState<number | null>(null);
-  const [isCharging, setIsCharging] = useState(false);
-
-  const handleChargingProgress = useCallback((progress: number | null) => {
-    setChargingProgress(progress);
-    setIsCharging(progress != null && progress > 0);
-  }, []);
 
   const pendingBattedBall = pendingResolution?.pitch_details?.batted_ball;
   const hasPendingBattedBall = isValidBattedBallTrace(pendingBattedBall);
@@ -383,8 +404,10 @@ export function BaseballSimScreen() {
       packet?.meta?.pitcherHand ??
       gameState?.current_pitcher?.throws ??
       'R';
+    const rawHorizontalBreakIn =
+      execution.horizontalBreakInches ?? fallbackMovement.hb;
     const horizontalBreakIn = resolveHorizontalBreakInches(
-      execution.horizontalBreakInches ?? fallbackMovement.hb,
+      rawHorizontalBreakIn,
       pitcherHand,
     );
     const inducedVerticalBreakIn =
@@ -397,6 +420,14 @@ export function BaseballSimScreen() {
     const release = resolvePitcherThrowingShoulder(pitcherHand);
 
     pitchSequence.current += 1;
+    const pitchAnimation =
+      resolvePitchAnimation({
+        ...(execution ?? {}),
+        ...(pitch as unknown as Record<string, unknown>),
+        animation: pitch.animation ?? execution?.animation ?? null,
+      }) ??
+      resolvePitchAnimation(selectedPitchItem) ??
+      null;
     setActivePitch({
       id: `pitch-${packet?.meta.pitchNumber ?? pitchSequence.current}-${pitchSequence.current}`,
       release,
@@ -404,8 +435,20 @@ export function BaseballSimScreen() {
       // pfx[0] is already resolved into scene-space X for this pitcher's hand.
       pfx: [horizontalBreakIn / 12, inducedVerticalBreakIn / 12],
       flightTime,
+      animation: pitchAnimation,
+      trail: resolvePitchTrailLook({
+        name: pitch.pitch_name,
+        velocityMph: speedMph,
+        spinRpm: pitch.spin_rpm,
+        horizontalBreakIn: rawHorizontalBreakIn,
+        verticalBreakIn: inducedVerticalBreakIn,
+      }),
     });
-  }, [pendingThrow]);
+
+    if (useGameStore.getState().controlMode !== 'BATTING') {
+      void prefetchResolvePitch();
+    }
+  }, [pendingThrow, prefetchResolvePitch]);
 
   // The ball reached the plate: resolve contact, but do not publish the result
   // yet. The reaction beat below controls the reveal.
@@ -434,9 +477,9 @@ export function BaseballSimScreen() {
     revealedResolutionRef.current = pendingResolution;
 
     const isBatted = isValidBattedBallTrace(pendingResolution.pitch_details?.batted_ball);
-    // Batted ball uses a crisp 160ms contact follow-through in batting view before
-    // handing off to the follow camera.
-    const delayMs = isBatted ? 160 : 650;
+    // Batted ball uses a crisp 50ms contact beat in batting view while the
+    // follow camera smoothly lifts out of catcher view.
+    const delayMs = isBatted ? BATTED_BALL_CONTACT_DELAY_MS : 650;
 
     const timer = setTimeout(() => {
       if (isValidBattedBallTrace(pendingResolution.pitch_details?.batted_ball)) {
@@ -486,11 +529,17 @@ export function BaseballSimScreen() {
       chaseSpeedFps: trace.chase_speed_fps,
       reactionDelaySec: trace.reaction_delay_s,
       directionAngleDeg: trace.direction_angle_deg,
+      throws: Array.isArray(trace.throws) ? trace.throws : undefined,
+      playEndTime: resolvePlayEndTime(trace),
+      possession: trace.possession ?? null,
+      events: Array.isArray(trace.events) ? trace.events : undefined,
+      backspinRpm: trace.backspin_rpm ?? null,
+      sidespinRpm: trace.sidespin_rpm ?? null,
     });
 
     const timeoutMs = Math.min(
-      8000,
-      Math.max(500, (trace.hang_time_s + 1.0) * 1000),
+      20000,
+      Math.max(500, (resolvePlayEndTime(trace) + 1.0) * 1000),
     );
     const timer = setTimeout(() => {
       // The canvas is not trusted to report completion; hold the bird's-eye
@@ -570,15 +619,22 @@ export function BaseballSimScreen() {
     setResultCameraHold(false);
   }, []);
 
-  const handleBattingSwingSubmit = useCallback((swing: SwingInputPayload) => {
-    if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
-    pendingSwingInputRef.current = swing;
-  }, []);
+  const handleBattingSwingSubmit = useCallback(
+    (swing: SwingInputPayload) => {
+      if (useGameStore.getState().pitchPhase !== 'IN_FLIGHT') return;
+      pendingSwingInputRef.current = swing;
+      void prefetchResolvePitch({ batterDecision: 'SWING', swingInput: swing });
+    },
+    [prefetchResolvePitch],
+  );
 
   const [pitchRadiusVisible, setPitchRadiusVisible] = useState(false);
   const [pitchSelectorViewMode, setPitchSelectorViewMode] =
     useState<WidgetViewMode>('chips');
   const [showPitchInfo, setShowPitchInfo] = useState(false);
+  const [showBatterInfo, setShowBatterInfo] = useState(false);
+  const [isPitchInfoCollapsed, setIsPitchInfoCollapsed] = useState(false);
+  const [isBatterInfoCollapsed, setIsBatterInfoCollapsed] = useState(false);
 
   const handleSelectPitchName = useCallback(
     (name: string) => {
@@ -610,21 +666,44 @@ export function BaseballSimScreen() {
     () => currentPitcher?.arsenal?.find((p) => p.name === selectedPitchName) ?? null,
     [currentPitcher?.arsenal, selectedPitchName],
   );
+  const selectedPitchAnimation = useMemo(
+    () => resolvePitchAnimation(selectedPitchItem),
+    [selectedPitchItem],
+  );
 
   const currentPitcherId = currentPitcher?.id;
   const staminaPct = currentPitcherId ? (pitcherStamina[currentPitcherId] ?? 100) : 100;
   const currentPitcherConfMap = currentPitcherId ? (pitcherConfidence[currentPitcherId] ?? {}) : {};
   const holisticConfidence = currentPitcherConfMap['overall'] ?? 50;
 
-  const currentPitcherEffMap = currentPitcherId ? (pitcherEffectiveness[currentPitcherId] ?? {}) : {};
+  const currentPitcherRatingStore = currentPitcherId
+    ? (pitcherPitchRatings[currentPitcherId] ?? EMPTY_PITCH_RATINGS)
+    : EMPTY_PITCH_RATINGS;
+  const currentPitcherRatings = useMemo(() => {
+    const map: Record<string, PitchRatingState> = {};
+    for (const item of currentPitcher?.arsenal ?? []) {
+      map[item.name] = resolvePitchRatingState(
+        item,
+        currentPitcherRatingStore[item.name],
+        currentPitcher?.control ?? 75,
+      );
+    }
+    return map;
+  }, [currentPitcher?.arsenal, currentPitcherRatingStore, currentPitcher?.control]);
+  const currentPitcherEffMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [name, rating] of Object.entries(currentPitcherRatings)) {
+      map[name] = starQuartersToEffectiveness(rating.starQuarters);
+    }
+    return map;
+  }, [currentPitcherRatings]);
   const pitchInfoRows = useMemo(
     () =>
       buildPitchInfoRows(currentPitcher?.arsenal, {
-        pitchEffectiveness: currentPitcherEffMap,
-        confidencePct: holisticConfidence,
+        pitchRatings: currentPitcherRatings,
         pitcherControl: currentPitcher?.control ?? 75,
       }),
-    [currentPitcher?.arsenal, currentPitcherEffMap, holisticConfidence, currentPitcher?.control],
+    [currentPitcher?.arsenal, currentPitcherRatings, currentPitcher?.control],
   );
   const activeEffectiveness =
     selectedPitchName && currentPitcherEffMap[selectedPitchName] != null
@@ -665,6 +744,33 @@ export function BaseballSimScreen() {
     return null;
   }, [executionTelemetry]);
 
+  const isPitchExecutionActive =
+    isPitching || loadingState === 'loading' || pitchPhase !== 'IDLE' || Boolean(resultCameraHold);
+  const isPitchInfoHidden = isPitchExecutionActive || isPitchInfoCollapsed;
+  const isBatterInfoHidden = isPitchExecutionActive || isBatterInfoCollapsed;
+
+  useEffect(() => {
+    Animated.timing(pitcherInfoSlideAnim, {
+      toValue: isPitchInfoHidden ? 1 : 0,
+      duration: isPitchInfoHidden ? 220 : 260,
+      easing: isPitchInfoHidden
+        ? Easing.in(Easing.cubic)
+        : Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== 'web',
+    }).start();
+  }, [isPitchInfoHidden, pitcherInfoSlideAnim]);
+
+  useEffect(() => {
+    Animated.timing(batterInfoSlideAnim, {
+      toValue: isBatterInfoHidden ? 1 : 0,
+      duration: isBatterInfoHidden ? 220 : 260,
+      easing: isBatterInfoHidden
+        ? Easing.in(Easing.cubic)
+        : Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== 'web',
+    }).start();
+  }, [isBatterInfoHidden, batterInfoSlideAnim]);
+
   const isLoading =
     isPreloading || (loadingState === 'loading' && !isPitching && !gameState);
 
@@ -699,9 +805,6 @@ export function BaseballSimScreen() {
     );
   }
 
-  const isPitchExecutionActive =
-    isPitching || loadingState === 'loading' || pitchPhase !== 'IDLE' || Boolean(resultCameraHold);
-
   const commandRating = selectedPitchItem?.command ?? selectedPitchItem?.control_rating ?? currentPitcher?.control ?? 75;
   const defaultGlove = getZoneNominalTarget(selectedTargetZone || 'heart');
   const packetAim = pendingThrow?.pitch_details.gameday_packet?.intent ?? latestPitch?.gameday_packet?.intent;
@@ -729,12 +832,10 @@ export function BaseballSimScreen() {
   const pitcherAbilityTier = getAbilityTier(effectiveCommand);
 
   const battedBallTelemetry: BattedBallTelemetry | null =
-    (pitchPhase === 'REACTING' || pitchPhase === 'BATTED_BALL') &&
-      hasPendingBattedBall
-      ? pendingBattedBall ?? null
-      : pitchPhase === 'IDLE' && (resultCameraHold || debugCameraMode !== null)
-        ? latestPitch?.batted_ball ?? null
-        : null;
+    resolveBattedBallTelemetryForDisplay({
+      pitchPhase,
+      latestTrace: latestPitch?.batted_ball,
+    });
 
   // Project the HUD onto the 3D strike zone so the glove marker and the pitch
   // endpoint share the same screen position. The 3D zone is wider/taller in
@@ -767,6 +868,8 @@ export function BaseballSimScreen() {
 
   const previewPitcherHand: PitcherHand = currentPitcher?.throws === 'L' ? 'L' : 'R';
   const previewRelease = resolvePitcherThrowingShoulder(previewPitcherHand);
+  // Kept as a plain object because this screen returns early during loading;
+  // PitchTrailPreview memoizes on the consumed scalar fields instead of identity.
   const pitchPreview: PitchTrailPreviewInput | null =
     selectedPitchItem &&
     currentPitcher &&
@@ -816,6 +919,42 @@ export function BaseballSimScreen() {
   const showSidePitchSelector =
     Boolean(currentPitcher) && sidePitchSelectorLayout.show;
   const sidePitchSelectorTop = Math.max(12, strikeZoneTop - 12);
+  const sidePitchSelectorMaxHeight = Math.max(
+    0,
+    Math.floor(zoneBottomPx - zoneTopPx),
+  );
+
+  // Player info boxes sit in the bottom corners and shrink together on narrow
+  // viewports so they stay side by side without overlapping.
+  const playerInfoBarWidth = Math.max(
+    120,
+    Math.min(300, Math.floor((screenWidth - 24 - 8) / 2)),
+  );
+  const playerInfoExpandedHeight = Math.min(
+    200,
+    Math.max(140, Math.round(screenHeight * 0.28)),
+  );
+  const pitchInfoBarHeight = showPitchInfo ? playerInfoExpandedHeight : 100;
+  const batterInfoBarHeight = showBatterInfo ? playerInfoExpandedHeight : 100;
+
+  const batterHandednessProfile = resolveBatterHandednessStateProfile(
+    currentBatter?.handedness,
+    currentPitcher?.throws,
+  );
+  const pitcherInfoSide = batterHandednessProfile.pitcherSide;
+  const batterInfoSide = batterHandednessProfile.batterSide;
+  const pitcherInfoPositionStyle =
+    pitcherInfoSide === 'left' ? styles.playerInfoBoxLeft : styles.playerInfoBoxRight;
+  const batterInfoPositionStyle =
+    batterInfoSide === 'left' ? styles.playerInfoBoxLeft : styles.playerInfoBoxRight;
+  const pitcherInfoHiddenOffset = resolveInfoBoxHiddenOffset(
+    pitcherInfoSide,
+    playerInfoBarWidth,
+  );
+  const batterInfoHiddenOffset = resolveInfoBoxHiddenOffset(
+    batterInfoSide,
+    playerInfoBarWidth,
+  );
 
   return (
     <View style={styles.root}>
@@ -838,9 +977,12 @@ export function BaseballSimScreen() {
         cpuSwingPlan={pendingThrow?.cpu_swing_plan}
         onBattingSwingSubmit={handleBattingSwingSubmit}
         pitchPreview={pitchPreview}
+        tunnelComparisonEnabled={TUNNEL_COMPARISON_ENABLED}
         battingUniform={battingUniform}
         fieldingUniform={fieldingUniform}
       />
+
+      <RunnerDecisionPanel />
 
       {/* All gameplay HUD is hidden while the Settings menu is open. */}
       {!isSettingsMenuOpen && (
@@ -868,12 +1010,6 @@ export function BaseballSimScreen() {
         </View>
       )}
 
-      {battedBallTelemetry && (
-        <View pointerEvents="none" style={styles.battedBallOverlay}>
-          <BattedBallMetricsWidget telemetry={battedBallTelemetry} />
-        </View>
-      )}
-
       <SafeAreaView style={styles.safeArea}>
         {/* Error Banner */}
         {errorMessage && (
@@ -895,6 +1031,7 @@ export function BaseballSimScreen() {
             gameState={gameState}
             lineups={lineups}
             latestPitch={resultVisible ? latestPitch : null}
+            battedBallTelemetry={battedBallTelemetry}
             onOpenPlayerCard={() => togglePlayerCardModal(true)}
             onOpenSettings={() => toggleSettingsMenu(true)}
             onOpenTeamSelection={() => toggleTeamSelection(true)}
@@ -925,12 +1062,12 @@ export function BaseballSimScreen() {
               recommendedPitch={gameState?.strategy_intent?.recommended_pitch}
               onSelectPitchName={handleSelectPitchName}
               onThrowPitch={handleThrowPitch}
-              onChargingProgress={handleChargingProgress}
               isActionPending={isPitchExecutionActive}
               disabled={isGameOver}
               staminaPct={staminaPct}
               confidencePct={holisticConfidence}
               pitchEffectiveness={currentPitcherEffMap}
+              pitchRatings={currentPitcherRatings}
               onViewModeChange={setPitchSelectorViewMode}
             />
           </Animated.View>
@@ -966,9 +1103,10 @@ export function BaseballSimScreen() {
                 selectedZone={selectedTargetZone ?? ''}
                 onSelectZone={isGameOver ? () => {} : setSelectedTargetZone}
                 currentBatter={currentBatter}
+                batterSide={resolvedBatterSide}
                 latestPitch={resultVisible ? latestPitch ?? pitchFeed[0] : null}
                 atBatPitches={currentAtBatPitches}
-                gloveTarget={battingMode ? null : gloveTarget}
+                gloveTarget={battingMode || !selectedPitchItem ? null : gloveTarget}
                 commandRating={commandRating}
                 onSetGloveTarget={battingMode || isGameOver ? undefined : setGloveTarget}
                 coordinateScaleX={strikeZoneScaleX}
@@ -979,11 +1117,10 @@ export function BaseballSimScreen() {
                 }
                 recommendedTarget={recommendedTarget}
                 executionTelemetry={executionTelemetry}
-                chargingProgress={chargingProgress}
-                isCharging={isCharging}
                 pitcherAbilityTier={pitcherAbilityTier}
                 effectiveCommand={effectiveCommand}
                 realizedLocation={realizedLocation}
+                selectedPitchAnimation={selectedPitchAnimation}
               />
             </View>
           </View>
@@ -1024,6 +1161,7 @@ export function BaseballSimScreen() {
               left: sidePitchSelectorLayout.left,
               minWidth: sidePitchSelectorWidth,
               maxWidth: sidePitchSelectorWidth,
+              maxHeight: sidePitchSelectorMaxHeight,
               opacity: fieldHudAnim,
             },
           ]}
@@ -1036,12 +1174,13 @@ export function BaseballSimScreen() {
             recommendedPitch={gameState?.strategy_intent?.recommended_pitch}
             onSelectPitchName={handleSelectPitchName}
             onThrowPitch={handleThrowPitch}
-            onChargingProgress={handleChargingProgress}
             isActionPending={isPitchExecutionActive}
             disabled={isGameOver}
             staminaPct={staminaPct}
             confidencePct={holisticConfidence}
             pitchEffectiveness={currentPitcherEffMap}
+            pitchRatings={currentPitcherRatings}
+            maxHeight={sidePitchSelectorMaxHeight}
             onViewModeChange={setPitchSelectorViewMode}
           />
         </Animated.View>
@@ -1050,20 +1189,38 @@ export function BaseballSimScreen() {
       {/* Pitcher stamina & confidence — bottom-left, side by side */}
       {currentPitcher && (
         <Animated.View
-          pointerEvents="box-none"
-          style={[styles.pitcherMetersOverlay, { opacity: fieldHudAnim }]}
+          pointerEvents={isPitchInfoHidden ? 'none' : 'box-none'}
+          style={[
+            styles.playerInfoBox,
+            pitcherInfoPositionStyle,
+            {
+              width: playerInfoBarWidth,
+              height: pitchInfoBarHeight,
+              opacity: fieldHudAnim,
+              transform: [
+                {
+                  translateX: pitcherInfoSlideAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, pitcherInfoHiddenOffset],
+                  }),
+                },
+              ],
+            },
+          ]}
         >
           <View
             pointerEvents={showPitchInfo ? 'auto' : 'none'}
-            style={styles.pitcherMetersContent}
+            style={styles.playerInfoContent}
           >
-            <Text style={styles.pitcherMetersName} numberOfLines={1}>
-              {currentPitcher.name}
-            </Text>
+            {showPitchInfo ? (
+              <Text style={styles.playerInfoName} numberOfLines={1}>
+                {currentPitcher.name}
+              </Text>
+            ) : null}
             {showPitchInfo ? (
               <ScrollView
-                style={styles.pitcherInfoScroll}
-                contentContainerStyle={styles.pitcherInfoScrollContent}
+                style={styles.playerInfoScroll}
+                contentContainerStyle={styles.playerInfoScrollContent}
                 showsVerticalScrollIndicator={false}
                 nestedScrollEnabled
               >
@@ -1071,9 +1228,10 @@ export function BaseballSimScreen() {
               </ScrollView>
             ) : (
               <PitcherMetersSection
+                pitcherName={currentPitcher.name}
                 staminaPct={staminaPct}
                 confidencePct={holisticConfidence}
-                layout="vertical"
+                layout="horizontal"
               />
             )}
           </View>
@@ -1092,7 +1250,148 @@ export function BaseballSimScreen() {
               {showPitchInfo ? '×' : 'i'}
             </Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setIsPitchInfoCollapsed(true)}
+            activeOpacity={0.75}
+            style={[
+              styles.pitchMetersInfoButton,
+              styles.pitchMetersCollapseButton,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Collapse pitcher info box"
+          >
+            <Text style={styles.pitchMetersCollapseButtonText}>
+              {pitcherInfoSide === 'left' ? '‹' : '›'}
+            </Text>
+          </TouchableOpacity>
         </Animated.View>
+      )}
+
+      {currentPitcher &&
+        isPitchInfoCollapsed &&
+        !isPitchExecutionActive && (
+        <TouchableOpacity
+          onPress={() => setIsPitchInfoCollapsed(false)}
+          activeOpacity={0.8}
+          style={[
+            styles.playerInfoTab,
+            pitcherInfoSide === 'left'
+              ? styles.playerInfoTabLeft
+              : styles.playerInfoTabRight,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Expand pitcher info box"
+        >
+          <Image
+            source={PITCH_INFO_ICON}
+            style={styles.playerInfoTabIcon}
+            resizeMode="contain"
+          />
+          <Text style={styles.playerInfoTabText}>
+            {pitcherInfoSide === 'left' ? '›' : '‹'}
+          </Text>
+        </TouchableOpacity>
+      )}
+
+      {currentBatter && (
+        <Animated.View
+          pointerEvents={isBatterInfoHidden ? 'none' : 'box-none'}
+          style={[
+            styles.playerInfoBox,
+            batterInfoPositionStyle,
+            {
+              width: playerInfoBarWidth,
+              height: batterInfoBarHeight,
+              opacity: fieldHudAnim,
+              transform: [
+                {
+                  translateX: batterInfoSlideAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, batterInfoHiddenOffset],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <View
+            pointerEvents={showBatterInfo ? 'auto' : 'none'}
+            style={styles.playerInfoContent}
+          >
+            {showBatterInfo ? (
+              <Text style={styles.playerInfoName} numberOfLines={1}>
+                {currentBatter.name}
+              </Text>
+            ) : null}
+            {showBatterInfo ? (
+              <ScrollView
+                style={styles.playerInfoScroll}
+                contentContainerStyle={styles.playerInfoScrollContent}
+                showsVerticalScrollIndicator={false}
+                nestedScrollEnabled
+              >
+                <BatterInfoPanel batter={currentBatter} />
+              </ScrollView>
+            ) : (
+              <BatterMetersSection batter={currentBatter} />
+            )}
+          </View>
+          <TouchableOpacity
+            onPress={() => setShowBatterInfo((shown) => !shown)}
+            activeOpacity={0.75}
+            style={[
+              styles.pitchMetersInfoButton,
+              showBatterInfo && styles.pitchMetersInfoButtonActive,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={showBatterInfo ? 'Hide batter info' : 'Show batter info'}
+            accessibilityState={{ expanded: showBatterInfo }}
+          >
+            <Text style={styles.pitchMetersInfoButtonText}>
+              {showBatterInfo ? '×' : 'i'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setIsBatterInfoCollapsed(true)}
+            activeOpacity={0.75}
+            style={[
+              styles.pitchMetersInfoButton,
+              styles.pitchMetersCollapseButton,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Collapse batter info box"
+          >
+            <Text style={styles.pitchMetersCollapseButtonText}>
+              {batterInfoSide === 'left' ? '‹' : '›'}
+            </Text>
+          </TouchableOpacity>
+        </Animated.View>
+      )}
+
+      {currentBatter &&
+        isBatterInfoCollapsed &&
+        !isPitchExecutionActive && (
+        <TouchableOpacity
+          onPress={() => setIsBatterInfoCollapsed(false)}
+          activeOpacity={0.8}
+          style={[
+            styles.playerInfoTab,
+            batterInfoSide === 'left'
+              ? styles.playerInfoTabLeft
+              : styles.playerInfoTabRight,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Expand batter info box"
+        >
+          <Image
+            source={BATTER_INFO_ICON}
+            style={styles.playerInfoTabIcon}
+            resizeMode="contain"
+          />
+          <Text style={styles.playerInfoTabText}>
+            {batterInfoSide === 'left' ? '›' : '‹'}
+          </Text>
+        </TouchableOpacity>
       )}
 
       <BattingDrillHud />
@@ -1202,41 +1501,44 @@ const styles = StyleSheet.create({
     position: 'absolute',
     zIndex: 10,
   },
-  pitcherMetersOverlay: {
+  playerInfoBox: {
     position: 'absolute',
-    left: 12,
     bottom: 12,
     marginBottom: 30,
-    width: 300,
-    height: 200,
     zIndex: 14,
     backgroundColor: '#16181D',
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#2B2F38',
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 10,
     justifyContent: 'flex-start',
     boxShadow: '0px 3px 5px rgba(0,0,0,0.35)',
     elevation: 6,
   },
-  pitcherMetersContent: {
+  playerInfoBoxLeft: {
+    left: 12,
+  },
+  playerInfoBoxRight: {
+    right: 12,
+  },
+  playerInfoContent: {
     width: '100%',
     flex: 1,
     gap: 12,
   },
-  pitcherInfoScroll: {
+  playerInfoScroll: {
     flex: 1,
   },
-  pitcherInfoScrollContent: {
+  playerInfoScrollContent: {
     paddingBottom: 4,
   },
-  pitcherMetersName: {
+  playerInfoName: {
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '800',
     letterSpacing: 0.4,
-    paddingRight: 32,
+    paddingRight: 66,
   },
   pitchMetersInfoButton: {
     position: 'absolute',
@@ -1260,6 +1562,55 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: Colors.textPrimary,
     lineHeight: 14,
+  },
+  pitchMetersCollapseButton: {
+    right: 38,
+  },
+  pitchMetersCollapseButtonText: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: Colors.textPrimary,
+    lineHeight: 16,
+  },
+  playerInfoTab: {
+    position: 'absolute',
+    bottom: 12,
+    marginBottom: 30,
+    zIndex: 14,
+    width: 72,
+    height: 100,
+    backgroundColor: '#16181D',
+    borderWidth: 1,
+    borderColor: '#2B2F38',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    boxShadow: '0px 3px 5px rgba(0,0,0,0.35)',
+    elevation: 6,
+  },
+  playerInfoTabLeft: {
+    left: 0,
+    borderLeftWidth: 0,
+    borderTopRightRadius: 14,
+    borderBottomRightRadius: 14,
+  },
+  playerInfoTabRight: {
+    right: 0,
+    borderRightWidth: 0,
+    borderTopLeftRadius: 14,
+    borderBottomLeftRadius: 14,
+  },
+  playerInfoTabIcon: {
+    width: 56,
+    height: 56,
+  },
+  playerInfoTabText: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: Colors.textPrimary,
+    lineHeight: 22,
   },
   reactionOverlay: {
     position: 'absolute',
@@ -1295,13 +1646,5 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 4,
     overflow: 'hidden',
-  },
-  battedBallOverlay: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 132,
-    alignItems: 'center',
-    zIndex: 20,
   },
 });

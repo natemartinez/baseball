@@ -11,12 +11,10 @@ import {
 } from 'react-native';
 import Svg, {
   Ellipse,
-  Line,
+  Polygon,
   Rect,
   Text as SvgText,
   G,
-  Path,
-  Image as SvgImage,
 } from 'react-native-svg';
 import type {
   BatterInfo,
@@ -25,6 +23,7 @@ import type {
   ExecutionTelemetry,
   PitcherAbilityTier,
   TimingTier,
+  PitchAnimation,
 } from '../../types/api';
 import { STRIKE_ZONES } from '../../types/api';
 import {
@@ -39,8 +38,16 @@ import {
   getMaxErrorRadiusInches,
 } from '../../services/gamedayMath';
 import { Colors } from '../../theme/colors';
-
-const BALL_ICON = require('../../../assets/ball-icon.png');
+import { BaseballSpriteSvg } from '../common/BaseballSpriteSvg';
+import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
+import { resolveBatterSide } from '../gamefield/battingMath';
+import {
+  buildOuterLZonePolygons,
+  getZoneSlg,
+  resolveCornerQuadrantHeat,
+  resolveInnerZoneHeat,
+  resolveZoneHeatColor,
+} from './strikeZoneHeatmap';
 
 interface StrikeZoneGridWidgetProps {
   selectedZone: string;
@@ -59,6 +66,8 @@ interface StrikeZoneGridWidgetProps {
   showZoneLabels?: boolean;
   /** Render the surrounding chase elements fully invisible (default false). */
   chaseTransparent?: boolean;
+  /** Effective bat side used to orient the batter-relative heatmap (defaults to handedness). */
+  batterSide?: 'L' | 'R';
   /** Show the latest-pitch summary below the grid (default true). */
   showPitchSummary?: boolean;
   /** Visual scale applied by the parent overlay; corrects web responder coordinates. */
@@ -76,11 +85,11 @@ interface StrikeZoneGridWidgetProps {
 
   // Milestone 4 R5 Telemetry & Reticle Props:
   executionTelemetry?: ExecutionTelemetry | null;
-  chargingProgress?: number | null;
-  isCharging?: boolean;
   pitcherAbilityTier?: PitcherAbilityTier;
   effectiveCommand?: number;
   realizedLocation?: { x: number; z: number } | null;
+  /** Animation for the currently selected pitch, used by the ball marker. */
+  selectedPitchAnimation?: PitchAnimation | null;
 }
 
 interface NumberedPitch {
@@ -105,6 +114,7 @@ export function StrikeZoneGridWidget({
   onSetGloveTarget,
   showZoneLabels = true,
   chaseTransparent = false,
+  batterSide,
   showPitchSummary = true,
   coordinateScaleX = 1,
   coordinateScaleY = 1,
@@ -112,12 +122,16 @@ export function StrikeZoneGridWidget({
   showPitchRadius = false,
   recommendedTarget,
   executionTelemetry,
-  chargingProgress,
-  isCharging = false,
   pitcherAbilityTier,
   effectiveCommand,
   realizedLocation,
+  selectedPitchAnimation,
 }: StrikeZoneGridWidgetProps) {
+  const markerAnimation =
+    selectedPitchAnimation ??
+    resolvePitchAnimation(latestPitch) ??
+    resolvePitchAnimation(latestPitch?.gameday_packet?.execution) ??
+    null;
   const sourcePitches =
     atBatPitches !== undefined
       ? atBatPitches
@@ -128,6 +142,37 @@ export function StrikeZoneGridWidget({
     pitch,
     number: i + 1,
   }));
+  const resolvedHeatSide = batterSide ?? resolveBatterSide(currentBatter.handedness);
+  const innerZoneHeat = useMemo(
+    () => resolveInnerZoneHeat(currentBatter.hot_zones, resolvedHeatSide),
+    [currentBatter.hot_zones, resolvedHeatSide],
+  );
+  const cornerQuadrantHeat = useMemo(
+    () => resolveCornerQuadrantHeat(currentBatter.hot_zones, resolvedHeatSide),
+    [currentBatter.hot_zones, resolvedHeatSide],
+  );
+  const heatSignature = useMemo(() => {
+    const zones = currentBatter.hot_zones ?? {};
+    const serializedZones = Object.keys(zones)
+      .sort()
+      .map((key) => `${key}:${zones[key]}`)
+      .join('|');
+    return `${currentBatter.id}:${resolvedHeatSide}:${serializedZones}`;
+  }, [currentBatter.id, currentBatter.hot_zones, resolvedHeatSide]);
+  const heatFade = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    heatFade.stopAnimation();
+    heatFade.setValue(0);
+    const animation = Animated.timing(heatFade, {
+      toValue: 1,
+      duration: 150,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: Platform.OS !== 'web',
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [heatFade, heatSignature]);
 
   // The responder lives on a transparent overlay that exactly covers the grid
   // box. This keeps locationX/locationY in the grid's coordinate space instead
@@ -149,6 +194,37 @@ export function StrikeZoneGridWidget({
     return (
       <View style={styles.container}>
         <View style={styles.fieldBox}>
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.fieldHeatLayer, { opacity: heatFade }]}
+          >
+            <Svg width={GRID_WIDTH} height={GRID_HEIGHT}>
+              {cornerQuadrantHeat.map((quadrant) => (
+                <Polygon
+                  key={quadrant.id}
+                  points={FIELD_OUTER_L_POLYGONS[quadrant.id]}
+                  fill={resolveZoneHeatColor(quadrant.slg, 'field')}
+                  stroke="rgba(15, 23, 42, 0.28)"
+                  strokeWidth={1}
+                />
+              ))}
+              {innerZoneHeat.map((row, rowIndex) =>
+                row.map((cell, colIndex) => (
+                  <Rect
+                    key={`field-heat-${rowIndex}-${colIndex}`}
+                    x={CONTENT_LEFT + colIndex * FIELD_HEAT_CELL_PX}
+                    y={CONTENT_TOP + rowIndex * FIELD_HEAT_CELL_PX}
+                    width={FIELD_HEAT_CELL_PX}
+                    height={FIELD_HEAT_CELL_PX}
+                    fill={resolveZoneHeatColor(cell.slg, 'field')}
+                    stroke="rgba(15, 23, 42, 0.22)"
+                    strokeWidth={1}
+                  />
+                )),
+              )}
+            </Svg>
+          </Animated.View>
+
           {/* One visible rectangle: the rulebook strike zone, edge inclusive. */}
           <View style={styles.strikeZoneRect} />
 
@@ -160,11 +236,10 @@ export function StrikeZoneGridWidget({
               markerScaleY={coordinateScaleY}
               showPitchRadius={showPitchRadius}
               executionTelemetry={executionTelemetry}
-              chargingProgress={chargingProgress}
-              isCharging={isCharging}
               pitcherAbilityTier={pitcherAbilityTier}
               effectiveCommand={effectiveCommand}
               realizedLocation={realizedLocation}
+              animation={markerAnimation}
             />
           </View>
 
@@ -239,11 +314,10 @@ export function StrikeZoneGridWidget({
             markerScaleY={coordinateScaleY}
             showPitchRadius={showPitchRadius}
             executionTelemetry={executionTelemetry}
-            chargingProgress={chargingProgress}
-            isCharging={isCharging}
             pitcherAbilityTier={pitcherAbilityTier}
             effectiveCommand={effectiveCommand}
             realizedLocation={realizedLocation}
+            animation={markerAnimation}
           />
           <ChaseZonePill
             zoneId={STRIKE_ZONES.CHASE_AWAY}
@@ -379,6 +453,16 @@ const CLOUD_PAD_PX = 64;
 const CLOUD_SIZE = STRIKE_ZONE_SIZE + CLOUD_PAD_PX * 2;
 const PX_PER_INCH_X = GRID_CONTENT_PX / 17;
 const PX_PER_INCH_Y = GRID_CONTENT_PX / 24;
+
+const FIELD_HEAT_CELL_PX = GRID_CONTENT_PX / 3;
+const FIELD_OUTER_L_POLYGONS = buildOuterLZonePolygons({
+  outerWidth: GRID_WIDTH,
+  outerHeight: GRID_HEIGHT,
+  innerLeft: CONTENT_LEFT,
+  innerTop: CONTENT_TOP,
+  innerRight: CONTENT_RIGHT,
+  innerBottom: CONTENT_BOTTOM,
+});
 
 /**
  * The visible layout has three bands on each side:
@@ -537,11 +621,10 @@ function InnerStrikeZone3x3({
   markerScaleY,
   showPitchRadius,
   executionTelemetry,
-  chargingProgress,
-  isCharging,
   pitcherAbilityTier,
   effectiveCommand,
   realizedLocation,
+  animation,
 }: {
   selectedZone: string;
   onSelectZone: (z: string) => void;
@@ -554,11 +637,10 @@ function InnerStrikeZone3x3({
   markerScaleY: number;
   showPitchRadius?: boolean;
   executionTelemetry?: ExecutionTelemetry | null;
-  chargingProgress?: number | null;
-  isCharging?: boolean;
   pitcherAbilityTier?: PitcherAbilityTier;
   effectiveCommand?: number;
   realizedLocation?: { x: number; z: number } | null;
+  animation?: PitchAnimation | null;
 }) {
   return (
     <View style={styles.innerGrid}>
@@ -589,11 +671,10 @@ function InnerStrikeZone3x3({
         markerScaleY={markerScaleY}
         showPitchRadius={showPitchRadius}
         executionTelemetry={executionTelemetry}
-        chargingProgress={chargingProgress}
-        isCharging={isCharging}
         pitcherAbilityTier={pitcherAbilityTier}
         effectiveCommand={effectiveCommand}
         realizedLocation={realizedLocation}
+        animation={animation}
       />
     </View>
   );
@@ -606,11 +687,10 @@ interface GloveCloudOverlayProps {
   markerScaleY: number;
   showPitchRadius?: boolean;
   executionTelemetry?: ExecutionTelemetry | null;
-  chargingProgress?: number | null;
-  isCharging?: boolean;
   pitcherAbilityTier?: PitcherAbilityTier;
   effectiveCommand?: number;
   realizedLocation?: { x: number; z: number } | null;
+  animation?: PitchAnimation | null;
 }
 
 function GloveCloudOverlay({
@@ -620,11 +700,10 @@ function GloveCloudOverlay({
   markerScaleY,
   showPitchRadius = false,
   executionTelemetry,
-  chargingProgress,
-  isCharging = false,
   pitcherAbilityTier,
   effectiveCommand,
   realizedLocation,
+  animation,
 }: GloveCloudOverlayProps) {
   const markerPx = gloveTarget ? statcastToGrid(gloveTarget.x, gloveTarget.z) : null;
   if (!markerPx) return null;
@@ -667,29 +746,6 @@ function GloveCloudOverlay({
   const ballWidth = centerBallSize / markerSx;
   const ballHeight = centerBallSize / markerSy;
 
-  // Charging arc calculation (clockwise from 12 o'clock)
-  const showCharging = isCharging && chargingProgress != null && chargingProgress > 0;
-  const rho = Math.max(0, Math.min(chargingProgress ?? 0, 1.5));
-  const rxRing = rxBase + 6 / markerSx;
-  const ryRing = ryBase + 6 / markerSy;
-
-  let arcColor = '#EF4444';
-  if (rho >= 0.65 && rho < 0.85) arcColor = '#F59E0B';
-  else if (rho >= 0.85 && rho < 0.95) arcColor = '#10B981';
-  else if (rho >= 0.95 && rho <= 1.05) arcColor = '#00E5FF';
-  else if (rho > 1.05 && rho <= 1.15) arcColor = '#10B981';
-  else if (rho > 1.15 && rho <= 1.35) arcColor = '#F59E0B';
-  else if (rho > 1.35) arcColor = '#EF4444';
-
-  const fraction = Math.min(rho, 1.0);
-  const sweepAngle = Math.min(0.9999, fraction) * 2 * Math.PI;
-  const x0 = cx;
-  const y0 = cy - ryRing;
-  const x1 = cx + rxRing * Math.sin(sweepAngle);
-  const y1 = cy - ryRing * Math.cos(sweepAngle);
-  const largeArcFlag = sweepAngle > Math.PI ? 1 : 0;
-  const arcD = `M ${x0} ${y0} A ${rxRing} ${ryRing} 0 ${largeArcFlag} 1 ${x1} ${y1}`;
-
   // Executed fill color
   let executedFill = 'rgba(255, 255, 255, 0.05)';
   if (timingTier === 'PERFECT') executedFill = 'rgba(0, 229, 255, 0.18)';
@@ -727,49 +783,13 @@ function GloveCloudOverlay({
           />
         )}
 
-        {/* Layer c: Charging Windup Ring (concentric SVG arc charging clockwise) */}
-        {showCharging && (
-          <G>
-            {/* Background ring track */}
-            <Ellipse
-              cx={cx}
-              cy={cy}
-              rx={rxRing}
-              ry={ryRing}
-              stroke="rgba(75, 85, 99, 0.35)"
-              strokeWidth={2.5 / minScale}
-              fill="none"
-            />
-            {/* Dynamic arc */}
-            {sweepAngle > 0.01 && (
-              <Path
-                d={arcD}
-                stroke={arcColor}
-                strokeWidth={3.0 / minScale}
-                fill="none"
-                strokeLinecap="round"
-              />
-            )}
-            {/* 12 o'clock sweet spot notch */}
-            <Line
-              x1={cx}
-              y1={cy - ryRing - 4 / markerSy}
-              x2={cx}
-              y2={cy - ryRing + 4 / markerSy}
-              stroke="#FFFFFF"
-              strokeWidth={2 / minScale}
-            />
-          </G>
-        )}
-
         {/* Center Baseball Icon */}
-        <SvgImage
-          href={BALL_ICON}
-          x={cx - ballWidth / 2}
-          y={cy - ballHeight / 2}
+        <BaseballSpriteSvg
+          animation={animation}
+          cx={cx}
+          cy={cy}
           width={ballWidth}
           height={ballHeight}
-          preserveAspectRatio="none"
         />
 
         {/* Layer e: Timing Feedback Badge pop-in ('PERFECT!', 'EARLY • OKAY') mounted below executed circle */}
@@ -900,16 +920,8 @@ function InnerZoneCell({
 }) {
   const isSelected = selectedZone === zoneId;
   const zonePitches = pitches.filter((p) => p.pitch.actual_zone === zoneId);
-  const slg = currentBatter.hot_zones[zoneId] ?? 0.35;
-
-  const heatBg =
-    slg >= 0.8
-      ? 'rgba(183, 28, 28, 0.65)'
-      : slg >= 0.6
-        ? 'rgba(191, 54, 12, 0.62)'
-        : slg >= 0.45
-          ? 'rgba(255, 143, 0, 0.5)'
-          : 'rgba(55, 71, 79, 0.28)';
+  const slg = getZoneSlg(currentBatter.hot_zones, zoneId);
+  const heatBg = resolveZoneHeatColor(slg, 'selector');
 
   const slgLabel = '.' + String(Math.floor(slg * 1000)).padStart(3, '0');
 
@@ -1227,6 +1239,13 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: 'rgba(27, 36, 48, 0.14)',
     pointerEvents: 'none',
+  },
+  fieldHeatLayer: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    width: GRID_WIDTH,
+    height: GRID_HEIGHT,
   },
   fieldGloveLayer: {
     position: 'absolute',

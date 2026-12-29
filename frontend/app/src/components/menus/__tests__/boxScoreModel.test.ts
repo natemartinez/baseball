@@ -26,7 +26,7 @@ function makeGameState(overrides: Record<string, unknown> = {}): GameState {
       contact: 72,
       vision: 74,
       hot_zones: {},
-      stats: { at_bats: 2, hits: 1, rbis: 1, home_runs: 0 },
+      stats: { at_bats: 2, hits: 1, rbis: 1, home_runs: 0, runs: 1, grounded_into_double_play: 0 },
     },
     current_pitcher: {
       id: 101,
@@ -100,6 +100,8 @@ describe('buildBoxScoreModel', () => {
     assert.strictEqual(model.away.batters[0].at_bats, 2);
     assert.strictEqual(model.away.batters[0].hits, 1);
     assert.strictEqual(model.away.batters[0].rbis, 1);
+    assert.strictEqual(model.away.batters[0].runs, 1);
+    assert.strictEqual(model.away.batters[0].grounded_into_double_play, 0);
     assert.strictEqual(model.away.batters[1].at_bats, 0);
     assert.strictEqual(model.away.hits, 1);
     assert.strictEqual(model.away.pitchers.length, 0);

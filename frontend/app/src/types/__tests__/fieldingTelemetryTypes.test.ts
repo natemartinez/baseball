@@ -75,5 +75,45 @@ describe('Fielding Telemetry Type Contract', () => {
     assert.deepEqual(activeBall.fielderStart, [0.0, 335.0]);
     assert.deepEqual(activeBall.interceptPoint, [0.0, 325.0, 3.5]);
   });
+
+  it('supports optional trajectory events and contact spin metadata on wire and scene models', () => {
+    const rawTrace: BattedBallTelemetry = {
+      exit_velocity_mph: 112.0,
+      launch_angle_deg: 11.0,
+      spray_angle_deg: 40.0,
+      hang_time_s: 4.8,
+      apex_height_ft: 28.0,
+      distance_ft: 342.0,
+      landing_x_ft: 220.0,
+      landing_y_ft: 262.0,
+      sample_count: 3,
+      samples: [
+        [0, 0, 3, 0],
+        [224, 268, 4.2, 2.3],
+        [218, 261, 0, 4.8],
+      ],
+      events: [
+        { t: 2.3, type: 'WALL_HIT', p: [224, 268, 4.2] },
+        { t: 4.8, type: 'REST', p: [218, 261, 0] },
+      ],
+      backspin_rpm: 1150,
+      sidespin_rpm: 820,
+      model_version: '3d-collision-v1',
+    };
+
+    const activeBall: ActiveBattedBallData = {
+      id: 'batted-wall-1',
+      hangTime: rawTrace.hang_time_s,
+      samples: rawTrace.samples,
+      events: rawTrace.events,
+      backspinRpm: rawTrace.backspin_rpm,
+      sidespinRpm: rawTrace.sidespin_rpm,
+    };
+
+    assert.equal(activeBall.events?.length, 2);
+    assert.equal(activeBall.events?.[0].type, 'WALL_HIT');
+    assert.equal(activeBall.backspinRpm, 1150);
+    assert.equal(activeBall.sidespinRpm, 820);
+  });
 });
 

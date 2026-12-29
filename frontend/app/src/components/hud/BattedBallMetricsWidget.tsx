@@ -75,7 +75,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    width: 280,
+    width: '100%',
+    maxWidth: 280,
+    alignSelf: 'flex-start',
     gap: 6,
   },
   header: {

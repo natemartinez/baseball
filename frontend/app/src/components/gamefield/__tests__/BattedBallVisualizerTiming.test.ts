@@ -5,6 +5,11 @@ import {
   sampleBallScenePosition,
   sampleBallGroundTrajectory,
 } from '../../camera/cameraShots';
+import {
+  buildTrajectoryCurvePoints,
+  sampleBattedBallTrajectory,
+} from '../battedBallTrajectory';
+import type { TrajectoryEvent } from '../../../types/api';
 
 describe('Batted Ball Trajectory Time-Aware Sampling', () => {
   it('resolves interpolation segment and alpha using sample timestamps', () => {
@@ -59,5 +64,40 @@ describe('Batted Ball Trajectory Time-Aware Sampling', () => {
 
     const scenePos = sampleBallScenePosition(samples, 2.5, 2.0);
     assert.equal(scenePos[2], -100);
+  });
+
+  it('uses event-aware Hermite spline for curved airborne arcs while breaking cleanly at WALL_HIT and TOUCHDOWN', () => {
+    // Pure parabola z(t) = 3 + 40*t - 16*t^2 sampled at [0, 0.5, 1.0, 1.5]
+    const airSamples: [number, number, number, number][] = [
+      [0, 0, 3, 0.0],
+      [0, 50, 19, 0.5],
+      [0, 100, 27, 1.0],
+      [0, 150, 27, 1.5],
+    ];
+    // At t = 0.25, linear midpoint would be 11.0 ft; parabola height is 12.0 ft
+    const midAir = sampleBallScenePosition(airSamples, 0.25, 1.5);
+    assert.ok(midAir[1] > 11.5, `Expected arched spline > 11.5 ft, got ${midAir[1]}`);
+    assert.ok(Math.abs(midAir[1] - 12.0) < 0.05);
+
+    // Wall carom: approaches y=350 at t=2.0, rebounds sharply inward to y=320 at t=3.0
+    const wallSamples: [number, number, number, number][] = [
+      [0, 0, 3, 0.0],
+      [0, 180, 14, 1.0],
+      [0, 350, 5, 2.0],
+      [0, 320, 0, 3.0],
+    ];
+    const events: TrajectoryEvent[] = [
+      { t: 2.0, type: 'WALL_HIT', p: [0, 350, 5] },
+      { t: 3.0, type: 'REST', p: [0, 320, 0] },
+    ];
+    // Before and after wall hit, ball must never overshoot past the 350 ft wall face
+    for (let t = 0.0; t <= 3.0; t += 0.05) {
+      const sampled = sampleBattedBallTrajectory(wallSamples, t, 3.0, events);
+      assert.ok(sampled.pos[1] <= 350.001, `Wall overshoot at t=${t}: y=${sampled.pos[1]}`);
+      assert.ok(sampled.pos[2] >= 0.0, `Under-turf overshoot at t=${t}: z=${sampled.pos[2]}`);
+    }
+
+    const curvePts = buildTrajectoryCurvePoints(wallSamples, 3.0, events, 3);
+    assert.ok(curvePts.length > wallSamples.length);
   });
 });

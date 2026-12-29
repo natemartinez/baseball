@@ -13,6 +13,8 @@ import Svg, {
 import type { PitchDetails } from '../../types/api';
 import type { Gameday2DPitchPacket } from '../../types/gameday';
 import { Colors } from '../../theme/colors';
+import { BaseballSpriteSvg } from '../common/BaseballSpriteSvg';
+import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
 import {
   calculatePitchPoint,
   defaultRelease,
@@ -176,6 +178,12 @@ export function PitchTrajectoryWidget({
   );
   const [progress, setProgress] = useState(0);
   const rafRef = useRef<number | null>(null);
+  const animation = resolvePitchAnimation({
+    ...(pitch?.gameday_packet?.execution ?? {}),
+    ...(pitch ?? {}),
+    animation:
+      pitch?.animation ?? pitch?.gameday_packet?.execution?.animation ?? null,
+  });
 
   useEffect(() => {
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -266,13 +274,13 @@ export function PitchTrajectoryWidget({
 
         {/* Moving baseball */}
         {ball && (
-          <Circle
+          <BaseballSpriteSvg
+            animation={animation}
             cx={ball.x}
             cy={ball.y}
-            r={ballRadius}
-            fill="#ECC94B"
-            stroke="#D69E2E"
-            strokeWidth={1.5}
+            width={ballRadius * 2}
+            height={ballRadius * 2}
+            elapsedMs={progress * geometry.flightMs}
           />
         )}
       </Svg>

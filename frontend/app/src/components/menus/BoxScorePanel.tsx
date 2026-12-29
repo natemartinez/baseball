@@ -18,9 +18,11 @@ function BatterRow({ line }: { line: BoxScoreBatterLine }) {
         </Text>
       </View>
       <Text style={styles.statCell}>{line.at_bats}</Text>
+      <Text style={styles.statCell}>{line.runs}</Text>
       <Text style={styles.statCell}>{line.hits}</Text>
       <Text style={styles.statCell}>{line.rbis}</Text>
       <Text style={styles.statCell}>{line.home_runs}</Text>
+      <Text style={styles.statCell}>{line.grounded_into_double_play}</Text>
     </View>
   );
 }
@@ -64,9 +66,11 @@ function TeamSection({ team }: { team: TeamBoxScore }) {
             <Text style={[styles.orderCell, styles.tableHeaderText]}>#</Text>
             <Text style={[styles.nameCell, styles.tableHeaderText]}>BATTER</Text>
             <Text style={[styles.statCell, styles.tableHeaderText]}>AB</Text>
+            <Text style={[styles.statCell, styles.tableHeaderText]}>R</Text>
             <Text style={[styles.statCell, styles.tableHeaderText]}>H</Text>
             <Text style={[styles.statCell, styles.tableHeaderText]}>RBI</Text>
             <Text style={[styles.statCell, styles.tableHeaderText]}>HR</Text>
+            <Text style={[styles.statCell, styles.tableHeaderText]}>GIDP</Text>
           </View>
           {team.batters.map((line) => (
             <BatterRow key={`${line.id}-${line.batting_order}`} line={line} />
@@ -284,7 +288,7 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
   },
   statCell: {
-    width: 30,
+    width: 24,
     textAlign: 'center',
     fontSize: 10,
     fontWeight: '700',

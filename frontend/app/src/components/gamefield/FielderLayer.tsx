@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 
@@ -10,7 +10,9 @@ import {
   type FielderRenderState,
 } from './fielderKinematics';
 import { CatchIndicator } from './CatchIndicator';
+import { resolveFielderThrowTarget } from './playTimeline';
 import { DEFAULT_TEAM_UNIFORM, type TeamUniform } from './teamUniforms';
+import { MetsCap } from './MetsCap';
 import { YankeeCap } from './YankeeCap';
 import { useGameStore } from '../../store/gameStore';
 
@@ -83,6 +85,19 @@ export const FielderLayer = React.memo(function FielderLayer({
   const activeBallIdRef = useRef<string | null>(null);
   const atBaselineRef = useRef(true);
   const [showCatch, setShowCatch] = useState(false);
+  const activeDefense = useGameStore((s) => s.gameState?.active_defense);
+  const fielderSprintSpeedsFps = useMemo(() => {
+    const speeds: Record<string, number> = {};
+    const fielders = activeDefense?.fielders;
+    if (!fielders) return speeds;
+    for (const [positionId, fielder] of Object.entries(fielders)) {
+      const speed = fielder.sprint_speed_fps;
+      if (typeof speed === 'number' && Number.isFinite(speed)) {
+        speeds[positionId] = speed;
+      }
+    }
+    return speeds;
+  }, [activeDefense]);
 
   // Map of Three.js group refs for each fielder
   const groupRefs = useRef<Map<string, THREE.Group>>(new Map());
@@ -129,6 +144,7 @@ export const FielderLayer = React.memo(function FielderLayer({
         activeStartStatcast: activeBattedBall.fielderStart,
         activeTargetStatcast: activeBattedBall.interceptPoint,
         samples: activeBattedBall.samples,
+        events: activeBattedBall.events,
         elapsedTime: elapsed,
         totalDuration: hangTime,
         isFielded: activeBattedBall.fielded,
@@ -137,6 +153,7 @@ export const FielderLayer = React.memo(function FielderLayer({
         fieldingType: activeBattedBall.fieldingType,
         reactionDelaySec: activeBattedBall.reactionDelaySec,
         directionAngleDeg: activeBattedBall.directionAngleDeg,
+        fielderSprintSpeedsFps,
       });
 
       for (const fielder of FIELDERS) {
@@ -157,6 +174,30 @@ export const FielderLayer = React.memo(function FielderLayer({
               ? Math.min(1.0, delta / 0.18)
               : Math.min(1.0, delta / 0.08);
           group.rotation.y += angleDiff * rotAlpha;
+        }
+      }
+
+      if (Array.isArray(activeBattedBall.throws) && activeBattedBall.throws.length > 0) {
+        for (const fielder of FIELDERS) {
+          const targetInfo = resolveFielderThrowTarget(fielder.id, activeBattedBall.throws);
+          if (!targetInfo || elapsed < targetInfo.throwStartTime) continue;
+          const group = groupRefs.current.get(fielder.id);
+          if (!group) continue;
+          const state = states.get(fielder.id);
+          const startPos = state ? state.scenePos : ([fielder.x, 0, -fielder.y] as [number, number, number]);
+          const targetScene = statcastToScene(targetInfo.target[0], targetInfo.target[1], 0);
+          const span = Math.max(0.05, targetInfo.arrivalTime - targetInfo.throwStartTime);
+          const alpha = Math.min(1, Math.max(0, (elapsed - targetInfo.throwStartTime) / span));
+          group.position.set(
+            startPos[0] + (targetScene[0] - startPos[0]) * alpha,
+            startPos[1] + (targetScene[1] - startPos[1]) * alpha,
+            startPos[2] + (targetScene[2] - startPos[2]) * alpha,
+          );
+          const heading = Math.atan2(
+            -(targetScene[0] - startPos[0]),
+            -(targetScene[2] - startPos[2]),
+          );
+          group.rotation.y = heading;
         }
       }
     } else if (!activeBattedBall && !atBaselineRef.current) {
@@ -184,6 +225,21 @@ export const FielderLayer = React.memo(function FielderLayer({
           0.0,
         )
       : null;
+
+  const primitiveVisor = (
+    <mesh
+      position={FIELDER_MESH_DIMENSIONS.visor.position}
+      rotation={FIELDER_MESH_DIMENSIONS.visor.rotation}
+      castShadow={false}
+    >
+      <boxGeometry args={[...FIELDER_MESH_DIMENSIONS.visor.size]} />
+      <meshStandardMaterial color={uniform.helmet} roughness={0.5} />
+    </mesh>
+  );
+  const headFit = {
+    radius: FIELDER_MESH_DIMENSIONS.head.radius,
+    position: FIELDER_MESH_DIMENSIONS.head.position,
+  };
 
   return (
     <group>
@@ -226,33 +282,19 @@ export const FielderLayer = React.memo(function FielderLayer({
               <meshStandardMaterial color="#E2E8F0" roughness={0.6} />
             </mesh>
 
-            {/* Yankees cap GLB (primitive visor remains as fallback/other teams) */}
+            {/* Team cap GLB (primitive visor remains as fallback/other teams) */}
             {uniform.id === 'YANKEES' ? (
               <YankeeCap
-                head={{
-                  radius: FIELDER_MESH_DIMENSIONS.head.radius,
-                  position: FIELDER_MESH_DIMENSIONS.head.position,
-                }}
-                fallback={
-                  <mesh
-                    position={FIELDER_MESH_DIMENSIONS.visor.position}
-                    rotation={FIELDER_MESH_DIMENSIONS.visor.rotation}
-                    castShadow={false}
-                  >
-                    <boxGeometry args={[...FIELDER_MESH_DIMENSIONS.visor.size]} />
-                    <meshStandardMaterial color={uniform.helmet} roughness={0.5} />
-                  </mesh>
-                }
+                head={headFit}
+                fallback={primitiveVisor}
+              />
+            ) : uniform.id === 'METS' ? (
+              <MetsCap
+                head={headFit}
+                fallback={primitiveVisor}
               />
             ) : (
-              <mesh
-                position={FIELDER_MESH_DIMENSIONS.visor.position}
-                rotation={FIELDER_MESH_DIMENSIONS.visor.rotation}
-                castShadow={false}
-              >
-                <boxGeometry args={[...FIELDER_MESH_DIMENSIONS.visor.size]} />
-                <meshStandardMaterial color={uniform.helmet} roughness={0.5} />
-              </mesh>
+              primitiveVisor
             )}
 
             {/* Glove on left arm pointing forward */}

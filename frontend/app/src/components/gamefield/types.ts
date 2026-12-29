@@ -3,12 +3,19 @@ import type {
   BattedBallSample,
   BatSpec,
   CpuSwingPlan,
+  PitchAnimation,
   PlayerSummary,
+  PossessionTelemetry,
   SwingInputPayload,
+  ThrowTelemetry,
+  TrajectoryEvent,
 } from '../../types/api';
 import type { ControlMode, PitchPhase } from '../../store/gameStore';
 import type { GameCameraMode, ProjectedPlatePosition } from '../camera/types';
-import type { PitchTrailPreviewInput } from './pitchTrailProfile';
+import type {
+  PitchTrailLook,
+  PitchTrailPreviewInput,
+} from './pitchTrailProfile';
 import type { TeamUniform } from './teamUniforms';
 
 export type { GameCameraMode, ProjectedPlatePosition };
@@ -23,6 +30,8 @@ export interface ActivePitchData {
   /** Scene-space total break in feet: [hand-resolved horizontal, induced vertical]. */
   pfx: [number, number];
   flightTime: number;
+  animation?: PitchAnimation | null;
+  trail?: PitchTrailLook | null;
 }
 
 export interface ActiveBattedBallData {
@@ -43,6 +52,12 @@ export interface ActiveBattedBallData {
   chaseSpeedFps?: number | null;
   reactionDelaySec?: number | null;
   directionAngleDeg?: number | null;
+  throws?: ThrowTelemetry[];
+  playEndTime?: number;
+  possession?: PossessionTelemetry | null;
+  events?: TrajectoryEvent[] | null;
+  backspinRpm?: number | null;
+  sidespinRpm?: number | null;
 }
 
 export interface BattingLayerProps {
@@ -76,6 +91,7 @@ export interface GameFieldProps {
   cpuSwingPlan?: CpuSwingPlan | null;
   onBattingSwingSubmit?: (swing: SwingInputPayload) => void;
   pitchPreview?: PitchTrailPreviewInput | null;
+  tunnelComparisonEnabled?: boolean;
   battingUniform?: TeamUniform;
   fieldingUniform?: TeamUniform;
 }

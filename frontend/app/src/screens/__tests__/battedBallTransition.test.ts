@@ -2,7 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { resolveGameCameraMode } from '../../components/camera/cameraShots';
-import { isValidBattedBallTrace } from '../../services/battedBallValidation';
+import {
+  isValidBattedBallTrace,
+  resolveBattedBallTelemetryForDisplay,
+} from '../../services/battedBallValidation';
 import type { GameCameraMode, ActiveBattedBallData } from '../../components/gamefield/types';
 import type { BattedBallTelemetry } from '../../types/api';
 
@@ -66,13 +69,10 @@ class BattedBallLifecycleSimulator {
   }
 
   get battedBallTelemetry(): BattedBallTelemetry | null {
-    if (this.pitchPhase === 'REACTING' || this.pitchPhase === 'BATTED_BALL') {
-      return this.latestPitchBattedBall;
-    }
-    if (this.pitchPhase === 'IDLE' && (this.resultCameraHold || this.debugCameraMode !== null)) {
-      return this.latestPitchBattedBall;
-    }
-    return null;
+    return resolveBattedBallTelemetryForDisplay({
+      pitchPhase: this.pitchPhase,
+      latestTrace: this.latestPitchBattedBall,
+    });
   }
 
   /**
@@ -187,6 +187,8 @@ describe('Batted Ball Contact Result to Next Batter Transition', () => {
     assert.equal(sim.cameraMode, 'GROUNDER');
     assert.equal(sim.isBattedBallCameraActive, true);
     assert.equal(sim.isControlsDisabled, true);
+    // Metrics stay hidden until the outcome is published.
+    assert.equal(sim.battedBallTelemetry, null);
 
     // 2. Flight completes: handleBattedBallComplete sets hold & completeBattedBall sets IDLE
     sim.resultCameraHold = true;
@@ -200,7 +202,8 @@ describe('Batted Ball Contact Result to Next Batter Transition', () => {
     assert.notEqual(sim.activeTimer, null);
     assert.equal(sim.activeTimer?.ms, 1600);
 
-    // During the 1600ms hold, camera and metrics stay on the landing ball
+    // During the 1600ms hold, camera stays on the landing ball and the
+    // revealed batted-ball metrics are shown.
     assert.equal(sim.cameraMode, 'GROUNDER');
     assert.equal(sim.isBattedBallCameraActive, true);
     assert.notEqual(sim.battedBallTelemetry, null);
@@ -214,11 +217,15 @@ describe('Batted Ball Contact Result to Next Batter Transition', () => {
     assert.equal(sim.activeBattedBall, null);
     assert.equal(sim.cameraMode, 'PITCH'); // Camera snaps back to home plate / batter view!
     assert.equal(sim.isBattedBallCameraActive, false);
-    assert.equal(sim.battedBallTelemetry, null); // Metrics card dismisses!
+    assert.notEqual(sim.battedBallTelemetry, null); // Metrics persist with the revealed pitch
     assert.equal(sim.isControlsDisabled, false); // Controls unlocked!
     assert.equal(sim.battingInputEnabled, true); // Batting controls ready for next batter!
     assert.equal(sim.isBattingPracticeAutoPitchAllowed, true); // Practice auto-feed ready to pitch!
     assert.equal(sim.currentBatterName, 'Batter 2 (Next)'); // New batter ready!
+
+    // The next pitch clears the displayed metrics while in flight.
+    sim.pitchPhase = 'IN_FLIGHT';
+    assert.equal(sim.battedBallTelemetry, null);
   });
 
   it('preserves debug hit launcher autonomy when debugCameraMode is active', () => {

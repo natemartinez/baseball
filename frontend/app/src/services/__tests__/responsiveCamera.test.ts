@@ -11,12 +11,14 @@ import {
   PITCH_SHOT,
   computeAdaptiveBattedBallShot,
   computeBroadcastTrackingPose,
+  computeFollowBallPose,
   computeGrounderShot,
   computeIsometricFollowPose,
   getResponsiveCameraShot,
   resolveGameCameraMode,
   sampleBallGroundTrajectory,
   sampleBallScenePosition,
+  samplePlayCameraState,
 } from '../../components/camera/cameraShots.ts';
 
 describe('Responsive Camera Shot Director', () => {
@@ -538,6 +540,95 @@ describe('Responsive Camera Shot Director', () => {
     it('respects manual BIRDSEYE mode when no batted ball is active', () => {
       const mode = resolveGameCameraMode('IDLE', false, false, 'BIRDSEYE');
       assert.equal(mode, 'BIRDSEYE');
+    });
+  });
+
+  describe('computeFollowBallPose & samplePlayCameraState', () => {
+    it('translates camera across the field behind deep fly balls and line drives', () => {
+      const deepShot = computeFollowBallPose({
+        ballGroundPos: [90, 0, -320],
+        travelDirection: [0.27, 0, -0.96],
+        ballHeight: 42,
+        progress: 0.5,
+        isGrounder: false,
+        landingPos: [110, 0, -360],
+        aspect: 16 / 9,
+        launchAngle: 26,
+      });
+
+      assert.ok(deepShot.position[2] < -140, `Expected forward translation into field, got z=${deepShot.position[2]}`);
+      assert.ok(deepShot.position[0] > 40, `Expected lateral follow toward RF, got x=${deepShot.position[0]}`);
+      assert.ok(deepShot.target[1] > 10, `Expected elevated lookAt target, got y=${deepShot.target[1]}`);
+      assert.ok(deepShot.target[2] < -300);
+    });
+
+    it('translates smoothly behind grounders while keeping bounce target steady near turf', () => {
+      const ssGrounder = computeFollowBallPose({
+        ballGroundPos: [-42, 0, -118],
+        travelDirection: [-0.33, 0, -0.94],
+        ballHeight: 3.0,
+        progress: 0.6,
+        isGrounder: true,
+        aspect: 16 / 9,
+      });
+
+      assert.ok(ssGrounder.position[2] < -20, `Expected grounder follow cam forward z < -20, got ${ssGrounder.position[2]}`);
+      assert.ok(ssGrounder.position[0] < -15);
+      assert.ok(ssGrounder.target[1] >= 1.0 && ssGrounder.target[1] <= 3.0);
+    });
+
+    it('follows thrown balls across bases after pickup in samplePlayCameraState', () => {
+      const throws = [
+        {
+          thrower_id: 'SS',
+          receiver_id: '1B',
+          target_base: '1B',
+          throw_start_time_s: 1.5,
+          ball_arrival_time_s: 2.3,
+          target_point: [63.64, 63.64, 3.0] as [number, number, number],
+          samples: [
+            [-40, 118, 4, 1.5] as [number, number, number, number],
+            [12, 91, 7, 1.9] as [number, number, number, number],
+            [63.64, 63.64, 3, 2.3] as [number, number, number, number],
+          ],
+        },
+      ];
+      const battedSamples: [number, number, number, number][] = [
+        [0, 0, 3, 0],
+        [-40, 118, 0, 1.2],
+      ];
+
+      const midThrow = samplePlayCameraState(battedSamples, 1.9, 1.2, null, throws);
+      assert.equal(midThrow.isThrowPhase, true);
+      assert.ok(Math.abs(midThrow.groundPos[0] - 12) < 1.0);
+      assert.ok(Math.abs(midThrow.groundPos[2] - (-91)) < 1.0);
+      assert.ok(midThrow.travelDirection[0] > 0.5);
+
+      const throwPose = computeFollowBallPose({
+        ballGroundPos: midThrow.groundPos,
+        travelDirection: midThrow.travelDirection,
+        ballHeight: midThrow.ballHeight,
+        progress: 1.0,
+        isGrounder: true,
+        isThrowPhase: midThrow.isThrowPhase,
+        throwTargetPos: midThrow.throwTargetScenePos,
+        aspect: 16 / 9,
+      });
+      assert.ok(throwPose.target[0] > 12, 'Throw pose should lead toward 1B target');
+    });
+
+    it('handles NaN inputs cleanly in computeFollowBallPose', () => {
+      const safe = computeFollowBallPose({
+        ballGroundPos: [NaN, NaN, NaN],
+        travelDirection: [NaN, NaN, NaN],
+        ballHeight: NaN,
+        progress: NaN,
+        isGrounder: false,
+        aspect: NaN,
+      });
+      assert.ok(safe.position.every(Number.isFinite));
+      assert.ok(safe.target.every(Number.isFinite));
+      assert.ok(Number.isFinite(safe.fov));
     });
   });
 });

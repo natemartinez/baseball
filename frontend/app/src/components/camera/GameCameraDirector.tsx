@@ -4,11 +4,9 @@ import * as THREE from 'three';
 import {
   BASE_ASPECT,
   CAMERA_FAR_CLIP,
-  computeAdaptiveBattedBallShot,
-  computeGrounderShot,
-  computeIsometricFollowPose,
+  computeFollowBallPose,
   getResponsiveCameraShot,
-  sampleBallGroundTrajectory,
+  samplePlayCameraState,
   type CameraShot,
 } from './cameraShots';
 import type { GameCameraMode } from './types';
@@ -84,32 +82,15 @@ export const GameCameraDirector = React.memo(function GameCameraDirector({
       return;
     }
 
-    // Initial pose when transitioning into dynamic tracking (at contact / home plate)
-    const { groundPos: initGroundPos, travelDirection: initDir, ballHeight: initHeight } = activeBattedBall
-      ? sampleBallGroundTrajectory(activeBattedBall.samples, 0, activeBattedBall.hangTime)
-      : {
-          groundPos: [0, 0, 0] as [number, number, number],
-          travelDirection: [0, 0, -1] as [number, number, number],
-          ballHeight: 0,
-        };
-    const initialShot = mode === 'GROUNDER'
-      ? computeGrounderShot(initGroundPos, aspect)
-      : computeAdaptiveBattedBallShot(
-          initGroundPos,
-          initDir,
-          initHeight,
-          0,
-          false,
-          activeBattedBall?.landingPos,
-          aspect,
-          activeBattedBall?.launchAngle,
-        );
-    applyStaticShot(camera, initialShot, aspect);
-    currentTarget.current.set(
-      initialShot.target[0],
-      initialShot.target[1],
-      initialShot.target[2],
-    );
+    // Preserve current camera position so dynamic tracking glides smoothly out of PITCH
+    // instead of cutting abruptly. Update projection aspect if the viewport resized.
+    const perspective = camera as THREE.PerspectiveCamera;
+    if (typeof perspective.aspect === 'number' && Math.abs(perspective.aspect - aspect) > 1e-4) {
+      perspective.aspect = aspect;
+      perspective.near = 1.0;
+      perspective.far = CAMERA_FAR_CLIP;
+      perspective.updateProjectionMatrix();
+    }
   }, [camera, mode, activeBattedBall, size.width, size.height]);
 
   useEffect(() => {
@@ -144,29 +125,32 @@ export const GameCameraDirector = React.memo(function GameCameraDirector({
     const dt = Math.min(delta, 0.1);
     elapsedRef.current += dt;
 
-    // Sample ground coordinates, directional travel vector, and vertical height
-    const { groundPos, travelDirection, ballHeight } = sampleBallGroundTrajectory(
-      activeBattedBall.samples,
-      elapsedRef.current,
-      activeBattedBall.hangTime,
-    );
+    // Sample live ball state across batted-ball flight and base throws
+    const { groundPos, travelDirection, ballHeight, isThrowPhase, throwTargetScenePos } =
+      samplePlayCameraState(
+        activeBattedBall.samples,
+        elapsedRef.current,
+        activeBattedBall.hangTime,
+        activeBattedBall.events,
+        activeBattedBall.throws,
+      );
 
     const progress = Math.min(1.0, elapsedRef.current / Math.max(0.05, activeBattedBall.hangTime));
     const aspect =
       size.width > 0 && size.height > 0 ? size.width / size.height : BASE_ASPECT;
 
-    const targetShot = mode === 'GROUNDER'
-      ? computeGrounderShot(groundPos, aspect)
-      : computeAdaptiveBattedBallShot(
-          groundPos,
-          travelDirection,
-          ballHeight,
-          progress,
-          false,
-          activeBattedBall.landingPos,
-          aspect,
-          activeBattedBall.launchAngle,
-        );
+    const targetShot = computeFollowBallPose({
+      ballGroundPos: groundPos,
+      travelDirection,
+      ballHeight,
+      progress,
+      isGrounder: mode === 'GROUNDER',
+      isThrowPhase,
+      throwTargetPos: throwTargetScenePos,
+      landingPos: activeBattedBall.landingPos,
+      aspect,
+      launchAngle: activeBattedBall.launchAngle,
+    });
 
     tempPosition.current.set(
       targetShot.position[0],
@@ -179,14 +163,18 @@ export const GameCameraDirector = React.memo(function GameCameraDirector({
       targetShot.target[2],
     );
 
-    // Smooth damping: camera smoothly glides (0.16) and look-at tracks leading target (0.22)
-    camera.position.lerp(tempPosition.current, 0.16);
-    currentTarget.current.lerp(tempTarget.current, 0.22);
+    // Frame-rate independent exponential smoothing: smooth liftoff out of PITCH + responsive follow
+    const posRate = elapsedRef.current < 0.45 ? 4.8 : 6.2;
+    const posAlpha = 1 - Math.exp(-posRate * dt);
+    const targetAlpha = 1 - Math.exp(-11.0 * dt);
+    const fovAlpha = 1 - Math.exp(-5.5 * dt);
+
+    camera.position.lerp(tempPosition.current, posAlpha);
+    currentTarget.current.lerp(tempTarget.current, targetAlpha);
     camera.lookAt(currentTarget.current);
 
-    // Smoothly update FOV for dynamic zoom during flight
     if ('fov' in camera && typeof camera.fov === 'number' && Math.abs(camera.fov - targetShot.fov) > 0.05) {
-      camera.fov = THREE.MathUtils.lerp(camera.fov, targetShot.fov, 0.15);
+      camera.fov = THREE.MathUtils.lerp(camera.fov, targetShot.fov, fovAlpha);
       camera.updateProjectionMatrix();
     }
   });

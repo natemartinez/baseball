@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  BaserunningControlMode,
   BatterDecision,
   BattingDrillEntry,
   GameState,
@@ -7,6 +8,7 @@ import type {
   PitchResolveResponse,
   PitchThrowResponse,
   ResolvedPitchDetails,
+  RunnerDecisionIntent,
   SwingContactReport,
   SwingInputPayload,
   TeamLineup,
@@ -23,6 +25,8 @@ import type {
   SituationCategory,
 } from '../types/gameday';
 import { HttpGameService } from '../services/HttpGameService';
+import { playBundleCache, playCacheKey } from '../services/clientCache';
+import { runIdempotentRequest } from '../services/idempotentRetry';
 import {
   getZoneNominalTarget,
   isRulebookStrike,
@@ -32,6 +36,13 @@ import {
   calculateConfidenceDelta,
   applyHolisticConfidenceUpdate,
 } from '../services/confidenceModel';
+import {
+  applyStarBarDelta,
+  calculateStarBarDelta,
+  isStrikeoutPitchResult,
+  resolvePitchRatingState,
+  type PitchRatingState,
+} from '../services/pitchRatingModel';
 
 function ensureStrategyIntent(game?: GameState | null): GameState | null | undefined {
   if (!game) return game;
@@ -120,9 +131,7 @@ export async function runPreloadStep(
 function seededGamePatch(
   response: InitialStateResponse,
   seed: number,
-  previousPitchName: string,
 ): Partial<GameUiState> {
-  const firstPitch = response.game?.current_pitcher?.arsenal?.[0]?.name;
   return {
     initialResponse: response,
     gameState: ensureStrategyIntent(response.game) as GameState | null,
@@ -143,7 +152,7 @@ function seededGamePatch(
     isBattingDrillOpen: false,
     practiceSaved: null,
     isPlayerCardModalOpen: false,
-    selectedPitchName: previousPitchName || firstPitch || 'Four-Seam Fastball',
+    selectedPitchName: '',
     selectedTargetZone: STRIKE_ZONES.HEART,
     isPitching: false,
     errorMessage: null,
@@ -151,14 +160,20 @@ function seededGamePatch(
     pitcherStamina: {},
     pitcherConfidence: {},
     pitcherConsecutiveMisses: {},
-    pitcherEffectiveness: {},
+    pitcherPitchRatings: {},
   };
 }
 
 // ─── UI State ─────────────────────────────────────────────────────────────────
 
 export type LoadingState = 'idle' | 'loading' | 'success' | 'error';
-export type PitchPhase = 'IDLE' | 'IN_FLIGHT' | 'RESOLVING' | 'REACTING' | 'BATTED_BALL';
+export type PitchPhase =
+  | 'IDLE'
+  | 'IN_FLIGHT'
+  | 'RESOLVING'
+  | 'REACTING'
+  | 'BATTED_BALL'
+  | 'AWAITING_RUNNER_DECISIONS';
 export type ControlMode = 'PITCHING' | 'BATTING';
 
 export interface BattingDrillState {
@@ -243,8 +258,8 @@ export interface GameUiState {
   pitcherStamina: Record<number, number>;
   pitcherConfidence: Record<number, Record<string, number>>;
   pitcherConsecutiveMisses: Record<number, Record<string, number>>;
-  /** Per-pitcher, per-pitch physical stuff effectiveness (0–100). Starts at pitch's baseline stuff rating. */
-  pitcherEffectiveness: Record<number, Record<string, number>>;
+  /** Per-pitcher, per-pitch persistent star rating and star-progress bar. */
+  pitcherPitchRatings: Record<number, Record<string, PitchRatingState>>;
 }
 
 // ─── Actions ──────────────────────────────────────────────────────────────────
@@ -261,6 +276,12 @@ export interface GameActions {
 
   // Gameplay
   throwPitch(timingTier?: TimingTier, timingLabel?: string, pitchEffectiveness?: number): Promise<void>;
+  prefetchResolvePitch(options?: {
+    batterDecision?: BatterDecision;
+    batterApproach?: string;
+    contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
+  }): Promise<void>;
   resolvePitch(options?: {
     batterDecision?: BatterDecision;
     batterApproach?: string;
@@ -271,6 +292,8 @@ export interface GameActions {
   beginBattedBall(): void;
   completeBattedBall(): void;
   clearPendingPitch(): void;
+  submitRunnerDecisions(decisions: Record<string, RunnerDecisionIntent>): Promise<void>;
+  setBaserunningControl(team: 'home' | 'away', mode: BaserunningControlMode): Promise<void>;
   simAtBat(): Promise<void>;
   swapLineup(teamId: number, pos1: number, pos2: number): Promise<void>;
   swapRotation(teamId: number, pos1: number, pos2: number): Promise<void>;
@@ -320,6 +343,60 @@ const api = new HttpGameService(
   process.env['EXPO_PUBLIC_API_URL'] || process.env['API_BASE_URL'],
 );
 
+let inFlightResolve: {
+  actionId: string;
+  promise: Promise<PitchResolveResponse>;
+} | null = null;
+
+function resolveActionIdForThrow(
+  pendingThrow: PitchThrowResponse,
+  gameState: GameState | null,
+): string {
+  return (
+    pendingThrow.throw_id ??
+    `resolve-${pendingThrow.game_state?.state_revision ?? gameState?.state_revision ?? 0}-${pendingThrow.gameday_packet?.meta?.pitchNumber ?? 0}`
+  );
+}
+
+function executeResolveRequest(
+  pendingThrow: PitchThrowResponse,
+  gameState: GameState | null,
+  battingDrillActive: boolean,
+  actionId: string,
+  options?: {
+    batterDecision?: BatterDecision;
+    batterApproach?: string;
+    contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
+  },
+): Promise<PitchResolveResponse> {
+  const clientState = pendingThrow.game_state ?? gameState;
+  const promise = runIdempotentRequest(async () =>
+    battingDrillActive
+      ? api.practiceResolvePitch({
+          batterDecision: options?.batterDecision,
+          batterApproach: options?.batterApproach,
+          contact: options?.contact,
+          swingInput: options?.swingInput,
+          actionId,
+        })
+      : api.resolvePitch(
+          options?.batterDecision,
+          options?.batterApproach,
+          options?.contact,
+          options?.swingInput,
+          {
+            actionId,
+            preferPatch: true,
+            clientState,
+          },
+        ),
+  );
+  // Prevent unhandled-rejection warnings if cleared before resolvePitch consumes it
+  promise.catch(() => {});
+  return promise;
+}
+
 const initialState: GameUiState = {
   initialResponse: null,
   gameState: null,
@@ -363,7 +440,7 @@ const initialState: GameUiState = {
   pitcherStamina: {},
   pitcherConfidence: {},
   pitcherConsecutiveMisses: {},
-  pitcherEffectiveness: {},
+  pitcherPitchRatings: {},
 };
 
 export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
@@ -384,7 +461,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       const teams = teamsResponse.teams ?? [];
       const { teamsById, teamStrategiesByKey } = indexTeamsAndStrategies(teams);
       mergeGameStrategies(teamStrategiesByKey, response.game?.team_strategies);
-      const firstPitch = response.game?.current_pitcher?.arsenal?.[0]?.name;
       set((s) => ({
         initialResponse: response,
         gameState: ensureStrategyIntent(response.game) as GameState | null,
@@ -409,12 +485,12 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         battingDrill: null,
         isBattingDrillOpen: false,
         practiceSaved: null,
-        selectedPitchName: firstPitch || s.selectedPitchName || 'Four-Seam Fastball',
+        selectedPitchName: s.selectedPitchName,
         selectedTargetZone: s.selectedTargetZone || STRIKE_ZONES.HEART,
         pitcherStamina: {},
         pitcherConfidence: {},
         pitcherConsecutiveMisses: {},
-        pitcherEffectiveness: {},
+        pitcherPitchRatings: {},
       }));
     } catch (err: unknown) {
       const { message, envelope } = parseError(err);
@@ -423,6 +499,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   },
 
   async startNewGame(homeTeamId?: number, awayTeamId?: number) {
+    inFlightResolve = null;
     set({ loadingState: 'loading', errorMessage: null, errorEnvelope: null });
     try {
       const homeId = homeTeamId ?? get().selectedHomeTeamId ?? 1;
@@ -439,7 +516,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       const hydratedGame = ensureStrategyIntent(response.game ?? state) as GameState;
       const { teamsById, teamStrategiesByKey } = indexTeamsAndStrategies(teams);
       mergeGameStrategies(teamStrategiesByKey, hydratedGame.team_strategies);
-      const firstPitch = state.current_pitcher?.arsenal?.[0]?.name;
       set((s) => ({
         initialResponse: response,
         gameState: hydratedGame,
@@ -463,12 +539,12 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         isTeamSelectionOpen: false,
         practiceSaved: null,
         loadingState: 'success',
-        selectedPitchName: firstPitch || 'Four-Seam Fastball',
+        selectedPitchName: '',
         selectedTargetZone: STRIKE_ZONES.HEART,
         pitcherStamina: {},
         pitcherConfidence: {},
         pitcherConsecutiveMisses: {},
-        pitcherEffectiveness: {},
+        pitcherPitchRatings: {},
       }));
     } catch (err: unknown) {
       const { message, envelope } = parseError(err);
@@ -524,10 +600,10 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   },
 
   async resetGame() {
+    inFlightResolve = null;
     set({ isPitching: true, errorMessage: null, errorEnvelope: null });
     try {
       const response = await api.reset();
-      const firstPitch = response.game?.current_pitcher?.arsenal?.[0]?.name;
       set((s) => ({
         initialResponse: response,
         gameState: ensureStrategyIntent(response.game) as GameState | null,
@@ -548,12 +624,12 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         isBattingDrillOpen: false,
         practiceSaved: null,
         isPitching: false,
-        selectedPitchName: firstPitch || 'Four-Seam Fastball',
+        selectedPitchName: '',
         selectedTargetZone: STRIKE_ZONES.HEART,
         pitcherStamina: {},
         pitcherConfidence: {},
         pitcherConsecutiveMisses: {},
-        pitcherEffectiveness: {},
+        pitcherPitchRatings: {},
       }));
     } catch (err: unknown) {
       const { message, envelope } = parseError(err);
@@ -569,10 +645,11 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       return;
     }
 
+    inFlightResolve = null;
     set({ isPitching: true, errorMessage: null, errorEnvelope: null });
     try {
       const response = await api.reset(seed);
-      set((s) => seededGamePatch(response, seed, s.selectedPitchName));
+      set(seededGamePatch(response, seed));
     } catch (err: unknown) {
       const { message, envelope } = parseError(err);
       set({ isPitching: false, errorMessage: message, errorEnvelope: envelope });
@@ -649,7 +726,6 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       const response = await api.startPractice();
       const drillEntries = entries.map((entry) => ({ ...entry }));
       const first = drillEntries[0];
-      const firstPitch = response.game?.current_pitcher?.arsenal?.[0]?.name;
 
       set((s) => ({
         initialResponse: response,
@@ -683,7 +759,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         pendingResolution: null,
         gamedayLog: [],
         customTargetCoords: null,
-        selectedPitchName: first.pitchName ?? firstPitch ?? 'Four-Seam Fastball',
+        selectedPitchName: first.pitchName ?? '',
         selectedTargetZone: first.targetZone ?? STRIKE_ZONES.HEART,
         isPitching: false,
       }));
@@ -760,6 +836,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       : Math.min(battingDrill.index + 1, entries.length - 1);
     const nextPlaying = battingDrill.loop || !isLast;
 
+    inFlightResolve = null;
     set({
       isPitching: true,
       errorMessage: null,
@@ -807,6 +884,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       pitchPhase,
     } = get();
     if (isPitching || pitchPhase !== 'IDLE') return;
+    inFlightResolve = null;
     set({
       isPitching: true,
       pitchPhase: 'IN_FLIGHT',
@@ -839,29 +917,76 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
     }
   },
 
+  async prefetchResolvePitch(options?: {
+    batterDecision?: BatterDecision;
+    batterApproach?: string;
+    contact?: SwingContactReport;
+    swingInput?: SwingInputPayload;
+  }) {
+    const { pendingThrow, pitchPhase, battingDrill, gameState } = get();
+    if (!pendingThrow || pitchPhase !== 'IN_FLIGHT') return;
+    const actionId = resolveActionIdForThrow(pendingThrow, gameState);
+    if (inFlightResolve && inFlightResolve.actionId === actionId) {
+      try {
+        await inFlightResolve.promise;
+      } catch {
+        // Defer error handling to resolvePitch when the pitch completes
+      }
+      return;
+    }
+    const promise = executeResolveRequest(
+      pendingThrow,
+      gameState,
+      Boolean(battingDrill?.active),
+      actionId,
+      options,
+    );
+    inFlightResolve = { actionId, promise };
+    try {
+      await promise;
+    } catch {
+      // Clear stale failure so resolvePitch retries or surfaces error cleanly
+      if (inFlightResolve && inFlightResolve.actionId === actionId) {
+        inFlightResolve = null;
+      }
+    }
+  },
+
   async resolvePitch(options?: {
     batterDecision?: BatterDecision;
     batterApproach?: string;
     contact?: SwingContactReport;
     swingInput?: SwingInputPayload;
   }) {
-    const { pendingThrow, pitchPhase, battingDrill } = get();
+    const { pendingThrow, pitchPhase, battingDrill, gameState } = get();
     if (!pendingThrow || pitchPhase !== 'IN_FLIGHT') return;
     set({ pitchPhase: 'RESOLVING', errorMessage: null, errorEnvelope: null });
+    const actionId = resolveActionIdForThrow(pendingThrow, gameState);
+    const pendingPrefetch =
+      inFlightResolve && inFlightResolve.actionId === actionId
+        ? inFlightResolve.promise
+        : null;
+    inFlightResolve = null;
     try {
-      const result = battingDrill?.active
-        ? await api.practiceResolvePitch({
-            batterDecision: options?.batterDecision,
-            batterApproach: options?.batterApproach,
-            contact: options?.contact,
-            swingInput: options?.swingInput,
-          })
-        : await api.resolvePitch(
-            options?.batterDecision,
-            options?.batterApproach,
-            options?.contact,
-            options?.swingInput,
-          );
+      const result = await (
+        pendingPrefetch ??
+        executeResolveRequest(
+          pendingThrow,
+          gameState,
+          Boolean(battingDrill?.active),
+          actionId,
+          options,
+        )
+      );
+      if (result.phase === 'AWAITING_RUNNER_DECISIONS') {
+        set({ pendingResolution: result, pitchPhase: 'AWAITING_RUNNER_DECISIONS' });
+        return;
+      }
+      const cacheKey = playCacheKey(
+        result.game_state?.rules_version,
+        result.play_id ?? actionId,
+      );
+      playBundleCache.set(cacheKey, result);
       set({ pendingResolution: result, pitchPhase: 'REACTING' });
     } catch (err: unknown) {
       // The server may have committed before the response was lost. Keep the
@@ -882,16 +1007,17 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   revealPitch() {
     const { pendingResolution } = get();
     const pitch = pendingResolution?.pitch_details;
-    if (!pendingResolution || !pitch) return;
+    const resolvedState = pendingResolution?.game_state;
+    if (!pendingResolution || !pitch || !resolvedState) return;
 
     const packet = pitch.gameday_packet;
     // A 0-0 count after a pitch means the at-bat ended (new batter up).
     const atBatEnded =
-      pendingResolution.game_state.balls === 0 &&
-      pendingResolution.game_state.strikes === 0;
+      resolvedState.balls === 0 &&
+      resolvedState.strikes === 0;
 
     const pitcherId =
-      pendingResolution.game_state.current_pitcher?.id ??
+      resolvedState.current_pitcher?.id ??
       get().gameState?.current_pitcher?.id ??
       0;
     const pitchName = pitch.pitch_name;
@@ -900,7 +1026,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
     // Stamina calculation: decrements slowly on every pitch no matter what
     const currentStamina = get().pitcherStamina[pitcherId] ?? 100;
     const baseStaminaRating =
-      pendingResolution.game_state.current_pitcher?.stamina ??
+      resolvedState.current_pitcher?.stamina ??
       get().gameState?.current_pitcher?.stamina ??
       80;
     const staminaDrop = Math.max(0.75, Math.min(1.5, 100 / Math.max(65, baseStaminaRating)));
@@ -923,7 +1049,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
     };
 
     const arsenal =
-      pendingResolution.game_state.current_pitcher?.arsenal ??
+      resolvedState.current_pitcher?.arsenal ??
       get().gameState?.current_pitcher?.arsenal ??
       [];
     const allPitchNames = arsenal.map((p) => p.name);
@@ -936,8 +1062,31 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       primaryDelta,
     );
 
+    const pitcherControl =
+      resolvedState.current_pitcher?.control ??
+      get().gameState?.current_pitcher?.control ??
+      75;
+    const prevRatingMap = get().pitcherPitchRatings[pitcherId] ?? {};
+    const arsenalItem = arsenal.find((p) => p.name === pitchName);
+    const currentRating: PitchRatingState = arsenalItem
+      ? resolvePitchRatingState(arsenalItem, prevRatingMap[pitchName], pitcherControl)
+      : (prevRatingMap[pitchName] ?? { starQuarters: 16, barPct: 80 });
+    const ratingConfidence =
+      prevConfMap[pitchName] ?? prevConfMap['overall'] ?? 50;
+    const isStrikeout = isStrikeoutPitchResult(atBatEnded, pitchResult);
+    const barDelta = calculateStarBarDelta(pitchResult, {
+      currentStaminaPct: currentStamina,
+      pitchConfidence: ratingConfidence,
+      isStrikeout,
+    });
+    const updatedRating = applyStarBarDelta(currentRating, barDelta);
+    const updatedRatingMap = {
+      ...prevRatingMap,
+      [pitchName]: updatedRating,
+    };
+
     set((s) => ({
-      gameState: ensureStrategyIntent(pendingResolution.game_state) as GameState,
+      gameState: ensureStrategyIntent(resolvedState) as GameState,
       latestPitch: pitch,
       // Keep the pitch that ended the at-bat visible; the next at-bat's first
       // pitch starts a fresh list.
@@ -951,6 +1100,7 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       pendingThrow: null,
       pendingResolution: null,
       isPitching: false,
+      selectedPitchName: '',
       pitcherStamina: {
         ...s.pitcherStamina,
         [pitcherId]: newStamina,
@@ -962,6 +1112,10 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
       pitcherConsecutiveMisses: {
         ...s.pitcherConsecutiveMisses,
         [pitcherId]: updatedMisses,
+      },
+      pitcherPitchRatings: {
+        ...s.pitcherPitchRatings,
+        [pitcherId]: updatedRatingMap,
       },
     }));
   },
@@ -984,12 +1138,74 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
   },
 
   clearPendingPitch() {
+    inFlightResolve = null;
     set({
       pitchPhase: 'IDLE',
       pendingThrow: null,
       pendingResolution: null,
       isPitching: false,
     });
+  },
+
+  async submitRunnerDecisions(decisions: Record<string, RunnerDecisionIntent>) {
+    const { pendingThrow, pendingResolution, pitchPhase } = get();
+    if (!pendingThrow || !pendingResolution || pitchPhase !== 'AWAITING_RUNNER_DECISIONS') {
+      return;
+    }
+    set({ errorMessage: null, errorEnvelope: null });
+    const actionId =
+      `runners-${pendingResolution.play_id ?? pendingThrow.throw_id ?? pendingThrow.game_state?.state_revision ?? 0}`;
+    const clientState =
+      pendingResolution.game_state ?? pendingThrow.game_state ?? get().gameState;
+    try {
+      const result = await runIdempotentRequest(async () =>
+        api.resolveRunnerDecisions(decisions, {
+          actionId,
+          preferPatch: true,
+          clientState,
+        }),
+      );
+      if (result.phase === 'AWAITING_RUNNER_DECISIONS') {
+        set({ pendingResolution: result, pitchPhase: 'AWAITING_RUNNER_DECISIONS' });
+        return;
+      }
+      const cacheKey = playCacheKey(
+        result.game_state?.rules_version,
+        result.play_id ?? actionId,
+      );
+      playBundleCache.set(cacheKey, result);
+      set({
+        pendingResolution: result,
+        pitchPhase: 'REACTING',
+        errorMessage: null,
+        errorEnvelope: null,
+      });
+    } catch (err: unknown) {
+      const { message, envelope } = parseError(err);
+      set({
+        isPitching: false,
+        errorMessage: message,
+        errorEnvelope: envelope,
+      });
+    }
+  },
+
+  async setBaserunningControl(team: 'home' | 'away', mode: BaserunningControlMode) {
+    const { isPitching, pitchPhase, gameState } = get();
+    if (isPitching || pitchPhase !== 'IDLE') return;
+    try {
+      const response = await api.setBaserunningControl(team, mode);
+      const nextGame = ensureStrategyIntent(response.game ?? response.game_state ?? null);
+      set({
+        gameState: (nextGame ?? gameState) as GameState | null,
+        initialResponse: response,
+        errorMessage: null,
+        errorEnvelope: null,
+      });
+    } catch (err: unknown) {
+      const { message, envelope } = parseError(err);
+      set({ errorMessage: message, errorEnvelope: envelope });
+    }
   },
 
   async simAtBat() {
@@ -1042,6 +1258,29 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         primaryDelta,
       );
 
+      const pitcherControl =
+        result.game_state.current_pitcher?.control ??
+        get().gameState?.current_pitcher?.control ??
+        75;
+      const prevRatingMap = get().pitcherPitchRatings[pitcherId] ?? {};
+      const arsenalItem = arsenal.find((p) => p.name === pitchName);
+      const currentRating: PitchRatingState = arsenalItem
+        ? resolvePitchRatingState(arsenalItem, prevRatingMap[pitchName], pitcherControl)
+        : (prevRatingMap[pitchName] ?? { starQuarters: 16, barPct: 80 });
+      const ratingConfidence =
+        prevConfMap[pitchName] ?? prevConfMap['overall'] ?? 50;
+      const isStrikeout = isStrikeoutPitchResult(atBatEnded, pitchResult);
+      const barDelta = calculateStarBarDelta(pitchResult, {
+        currentStaminaPct: currentStamina,
+        pitchConfidence: ratingConfidence,
+        isStrikeout,
+      });
+      const updatedRating = applyStarBarDelta(currentRating, barDelta);
+      const updatedRatingMap = {
+        ...prevRatingMap,
+        [pitchName]: updatedRating,
+      };
+
       set((s) => ({
         gameState: ensureStrategyIntent(result.game_state) as GameState,
         latestPitch: result.pitch_details,
@@ -1052,9 +1291,14 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
         pitchFeed: [result.pitch_details, ...s.pitchFeed].slice(0, 25),
         gamedayLog: packet ? [packet, ...s.gamedayLog].slice(0, 100) : s.gamedayLog,
         isPitching: false,
+        selectedPitchName: '',
         pitcherStamina: { ...s.pitcherStamina, [pitcherId]: newStamina },
         pitcherConfidence: { ...s.pitcherConfidence, [pitcherId]: newConfMap },
         pitcherConsecutiveMisses: { ...s.pitcherConsecutiveMisses, [pitcherId]: updatedMisses },
+        pitcherPitchRatings: {
+          ...s.pitcherPitchRatings,
+          [pitcherId]: updatedRatingMap,
+        },
       }));
     } catch (err: unknown) {
       const { message, envelope } = parseError(err);

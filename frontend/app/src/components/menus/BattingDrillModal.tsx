@@ -15,6 +15,8 @@ import type { BattingDrillEntry } from '../../types/api';
 import { STRIKE_ZONES } from '../../types/api';
 import { getZoneNominalTarget } from '../../services/gamedayMath';
 import { StrikeZoneGridWidget } from '../hud/StrikeZoneGridWidget';
+import { resolveBatterSide } from '../gamefield/battingMath';
+import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
 
 const ZONE_NAMES = Object.values(STRIKE_ZONES);
 const INTERVALS = [2000, 2500, 3500, 4500];
@@ -215,8 +217,15 @@ export function BattingDrillModal() {
                     setDraftTarget({ x: nominal.x, z: nominal.z });
                   }}
                   currentBatter={gameState.current_batter}
+                  batterSide={resolveBatterSide(
+                    gameState.current_batter.handedness,
+                    gameState.current_pitcher?.throws,
+                  )}
                   latestPitch={null}
                   atBatPitches={[]}
+                  selectedPitchAnimation={resolvePitchAnimation(
+                    arsenal.find((p) => p.name === draftPitch) ?? null,
+                  )}
                   gloveTarget={draftTarget}
                   commandRating={
                     arsenal.find((p) => p.name === draftPitch)?.control_rating ??

@@ -5,7 +5,14 @@ import {
   calculateCombinedEffectiveCommand,
 } from '../../../services/effectivenessModel.ts';
 import { getAbilityTier, getAbilityTierColor } from '../../../services/gamedayMath.ts';
+import {
+  getPitchStarTier,
+  getPitchStarTierStyle,
+  resolveBaselinePitchRating,
+  starQuartersToStars,
+} from '../../../services/pitchRatingModel.ts';
 import type { PitchArsenalItem } from '../../../types/api.ts';
+import { readFileSync } from 'node:fs';
 
 describe('PlayerCardModal pitch data synthesis and edge cases', () => {
   const samplePitch: PitchArsenalItem = {
@@ -64,5 +71,29 @@ describe('PlayerCardModal pitch data synthesis and edge cases', () => {
     const pitcherControl = 75;
     const baseCmd = pitchWithCmd.command ?? pitchWithCmd.control_rating ?? pitcherControl;
     assert.strictEqual(baseCmd, 86);
+  });
+
+  it('resolves player-card pitch ratings to quarter stars and the new tier labels', () => {
+    const rating = resolveBaselinePitchRating(samplePitch, 80);
+    const tierStyle = getPitchStarTierStyle(rating.starQuarters);
+    assert.ok(rating.starQuarters >= 4 && rating.starQuarters <= 20);
+    assert.strictEqual(
+      Math.round(starQuartersToStars(rating.starQuarters) * 4),
+      rating.starQuarters,
+    );
+    assert.strictEqual(tierStyle.tier, getPitchStarTier(rating.starQuarters));
+    assert.ok(['POOR', 'BELOW AVERAGE', 'AVERAGE', 'ABOVE AVERAGE', 'GOOD', 'ELITE'].includes(tierStyle.tier));
+  });
+
+  it('uses the shared star component and new tier labels on player-card pitch cards', () => {
+    const source = readFileSync(
+      new URL('../PlayerCardModal.tsx', import.meta.url),
+      'utf8',
+    );
+    assert.match(source, /pitcherPitchRatings/);
+    assert.match(source, /<PitchStarRating[\s\S]*?starQuarters=\{rating\.starQuarters\}/);
+    assert.match(source, /tierStyle\.tier/);
+    assert.match(source, /<Text style=\{styles\.statCellLabel\}>BAR<\/Text>/);
+    assert.doesNotMatch(source, /getAbilityTier\(/);
   });
 });

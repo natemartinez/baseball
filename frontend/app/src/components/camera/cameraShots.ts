@@ -1,4 +1,15 @@
 import type { GameCameraMode } from './types';
+import type { BattedBallSample, ThrowTelemetry, TrajectoryEvent } from '../../types/api';
+import {
+  resolveTrajectoryIndexAlpha,
+  sampleBattedBallTrajectory,
+} from '../gamefield/battedBallTrajectory';
+import {
+  resolvePlayBallPosition,
+  resolveThrowEndTime,
+  resolveThrowStartTime,
+  resolveThrowTargetPoint,
+} from '../gamefield/playTimeline';
 
 /**
  * Single source of truth for the two fixed camera shots used by the in-game
@@ -447,43 +458,7 @@ export function resolveTrajectoryInterpolation(
   elapsed: number,
   hangTime: number,
 ): TrajectoryInterpolationResult {
-  if (!samples || samples.length === 0) {
-    return { index: 0, nextIndex: 0, alpha: 0.0 };
-  }
-  const lastIndex = samples.length - 1;
-  if (lastIndex === 0) {
-    return { index: 0, nextIndex: 0, alpha: 0.0 };
-  }
-
-  const duration = Math.max(0.05, hangTime);
-  const safeElapsed = Math.max(0.0, elapsed);
-
-  if (safeElapsed >= duration) {
-    return { index: lastIndex, nextIndex: lastIndex, alpha: 1.0 };
-  }
-
-  // Check if samples carry timestamps on endpoints
-  const hasTimestamps =
-    typeof samples[0][3] === 'number' && typeof samples[lastIndex][3] === 'number';
-
-  if (hasTimestamps) {
-    let i = 0;
-    while (i < lastIndex - 1 && (samples[i + 1][3] ?? 0) <= safeElapsed) {
-      i++;
-    }
-    const t0 = samples[i][3] ?? 0.0;
-    const t1 = samples[i + 1][3] ?? duration;
-    const dt = Math.max(1e-4, t1 - t0);
-    const alpha = Math.min(1.0, Math.max(0.0, (safeElapsed - t0) / dt));
-    return { index: i, nextIndex: i + 1, alpha };
-  }
-
-  // Fallback to uniform progress for legacy 3D samples
-  const progress = Math.min(1.0, safeElapsed / duration);
-  const scaled = progress * lastIndex;
-  const index = Math.min(Math.floor(scaled), lastIndex);
-  const nextIndex = Math.min(index + 1, lastIndex);
-  const alpha = scaled - index;
+  const { index, nextIndex, alpha } = resolveTrajectoryIndexAlpha(samples, elapsed, hangTime);
   return { index, nextIndex, alpha };
 }
 
@@ -496,6 +471,7 @@ export function sampleBallGroundTrajectory(
   samples: [number, number, number, number?][] | [number, number, number][],
   elapsed: number,
   hangTime: number,
+  events?: readonly TrajectoryEvent[] | null,
 ): GroundTrajectorySample {
   if (!samples || samples.length === 0) {
     return {
@@ -517,27 +493,17 @@ export function sampleBallGroundTrajectory(
     };
   }
 
-  const lastIndex = samples.length - 1;
-  const { index, nextIndex, alpha } = resolveTrajectoryInterpolation(samples, elapsed, hangTime);
+  const sampled = sampleBattedBallTrajectory(samples, elapsed, hangTime, events);
+  const safeX = Number.isFinite(sampled.pos[0]) ? sampled.pos[0] : 0;
+  const safeY = Number.isFinite(sampled.pos[1]) ? sampled.pos[1] : 40;
+  const safeZ = Number.isFinite(sampled.pos[2]) ? Math.max(0, sampled.pos[2]) : 0;
 
-  const p1 = samples[index];
-  const p2 = samples[nextIndex];
-
-  const px = p1[0] + (p2[0] - p1[0]) * alpha;
-  const py = p1[1] + (p2[1] - p1[1]) * alpha;
-  const pz = p1[2] + (p2[2] - p1[2]) * alpha;
-
-  const safeX = Number.isFinite(px) ? px : 0;
-  const safeY = Number.isFinite(py) ? py : 40;
-  const safeZ = Number.isFinite(pz) ? Math.max(0, pz) : 0;
-
-  // Tangent vector along trajectory in scene coords (physics dy -> scene -dZ)
-  let dx = p2[0] - p1[0];
-  let dz = -(p2[1] - p1[1]);
+  let dx = sampled.vel[0];
+  let dz = -sampled.vel[1];
 
   if (Math.hypot(dx, dz) < 0.001) {
     const first = samples[0];
-    const last = samples[lastIndex];
+    const last = samples[samples.length - 1];
     dx = last[0] - first[0];
     dz = -(last[1] - first[1]);
   }
@@ -562,6 +528,7 @@ export function sampleBallScenePosition(
   samples: [number, number, number, number?][] | [number, number, number][],
   elapsed: number,
   hangTime: number,
+  events?: readonly TrajectoryEvent[] | null,
 ): [number, number, number] {
   if (!samples || samples.length === 0) {
     return [0, 1.0, -40];
@@ -575,20 +542,208 @@ export function sampleBallScenePosition(
     return [safeX, safeZ, -safeY];
   }
 
-  const { index, nextIndex, alpha } = resolveTrajectoryInterpolation(samples, elapsed, hangTime);
-
-  const p1 = samples[index];
-  const p2 = samples[nextIndex];
-
-  const px = p1[0] + (p2[0] - p1[0]) * alpha;
-  const py = p1[1] + (p2[1] - p1[1]) * alpha;
-  const pz = p1[2] + (p2[2] - p1[2]) * alpha;
-
-  const safeX = Number.isFinite(px) ? px : 0;
-  const safeY = Number.isFinite(py) ? py : 40;
-  const safeZ = Number.isFinite(pz) ? pz : 1.0;
+  const { pos } = sampleBattedBallTrajectory(samples, elapsed, hangTime, events);
+  const safeX = Number.isFinite(pos[0]) ? pos[0] : 0;
+  const safeY = Number.isFinite(pos[1]) ? pos[1] : 40;
+  const safeZ = Number.isFinite(pos[2]) ? pos[2] : 1.0;
 
   return [safeX, safeZ, -safeY];
+}
+
+export interface PlayCameraStateSample extends GroundTrajectorySample {
+  isThrowPhase: boolean;
+  throwTargetScenePos: [number, number, number] | null;
+}
+
+/**
+ * Samples unified ball ground position, horizontal travel direction, height, and active throw target
+ * across both batted-ball flight and post-pickup throws to bases.
+ */
+export function samplePlayCameraState(
+  samples: BattedBallSample[],
+  elapsed: number,
+  hangTime: number,
+  events?: readonly TrajectoryEvent[] | null,
+  throws?: readonly ThrowTelemetry[] | null,
+): PlayCameraStateSample {
+  const safeHang = Math.max(0.05, Number.isFinite(hangTime) ? hangTime : 0.05);
+  const safeElapsed = Math.max(0.0, Number.isFinite(elapsed) ? elapsed : 0.0);
+  const sortedThrows = Array.isArray(throws)
+    ? [...throws].sort((a, b) => resolveThrowStartTime(a) - resolveThrowStartTime(b))
+    : [];
+
+  if (safeElapsed <= safeHang || sortedThrows.length === 0) {
+    const base = sampleBallGroundTrajectory(samples, safeElapsed, safeHang, events);
+    return {
+      ...base,
+      isThrowPhase: false,
+      throwTargetScenePos: null,
+    };
+  }
+
+  const statcastPos = resolvePlayBallPosition(
+    { samples, hangTime: safeHang, throws: sortedThrows, events },
+    safeElapsed,
+  );
+  const groundPos: [number, number, number] = [
+    Number.isFinite(statcastPos[0]) ? statcastPos[0] : 0,
+    0,
+    -(Number.isFinite(statcastPos[1]) ? statcastPos[1] : 0),
+  ];
+  const ballHeight = Number.isFinite(statcastPos[2]) ? Math.max(0, statcastPos[2]) : 0;
+
+  let activeThrow = sortedThrows[sortedThrows.length - 1];
+  for (const t of sortedThrows) {
+    const startT = resolveThrowStartTime(t);
+    const endT = Math.max(resolveThrowEndTime(t), startT + 0.001);
+    if (safeElapsed <= endT + 1e-6) {
+      activeThrow = t;
+      break;
+    }
+  }
+
+  const activeStart = resolveThrowStartTime(activeThrow);
+  const activeEnd = Math.max(resolveThrowEndTime(activeThrow), activeStart + 0.001);
+  const throwSamples = (activeThrow.samples ?? []).filter(
+    (s: unknown): s is BattedBallSample => Array.isArray(s) && s.length >= 3,
+  );
+  const targetPoint = resolveThrowTargetPoint(activeThrow);
+  const throwTargetScenePos: [number, number, number] | null = targetPoint
+    ? [targetPoint[0], Math.max(1.0, targetPoint[2]), -targetPoint[1]]
+    : null;
+
+  let dx = 0;
+  let dz = -1;
+  if (throwSamples.length >= 2 && safeElapsed >= activeStart && safeElapsed <= activeEnd + 1e-6) {
+    const sampledThrow = sampleBattedBallTrajectory(throwSamples, safeElapsed, activeEnd);
+    dx = sampledThrow.vel[0];
+    dz = -sampledThrow.vel[1];
+  } else if (throwTargetScenePos) {
+    dx = throwTargetScenePos[0] - groundPos[0];
+    dz = throwTargetScenePos[2] - groundPos[2];
+  }
+
+  const dirLen = Math.hypot(Number.isFinite(dx) ? dx : 0, Number.isFinite(dz) ? dz : 0);
+  const travelDirection: [number, number, number] =
+    dirLen > 0.001 ? [dx / dirLen, 0, dz / dirLen] : [0, 0, -1];
+
+  return {
+    groundPos,
+    travelDirection,
+    ballHeight,
+    isThrowPhase: safeElapsed >= resolveThrowStartTime(sortedThrows[0]),
+    throwTargetScenePos,
+  };
+}
+
+export interface FollowBallCameraInput {
+  ballGroundPos: [number, number, number];
+  travelDirection?: [number, number, number];
+  ballHeight?: number;
+  progress?: number;
+  isGrounder?: boolean;
+  isThrowPhase?: boolean;
+  throwTargetPos?: [number, number, number] | null;
+  landingPos?: [number, number, number];
+  aspect?: number;
+  launchAngle?: number;
+}
+
+/**
+ * Computes a translational isometric chase camera pose that smoothly follows the
+ * batted ball into the field (and across base throws after pickup).
+ */
+export function computeFollowBallPose({
+  ballGroundPos,
+  travelDirection = [0, 0, -1],
+  ballHeight = 0,
+  progress = 0,
+  isGrounder = false,
+  isThrowPhase = false,
+  throwTargetPos = null,
+  landingPos,
+  aspect = BASE_ASPECT,
+  launchAngle,
+}: FollowBallCameraInput): CameraShot {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : BASE_ASPECT;
+  const deficit = Math.max(0, BASE_ASPECT - safeAspect);
+  const aspectScale = 1.0 + Math.min(0.15, deficit * 0.1);
+
+  const [bx, _by, bz] = ballGroundPos;
+  const safeBx = Number.isFinite(bx) ? bx : 0;
+  const safeBz = Number.isFinite(bz) ? bz : -10;
+
+  const [dx, _dy, dz] = travelDirection;
+  const dirLen = Math.hypot(Number.isFinite(dx) ? dx : 0, Number.isFinite(dz) ? dz : 0);
+  const safeDirX = dirLen > 0.001 ? dx / dirLen : 0;
+  const safeDirZ = dirLen > 0.001 ? dz / dirLen : -1;
+
+  const safeHeight = Number.isFinite(ballHeight) ? Math.max(0, ballHeight) : 0;
+  const safeProgress = Number.isFinite(progress) ? Math.max(0, Math.min(1.0, progress)) : 0;
+  const isLineDrive =
+    typeof launchAngle === 'number' && Number.isFinite(launchAngle) && launchAngle < 25;
+
+  let targetX = safeBx;
+  let targetY = 1.0;
+  let targetZ = safeBz;
+
+  if (isThrowPhase && throwTargetPos && throwTargetPos.every(Number.isFinite)) {
+    const throwLead = 0.35;
+    targetX = safeBx * (1 - throwLead) + throwTargetPos[0] * throwLead;
+    targetZ = safeBz * (1 - throwLead) + throwTargetPos[2] * throwLead;
+    targetY = Math.min(12.0, 1.0 + safeHeight * 0.25);
+  } else if (isGrounder) {
+    targetX = safeBx + safeDirX * 10.0;
+    targetZ = safeBz + safeDirZ * 10.0;
+    targetY = 1.0 + Math.min(safeHeight * 0.12, 3.0);
+  } else {
+    const tau = Math.max(0, Math.min(1.0, (safeProgress - 0.55) / 0.4));
+    const smoothLanding = tau * tau * (3 - 2 * tau);
+    const hasLanding = Boolean(
+      landingPos && Number.isFinite(landingPos[0]) && Number.isFinite(landingPos[2]),
+    );
+    const safeLx = hasLanding ? landingPos![0] : safeBx;
+    const safeLz = hasLanding ? landingPos![2] : safeBz;
+    // Keep camera tracking live wall caroms / long bounces instead of pulling back to first touchdown
+    const keepLiveBall =
+      Math.hypot(safeBx - safeLx, safeBz - safeLz) > 25 &&
+      Math.hypot(safeBx, safeBz) > Math.hypot(safeLx, safeLz) * 0.9;
+    const blend = hasLanding && !keepLiveBall ? smoothLanding * 0.55 : 0;
+    const lead = 16.0 * (1 - blend);
+    const liveX = safeBx + safeDirX * lead;
+    const liveZ = safeBz + safeDirZ * lead;
+    targetX = liveX * (1 - blend) + safeLx * blend;
+    targetZ = liveZ * (1 - blend) + safeLz * blend;
+    targetY = 1.0 + Math.min(safeHeight * 0.45, 52.0);
+  }
+
+  let baseAlt = 70.0 + Math.min(safeHeight * 0.25, 24.0);
+  let baseRear = 88.0 + Math.min(safeHeight * 0.2, 20.0);
+  let baseFov = 40.0;
+
+  if (isThrowPhase) {
+    baseAlt = 46.0;
+    baseRear = 68.0;
+    baseFov = 42.0;
+  } else if (isGrounder) {
+    baseAlt = 44.0;
+    baseRear = 64.0;
+    baseFov = 42.0;
+  } else if (isLineDrive) {
+    baseAlt = 50.0 + Math.min(safeHeight * 0.2, 16.0);
+    baseRear = 74.0 + Math.min(safeHeight * 0.15, 14.0);
+    baseFov = 40.0;
+  }
+
+  const camX = targetX * 0.8;
+  const camY = baseAlt * aspectScale;
+  const camZ = targetZ + baseRear * aspectScale;
+
+  return {
+    position: [camX, camY, camZ],
+    target: [targetX, targetY, targetZ],
+    fov: baseFov,
+  };
 }
 
 

@@ -33,6 +33,7 @@ export const GameField = React.memo(function GameField({
   cpuSwingPlan,
   onBattingSwingSubmit,
   pitchPreview,
+  tunnelComparisonEnabled,
   battingUniform,
   fieldingUniform,
 }: GameFieldProps) {
@@ -66,6 +67,7 @@ export const GameField = React.memo(function GameField({
           cpuSwingPlan={cpuSwingPlan}
           onBattingSwingSubmit={onBattingSwingSubmit}
           pitchPreview={pitchPreview}
+          tunnelComparisonEnabled={tunnelComparisonEnabled}
           battingUniform={battingUniform}
           fieldingUniform={fieldingUniform}
         />
