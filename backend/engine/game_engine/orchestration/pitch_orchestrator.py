@@ -7,7 +7,7 @@ state commit. It never mutates count, bases, outs, or score and never imports
 ``GameEngine``.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
@@ -38,6 +38,7 @@ class PitchPhase(str, Enum):
     AWAITING_REACTION = 'AWAITING_REACTION'
     REACTION_LOCKED = 'REACTION_LOCKED'
     OUTCOME_RESOLVED = 'OUTCOME_RESOLVED'
+    AWAITING_RUNNER_DECISIONS = 'AWAITING_RUNNER_DECISIONS'
     STATE_APPLIED = 'STATE_APPLIED'
 
 
@@ -76,6 +77,8 @@ class PendingPitch:
     effective_override: Optional[Any] = None
     cpu_reaction: Optional[BatterReaction] = None
     cpu_swing_input: Optional[SwingInput] = None
+    base_runners: Dict[str, Any] = field(default_factory=dict)
+    batting_team: Optional[str] = None
 
 
 class PitchFlowOrchestrator:
@@ -150,6 +153,8 @@ class PitchFlowOrchestrator:
         manager_override: Optional[Any] = None,
         batter_approach: str = 'AUTO',
         await_human_input: bool = False,
+        base_runners: Optional[Dict[str, Any]] = None,
+        batting_team: Optional[str] = None,
     ) -> Dict[str, Any]:
         if self.has_pending:
             raise PitchFlowError(
@@ -172,6 +177,8 @@ class PitchFlowOrchestrator:
 
         if context is not None:
             self._context = context
+            if base_runners is not None and not self._context.base_runners:
+                self._context.base_runners = dict(base_runners)
         else:
             count_snap = CountSnapshot(
                 balls=balls,
@@ -202,6 +209,7 @@ class PitchFlowOrchestrator:
                 pitch_input=pitch_in,
                 pitch_count=pitch_count,
                 recent_pitches=recent_pitches or [],
+                base_runners=base_runners,
             )
 
         if delivery is not None:
@@ -300,6 +308,8 @@ class PitchFlowOrchestrator:
             manager_override=manager_override,
             effective_approach=effective_approach,
             effective_override=manager_override,
+            base_runners=dict(base_runners or {}),
+            batting_team=batting_team,
         )
 
         cpu_swing_plan: Optional[Dict[str, Any]] = None
@@ -519,7 +529,13 @@ class PitchFlowOrchestrator:
         try:
             from ...batting_engine.engine import BattingEngine
             batting_engine = BattingEngine(
-                pending.batter, pending.delivery, rng=self.rng
+                pending.batter,
+                pending.delivery,
+                rng=self.rng,
+                base_runners=pending.base_runners,
+                batting_team=pending.batting_team,
+                inning=pending.inning,
+                score_diff=pending.score_diff,
             )
             activity = batting_engine.resolve(
                 balls=pending.balls,
@@ -534,6 +550,10 @@ class PitchFlowOrchestrator:
                 contact=contact,
                 swing_input=swing_input,
                 defense=defense,
+                base_runners=pending.base_runners,
+                batting_team=pending.batting_team,
+                inning=pending.inning,
+                score_diff=pending.score_diff,
             )
         except Exception:
             self.reset()
@@ -583,8 +603,12 @@ class PitchFlowOrchestrator:
             'pitch_details': self._context.pitch_details if self._context else None,
         }
 
-    def mark_applied(self) -> None:
+    def await_runner_decisions(self) -> None:
         self._require(PitchPhase.OUTCOME_RESOLVED)
+        self._phase = PitchPhase.AWAITING_RUNNER_DECISIONS
+
+    def mark_applied(self) -> None:
+        self._require(PitchPhase.OUTCOME_RESOLVED, PitchPhase.AWAITING_RUNNER_DECISIONS)
         self._phase = PitchPhase.STATE_APPLIED
 
     def finish(self) -> None:

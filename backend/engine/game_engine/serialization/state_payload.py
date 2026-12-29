@@ -5,13 +5,34 @@ Serializes the authoritative engine game state into the standard frontend JSON p
 """
 
 import math
+
+from ..state_version import RULES_VERSION
 from typing import Any, Dict
 
 from backend.engine.batting_engine import (
     BatterInstanceManager,
     normalize_traits,
 )
+from ...models.baserunner import coerce_runner
 from .arsenal_payload import build_arsenal_payload
+
+
+def _serialize_bases(bases: Any) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {'first': None, 'second': None, 'third': None}
+    if not isinstance(bases, dict):
+        return payload
+    for base in ('first', 'second', 'third'):
+        runner = bases.get(base)
+        if runner is None:
+            continue
+        runner_obj = coerce_runner(runner)
+        if runner_obj is not None:
+            payload[base] = runner_obj.to_dict()
+        elif isinstance(runner, dict):
+            payload[base] = dict(runner)
+        else:
+            payload[base] = runner
+    return payload
 
 
 def _compute_win_probability(engine: Any) -> float:
@@ -86,6 +107,10 @@ def _build_box_score(engine: Any, away_name: str, home_name: str) -> Dict[str, A
                 'hits': int(stats.get('hits', 0) or 0),
                 'rbis': int(stats.get('rbis', 0) or 0),
                 'home_runs': int(stats.get('home_runs', 0) or 0),
+                'runs': int(stats.get('runs', 0) or 0),
+                'grounded_into_double_play': int(
+                    stats.get('grounded_into_double_play', 0) or 0
+                ),
             })
         return lines
 
@@ -240,7 +265,7 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
             'home': engine.score.get(engine.home_name, 0),
             'away': engine.score.get(engine.away_name, 0),
         },
-        'bases': engine.bases,
+        'bases': _serialize_bases(engine.bases),
         'current_batter': {
             'id': getattr(cur_b, 'id', 201) if cur_b else 201,
             'name': b_name,
@@ -248,6 +273,7 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
             'position': b_pos,
             'team': b_team,
             'handedness': getattr(cur_b, 'handedness', 'R') if cur_b else 'R',
+            'speed': round(float(batter_ratings.speed), 1),
             'power': int(round(batter_ratings.power)),
             'contact': int(round(batter_ratings.contact)),
             'vision': int(round(batter_ratings.vision)),
@@ -312,7 +338,26 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
         'away_team': engine.away_name,
         'win_probability': _compute_win_probability(engine),
         'box_score': _build_box_score(engine, engine.away_name, engine.home_name),
+        'state_revision': int(getattr(engine, 'state_revision', 0) or 0),
+        'rules_version': RULES_VERSION,
     }
+
+    control = getattr(engine, 'baserunning_control', None)
+    if isinstance(control, dict):
+        payload['baserunning_control'] = {
+            'home': str(control.get('home', 'AUTO')).upper(),
+            'away': str(control.get('away', 'AUTO')).upper(),
+        }
+    elif hasattr(engine, 'get_baserunning_control'):
+        try:
+            control = engine.get_baserunning_control()
+            if isinstance(control, dict):
+                payload['baserunning_control'] = {
+                    'home': str(control.get('home', 'AUTO')).upper(),
+                    'away': str(control.get('away', 'AUTO')).upper(),
+                }
+        except Exception:
+            pass
 
     strategies_by_team = getattr(engine, '_strategies_by_team', None)
     if isinstance(strategies_by_team, dict):

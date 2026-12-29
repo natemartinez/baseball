@@ -5,10 +5,13 @@ Implements the central simulation highway coordinating pitch execution,
 batter reactions, count state, and telemetry serialization.
 """
 
+import math
 import random
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Dict, List, Mapping, Optional
 
 from backend.database.roster_store import roster_store
+from backend.engine.models.baserunner import Baserunner, coerce_bases, coerce_runner
 from backend.engine.models.lineup import select_starting_lineup
 from backend.engine.models.player import Player
 from backend.engine.models.team_strategy import NEUTRAL_TEAM_STRATEGY, TeamStrategyProfile
@@ -39,10 +42,27 @@ from .serialization import (
     build_state_payload,
     DEFAULT_ARSENAL_PAYLOAD,
 )
+from .game_logic.baserunning_decisions import (
+    BaserunningControlMode,
+    RunnerDecisionError,
+    RunnerIntent,
+    normalize_control_mode,
+    plan_runner_decisions,
+    validate_intent_for_decision,
+)
 
 
 SWING_DECISION_TELEMETRY = swing_decision_telemetry_enabled()
 _DEFAULT_ARSENAL_PAYLOAD = DEFAULT_ARSENAL_PAYLOAD
+
+
+@dataclass
+class PendingRunnerDecision:
+    pending: Any
+    activity: Any
+    decisions: List[Any]
+    play_id: str
+    batting_side: str
 
 
 class GameEngine:
@@ -192,6 +212,9 @@ class GameEngine:
         self.pitch_count_home = 0
         self.pitch_count_away = 0
         self.session_pitch_count = 0
+        self.state_revision = 0
+        self._throw_seq = 0
+        self._active_throw_id: Optional[str] = None
         self.recent_pitches_sequence: List[str] = []
         # Full pitch history for current plate appearance
         self.current_at_bat_pitches: List[Dict[str, Any]] = []
@@ -207,6 +230,11 @@ class GameEngine:
         self._stats_tracker = BatterStatsTracker()
         self._pitcher_stats: Dict[str, Dict[str, int]] = {}
         self.mode_controller = ModeController(self)
+        self.baserunning_control: Dict[str, str] = {
+            'home': BaserunningControlMode.AUTO.value,
+            'away': BaserunningControlMode.AUTO.value,
+        }
+        self._pending_runner_decision: Optional[PendingRunnerDecision] = None
 
     def get_pitcher_stats(self, pitcher: Any = None) -> Dict[str, int]:
         """Returns or initializes live pitching stats for a pitcher."""
@@ -261,6 +289,37 @@ class GameEngine:
 
     def _batting_team_name(self) -> str:
         return self.away_name if self.top_bottom == 'TOP' else self.home_name
+
+    def _batting_side_key(self) -> str:
+        return 'away' if self.top_bottom == 'TOP' else 'home'
+
+    def get_baserunning_control(self) -> Dict[str, str]:
+        control = getattr(self, 'baserunning_control', None)
+        if not isinstance(control, dict):
+            control = {}
+        return {
+            'home': str(control.get('home', 'AUTO')).upper(),
+            'away': str(control.get('away', 'AUTO')).upper(),
+        }
+
+    def set_baserunning_control(self, team: Any, mode: Any) -> Dict[str, str]:
+        if self.has_pending_pitch or getattr(self, '_pending_runner_decision', None) is not None:
+            raise RuntimeError(
+                'Cannot change baserunning control while a pitch or runner decision is pending'
+            )
+        team_key = str(team or '').strip().lower()
+        if team_key not in ('home', 'away'):
+            if team_key == str(self.home_name).strip().lower():
+                team_key = 'home'
+            elif team_key == str(self.away_name).strip().lower():
+                team_key = 'away'
+            else:
+                raise ValueError("team must be 'home' or 'away'")
+        normalized = normalize_control_mode(mode).value
+        if not isinstance(getattr(self, 'baserunning_control', None), dict):
+            self.baserunning_control = {'home': 'AUTO', 'away': 'AUTO'}
+        self.baserunning_control[team_key] = normalized
+        return self.get_baserunning_control()
 
     def _defending_team_strategy(self) -> TeamStrategyProfile:
         return self._strategies_by_team.get(self._defending_team_name(), NEUTRAL_TEAM_STRATEGY)
@@ -443,32 +502,97 @@ class GameEngine:
             self._switch_half_inning()
         if diff.game_over:
             self.game_over = True
+        self.state_revision = int(getattr(self, 'state_revision', 0)) + 1
 
-    def _compute_activity_diff(self, activity: Any, batter: Any) -> StateDiff:
+    def _batter_runner_snapshot(
+        self,
+        activity: Any,
+        batter: Any,
+        batting_team: Optional[str] = None,
+    ) -> Baserunner:
+        """Returns the immutable play snapshot for the batter-to-runner transition."""
+        team = batting_team if batting_team is not None else self._batting_team_name()
+        raw_runner = getattr(activity, 'batter_runner', None) if activity is not None else None
+        if isinstance(raw_runner, Baserunner):
+            if raw_runner.team != team:
+                return replace(raw_runner, team=team)
+            return raw_runner
+
+        speed: Optional[float] = None
+        ratings = getattr(activity, 'batter_ratings', None) if activity is not None else None
+        if isinstance(ratings, Mapping):
+            try:
+                raw_speed = ratings.get('speed')
+                if raw_speed is not None:
+                    numeric = float(raw_speed)
+                    if math.isfinite(numeric):
+                        speed = numeric
+            except (TypeError, ValueError):
+                speed = None
+        if speed is not None:
+            return Baserunner.from_player(batter, team=team, speed=speed)
+        return Baserunner.from_player(batter, team=team)
+
+    def _compute_activity_diff(
+        self,
+        activity: Any,
+        batter: Any,
+        runner_decisions: Optional[Mapping[str, Any]] = None,
+    ) -> StateDiff:
         """Computes a StateDiff from current engine state without committing it."""
         snapshot = GameSnapshot(
             balls=self.balls,
             strikes=self.strikes,
             outs=self.outs,
-            bases=self.bases,
+            bases=coerce_bases(self.bases),
             score=self.score,
             top_bottom=self.top_bottom,
             inning=self.inning,
             game_over=self.game_over,
         )
-        batting_team = self.away_name if self.top_bottom == 'TOP' else self.home_name
-        batter_summary = {
-            'id': getattr(batter, 'id', 1) if batter else 1,
-            'name': getattr(batter, 'name', 'Batter') if batter else 'Batter',
-            'jersey_number': getattr(batter, 'number', 99) if batter else 99,
-            'position': getattr(batter, 'position', 'DH') if batter else 'DH',
-            'team': batting_team,
-        }
-        return apply_activity(snapshot, activity, batter_summary, batting_team, self._stats_tracker)
+        batting_team = self._batting_team_name()
+        batter_runner = self._batter_runner_snapshot(activity, batter, batting_team)
+        context: Dict[str, Any] = {}
+        try:
+            context['defense'] = self.get_active_defense()
+        except Exception:
+            context['defense'] = None
+        try:
+            context['batting_aggression'] = float(
+                getattr(self._batting_team_strategy(), 'baserunning_aggression', 1.0) or 1.0
+            )
+        except Exception:
+            context['batting_aggression'] = 1.0
+        context['inning'] = self.inning
+        context['score_diff'] = self._batting_score_diff()
+        context['rng'] = None if runner_decisions is not None else self.rng
+        diff = apply_activity(
+            snapshot,
+            activity,
+            batter_runner,
+            batting_team,
+            self._stats_tracker,
+            baserunning_context=context,
+            runner_decisions=runner_decisions,
+        )
+        if diff.pitch_result_override:
+            activity.pitch_result = diff.pitch_result_override
+            activity.call = diff.pitch_result_override
+        if diff.description_override:
+            activity.description = diff.description_override
+        if diff.baserunning is not None:
+            try:
+                activity.baserunning = diff.baserunning
+            except Exception:
+                pass
+        return diff
 
     def _apply_batter_activity(self, activity: Any, batter: Any) -> StateDiff:
         """Pure delegator: routes activity through pure mutator and commits diff."""
         diff = self._compute_activity_diff(activity, batter)
+        batted_payload = getattr(activity, 'batted_ball', None)
+        if isinstance(batted_payload, dict):
+            batted_payload.pop('play_simulation', None)
         self._commit(diff)
         return diff
 
@@ -478,6 +602,22 @@ class GameEngine:
     def has_pending_pitch(self) -> bool:
         """True while a thrown ball is in flight awaiting batter activity."""
         return self.orchestrator.has_pending
+
+    @property
+    def has_pending_runner_decision(self) -> bool:
+        """True while a manual runner-decision play is awaiting intents."""
+        return getattr(self, '_pending_runner_decision', None) is not None
+
+    @property
+    def pending_runner_decisions(self) -> Optional[PendingRunnerDecision]:
+        return getattr(self, '_pending_runner_decision', None)
+
+    def _abandon_pending_runner_decision(self) -> None:
+        if getattr(self, '_pending_runner_decision', None) is None:
+            return
+        self._pending_runner_decision = None
+        if self.has_pending_pitch:
+            self.orchestrator.reset()
 
     @property
     def last_pitch_context(self) -> Any:
@@ -518,6 +658,11 @@ class GameEngine:
             }
         if self.game_over:
             return {'status': 'error', 'message': 'Game is over'}
+        if self.has_pending_runner_decision:
+            return {
+                'status': 'error',
+                'message': 'Runner decisions are pending; resolve them before throwing another pitch.',
+            }
         if self.has_pending_pitch:
             return {
                 'status': 'error',
@@ -539,9 +684,10 @@ class GameEngine:
             cur_pitch_count = self.pitch_count_away
         self.session_pitch_count += 1
 
-        r1 = self.bases['first'] is not None
-        r2 = self.bases['second'] is not None
-        r3 = self.bases['third'] is not None
+        base_runners = coerce_bases(self.bases)
+        r1 = base_runners['first'] is not None
+        r2 = base_runners['second'] is not None
+        r3 = base_runners['third'] is not None
         sit_category = determine_situation_category(
             self.balls, self.strikes, self.outs, r1, r2, r3
         )
@@ -581,6 +727,8 @@ class GameEngine:
                 manager_override=override,
                 batter_approach=batter_approach,
                 await_human_input=bool(practice or self.mode_controller.is_practice_active),
+                base_runners=base_runners,
+                batting_team=self._batting_team_name(),
             )
         except (PitchFlowError, PitchSelectionError) as error:
             return {'status': 'error', 'message': str(error)}
@@ -613,10 +761,16 @@ class GameEngine:
             else {}
         )
 
+        self.state_revision = int(getattr(self, 'state_revision', 0)) + 1
         game_state = self.get_game_state_payload()
+        self._throw_seq = int(getattr(self, '_throw_seq', 0)) + 1
+        throw_id = f"t{self._throw_seq}-r{self.state_revision}"
+        self._active_throw_id = throw_id
         return {
             'status': 'success',
             'phase': 'THROWN',
+            'throw_id': throw_id,
+            'state_revision': self.state_revision,
             'execution': {
                 'ability_tier': delivery.get('ability_tier'),
                 'timing_tier': delivery.get('timing_tier'),
@@ -654,6 +808,11 @@ class GameEngine:
                 'status': 'error',
                 'message': 'Batting practice is active; use the practice endpoints.',
             }
+        if self.has_pending_runner_decision:
+            return {
+                'status': 'error',
+                'message': 'Runner decisions are pending; resolve them before another pitch action.',
+            }
         if not self.has_pending_pitch:
             return {'status': 'error', 'message': 'No pitch in flight to resolve'}
 
@@ -681,6 +840,8 @@ class GameEngine:
             return {
                 'status': 'success',
                 'phase': 'AWAITING_REACTION',
+                'state_revision': self.state_revision,
+                'play_id': f"p-{self.state_revision}-{getattr(self, '_active_throw_id', '')}",
                 'reaction_context': outcome.get('reaction_context'),
                 'game_state': game_state,
                 'game': game_state,
@@ -694,6 +855,11 @@ class GameEngine:
         self, decision: str, batter_approach: str = 'AUTO'
     ) -> Dict[str, Any]:
         """Future-facing facade for user-controlled batter reaction."""
+        if self.has_pending_runner_decision:
+            return {
+                'status': 'error',
+                'message': 'Runner decisions are pending; resolve them before another pitch action.',
+            }
         try:
             outcome = self.orchestrator.submit_reaction(
                 decision, approach=batter_approach
@@ -704,8 +870,149 @@ class GameEngine:
             outcome['pending'], outcome['activity']
         )
 
-    def _finalize_resolved_pitch(self, pending: Any, activity: Any) -> Dict[str, Any]:
+    def resolve_runner_decisions(
+        self,
+        runner_decisions: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Commits a pending manual baserunner decision play exactly once."""
+        plan = getattr(self, '_pending_runner_decision', None)
+        if plan is None:
+            return {
+                'status': 'error',
+                'message': 'No pending runner decision to resolve',
+                'code': 'NO_PENDING_RUNNER_DECISION',
+            }
+        if runner_decisions is None:
+            runner_decisions = {}
+        if not isinstance(runner_decisions, Mapping):
+            return {
+                'status': 'error',
+                'message': 'runner_decisions must be an object mapping decision_id to intent',
+                'code': 'INVALID_RUNNER_DECISION',
+            }
+
+        decision_map = {d.decision_id: d for d in plan.decisions}
+        provided: Dict[str, Any] = {}
+        for raw_key, raw_value in runner_decisions.items():
+            key = str(raw_key)
+            if key not in decision_map:
+                return {
+                    'status': 'error',
+                    'message': f'Unknown runner decision id: {key}',
+                    'code': 'INVALID_RUNNER_DECISION',
+                }
+            provided[key] = raw_value
+
+        resolved: Dict[str, str] = {}
+        for decision in plan.decisions:
+            raw_intent = provided.get(decision.decision_id, RunnerIntent.AUTO)
+            try:
+                intent = validate_intent_for_decision(decision, raw_intent)
+            except RunnerDecisionError as error:
+                return {
+                    'status': 'error',
+                    'message': str(error),
+                    'code': 'INVALID_RUNNER_DECISION',
+                }
+            if intent is RunnerIntent.AUTO:
+                resolved[decision.decision_id] = str(decision.auto_intent)
+            else:
+                resolved[decision.decision_id] = intent.value
+
+        stats_before = self._copy_batter_stats()
+        try:
+            outcome = self._finalize_resolved_pitch(
+                plan.pending,
+                plan.activity,
+                runner_decisions=resolved,
+                allow_defer=False,
+            )
+        except RunnerDecisionError as error:
+            self._stats_tracker._stats = stats_before
+            return {
+                'status': 'error',
+                'message': str(error),
+                'code': 'INVALID_RUNNER_DECISION',
+            }
+        except Exception:
+            self._stats_tracker._stats = stats_before
+            raise
+        return outcome
+
+    def _finalize_resolved_pitch(
+        self,
+        pending: Any,
+        activity: Any,
+        runner_decisions: Optional[Mapping[str, Any]] = None,
+        allow_defer: bool = True,
+    ) -> Dict[str, Any]:
         """Applies resolved activity to state and constructs response payload."""
+        if (
+            runner_decisions is None
+            and allow_defer
+            and getattr(self, '_pending_runner_decision', None) is None
+        ):
+            side = self._batting_side_key()
+            mode = str(self.get_baserunning_control().get(side, 'AUTO')).upper()
+            if mode == BaserunningControlMode.MANUAL.value:
+                defense = None
+                try:
+                    defense = self.get_active_defense()
+                except Exception:
+                    defense = None
+                try:
+                    aggression = float(
+                        getattr(self._batting_team_strategy(), 'baserunning_aggression', 1.0) or 1.0
+                    )
+                except Exception:
+                    aggression = 1.0
+                snapshot_runner = self._batter_runner_snapshot(activity, pending.batter)
+                batted = getattr(activity, 'batted_ball', None)
+                decisions = plan_runner_decisions(
+                    self.bases,
+                    snapshot_runner,
+                    int(self.outs),
+                    str(getattr(activity, 'pitch_result', '') or '').upper(),
+                    batted_ball=batted if isinstance(batted, dict) else None,
+                    defense=defense,
+                    batting_aggression=aggression,
+                    rng=self.rng,
+                    inning=self.inning,
+                    score_diff=self._batting_score_diff(),
+                )
+                if decisions:
+                    play_id = f"p-{self.state_revision}-{getattr(self, '_active_throw_id', '')}"
+                    self._pending_runner_decision = PendingRunnerDecision(
+                        pending=pending,
+                        activity=activity,
+                        decisions=decisions,
+                        play_id=play_id,
+                        batting_side=side,
+                    )
+                    self.orchestrator.await_runner_decisions()
+                    ctx = self.orchestrator.context
+                    pitch_details = getattr(ctx, 'pitch_details', None) if ctx else None
+                    gameday_packet = getattr(ctx, 'gameday_packet', None) if ctx else None
+                    game_state = self.get_game_state_payload()
+                    response_pitch_details = (
+                        dict(pitch_details) if isinstance(pitch_details, dict) else pitch_details
+                    )
+                    response_gameday = (
+                        dict(gameday_packet) if isinstance(gameday_packet, dict) else gameday_packet
+                    )
+                    return {
+                        'status': 'success',
+                        'phase': 'AWAITING_RUNNER_DECISIONS',
+                        'play_id': play_id,
+                        'state_revision': self.state_revision,
+                        'runner_decisions': [d.to_dict() for d in decisions],
+                        'pitch_details': response_pitch_details,
+                        'gameday_packet': response_gameday,
+                        'game_state': game_state,
+                        'pitch': response_pitch_details,
+                        'game': game_state,
+                    }
+
         balls_after, strikes_after = count_after_pitch(
             pending.balls, pending.strikes, activity.pitch_result
         )
@@ -716,6 +1023,13 @@ class GameEngine:
             or delivery_dict.get('intended_zone')
             or pending.actual_zone_name
         )
+
+        diff = self._compute_activity_diff(
+            activity, pending.batter, runner_decisions=runner_decisions
+        )
+        batted_payload = getattr(activity, 'batted_ball', None)
+        if isinstance(batted_payload, dict):
+            batted_payload.pop('play_simulation', None)
         self.current_at_bat_pitches.append({
             'pitch_name': delivery_dict.get('selected_pitch', '4-Seam Fastball'),
             'pitch_category': delivery_dict.get('pitch_category', 'Fastball'),
@@ -727,8 +1041,26 @@ class GameEngine:
             'balls': balls_after,
             'strikes': strikes_after,
         })
-
-        diff = self._compute_activity_diff(activity, pending.batter)
+        if diff.pitch_result_override or diff.description_override or diff.baserunning:
+            active_ctx = self.orchestrator.context
+            if active_ctx is not None:
+                packet = getattr(active_ctx, 'gameday_packet', None)
+                if isinstance(packet, dict):
+                    res_section = packet.setdefault('result', {})
+                    if diff.pitch_result_override:
+                        res_section['call'] = diff.pitch_result_override
+                    if diff.description_override:
+                        res_section['description'] = diff.description_override
+                    if diff.baserunning is not None:
+                        res_section['baserunning'] = diff.baserunning
+                details_obj = getattr(active_ctx, 'pitch_details', None)
+                if isinstance(details_obj, dict):
+                    if diff.pitch_result_override:
+                        details_obj['pitch_result'] = diff.pitch_result_override
+                    if diff.description_override:
+                        details_obj['description'] = diff.description_override
+                    if diff.baserunning is not None:
+                        details_obj['baserunning'] = diff.baserunning
         pitcher_line = self.get_pitcher_stats(pending.pitcher)
         result_upper = str(getattr(activity, 'pitch_result', '') or '').upper()
         if diff.advance_batter and result_upper == 'BALL':
@@ -770,6 +1102,8 @@ class GameEngine:
             'launchAngleDeg': launch_angle,
             'description': description,
         }
+        if diff.baserunning is not None:
+            result_payload['baserunning'] = diff.baserunning
 
         ctx = self.orchestrator.context
         gameday_packet = getattr(ctx, 'gameday_packet', None) or (
@@ -792,11 +1126,31 @@ class GameEngine:
             else {}
         )
 
+        if diff.baserunning is not None and isinstance(pitch_details, dict):
+            pitch_details['baserunning'] = diff.baserunning
+        batted_trace = getattr(activity, 'batted_ball', None)
+        batted_trace = batted_trace if isinstance(batted_trace, dict) else {}
+        outcome_locked = bool(batted_trace.get('outcome_locked', False))
+        resolution_mode = str(
+            batted_trace.get('resolution_mode')
+            or ('locked' if outcome_locked else 'contested')
+        )
+        if isinstance(pitch_details, dict):
+            pitch_details['outcome_locked'] = outcome_locked
+            pitch_details['resolution_mode'] = resolution_mode
         self.orchestrator.finish()
+        if getattr(self, '_pending_runner_decision', None) is not None:
+            self._pending_runner_decision = None
         game_state = self.get_game_state_payload()
+        play_id = f"p-{self.state_revision}-{getattr(self, '_active_throw_id', '')}"
+        self._active_throw_id = None
         return {
             'status': 'success',
             'phase': 'RESOLVED',
+            'play_id': play_id,
+            'state_revision': self.state_revision,
+            'outcome_locked': outcome_locked,
+            'resolution_mode': resolution_mode,
             'pitch_details': pitch_details,
             'gameday_packet': gameday_packet,
             'game_state': game_state,

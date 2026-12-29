@@ -45,6 +45,10 @@ class ModeController:
         if target_mode == self._active_mode:
             return self.engine.get_game_state_payload()
 
+        abandon = getattr(self.engine, '_abandon_pending_runner_decision', None)
+        if callable(abandon):
+            abandon()
+
         if target_mode == GameMode.PRACTICE:
             state = self.practice_controller.start()
             self._active_mode = GameMode.PRACTICE

@@ -36,11 +36,17 @@ def test_debug_hit_produces_fair_in_play_hit_without_hardcoded_ev_la(client):
 
     bb = data['batted_ball']
     assert bb['hang_time_s'] > 0.0
-    assert len(bb['samples']) == 20
+    assert 16 <= len(bb['samples']) <= 48
     assert bb['intercept_point'] is not None
     assert bb['fielder_id'] is not None
     assert bb['fielder_start'] is not None
     assert bb['chase_speed_fps'] > 0.0
+    assert isinstance(bb.get('events'), list)
+    assert 'backspin_rpm' in bb
+    assert 'sidespin_rpm' in bb
+
+    import json
+    assert len(json.dumps(bb).encode('utf-8')) < 4096
 
 
 def test_debug_hit_is_deterministic_with_seed_and_varies_without_seed(client):
@@ -89,7 +95,7 @@ def test_debug_hit_target_xy_solves_ev_and_spray_toward_clicked_spot(client):
     assert swing['launch_angle_deg'] == 30.0
     assert swing['spray_angle_deg'] > 15.0
     bb = data['batted_ball']
-    assert len(bb['samples']) == 20
+    assert 16 <= len(bb['samples']) <= 48
     assert bb['fielder_id'] is not None
 
 

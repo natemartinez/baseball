@@ -8,6 +8,8 @@ import threading
 import time
 from typing import Any, Iterator, Optional
 
+from backend.api.play_cache import PlayCache
+
 
 DEFAULT_SESSION_ID = 'default'
 SESSION_ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
@@ -35,6 +37,7 @@ class SessionState:
     lock: threading.RLock = field(default_factory=threading.RLock)
     last_access: float = field(default_factory=time.monotonic)
     active_requests: int = 0
+    play_cache: PlayCache = field(default_factory=PlayCache)
 
 
 class SessionManager:

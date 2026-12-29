@@ -133,6 +133,8 @@ def simulate_debug_hit(
             bat_res.exit_velocity_mph,
             bat_res.launch_angle_deg,
             bat_res.spray_angle_deg,
+            backspin_rpm=bat_res.backspin_rpm,
+            sidespin_rpm=bat_res.sidespin_rpm,
             batter_speed=ratings.speed,
             defense=defense,
             rng=rng,
@@ -202,8 +204,8 @@ def solve_targeted_debug_hit(
         solved_ev = max(min_ev, min(110.0, float(exit_velocity_mph)))
     else:
         lo_ev, hi_ev = 45.0, 122.0
-        g_lo = compute_batted_ball_geometry(lo_ev, launch, spray)
-        g_hi = compute_batted_ball_geometry(hi_ev, launch, spray)
+        g_lo = compute_batted_ball_geometry(lo_ev, launch, spray, wall_enabled=False)
+        g_hi = compute_batted_ball_geometry(hi_ev, launch, spray, wall_enabled=False)
         d_lo = float(g_lo['distance_ft']) if g_lo else 0.0
         d_hi = float(g_hi['distance_ft']) if g_hi else 500.0
 
@@ -211,12 +213,12 @@ def solve_targeted_debug_hit(
             # Steep pop-up targeting inside minimum 45 mph distance (e.g. Catcher zone):
             # steepen launch angle toward 88.5 deg first, then lower EV down to 20 mph if needed.
             lo_la, hi_la = launch, 88.5
-            g_steep = compute_batted_ball_geometry(lo_ev, hi_la, spray)
+            g_steep = compute_batted_ball_geometry(lo_ev, hi_la, spray, wall_enabled=False)
             d_steep = float(g_steep['distance_ft']) if g_steep else 0.0
             if target_dist >= d_steep:
                 for _ in range(18):
                     mid_la = 0.5 * (lo_la + hi_la)
-                    g_mid = compute_batted_ball_geometry(lo_ev, mid_la, spray)
+                    g_mid = compute_batted_ball_geometry(lo_ev, mid_la, spray, wall_enabled=False)
                     d_mid = float(g_mid['distance_ft']) if g_mid else 0.0
                     if d_mid > target_dist:
                         lo_la = mid_la
@@ -229,7 +231,7 @@ def solve_targeted_debug_hit(
                 ev_low, ev_high = 20.0, lo_ev
                 for _ in range(18):
                     mid_ev = 0.5 * (ev_low + ev_high)
-                    g_mid = compute_batted_ball_geometry(mid_ev, launch, spray)
+                    g_mid = compute_batted_ball_geometry(mid_ev, launch, spray, wall_enabled=False)
                     d_mid = float(g_mid['distance_ft']) if g_mid else 0.0
                     if d_mid < target_dist:
                         ev_low = mid_ev
@@ -243,7 +245,7 @@ def solve_targeted_debug_hit(
         else:
             for _ in range(18):
                 mid = 0.5 * (lo_ev + hi_ev)
-                g_mid = compute_batted_ball_geometry(mid, launch, spray)
+                g_mid = compute_batted_ball_geometry(mid, launch, spray, wall_enabled=False)
                 d_mid = float(g_mid['distance_ft']) if g_mid else 0.0
                 if d_mid < target_dist:
                     lo_ev = mid

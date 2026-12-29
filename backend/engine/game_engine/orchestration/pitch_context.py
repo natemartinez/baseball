@@ -113,6 +113,7 @@ class PitchContext:
     pitcher: PitcherParticipant
     batter: BatterParticipant
     inputs: PitchInput = field(default_factory=PitchInput)
+    base_runners: Dict[str, Optional[Any]] = field(default_factory=dict)
 
     # Filled after pitcher execution
     delivery: Optional[Dict[str, Any]] = None
@@ -141,6 +142,7 @@ class PitchContext:
         pitch_count: int = 1,
         recent_pitches: Optional[List[str]] = None,
         batter_line: Optional[Dict[str, int]] = None,
+        base_runners: Optional[Dict[str, Any]] = None,
     ) -> "PitchContext":
         """
         Creates and snapshots a PitchContext for a single pitch.
@@ -194,6 +196,7 @@ class PitchContext:
             pitcher=pitcher_part,
             batter=batter_part,
             inputs=pitch_input or PitchInput(),
+            base_runners=dict(base_runners or {}),
         )
 
     def to_dict(self) -> Dict[str, Any]:

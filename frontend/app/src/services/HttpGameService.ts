@@ -1,4 +1,6 @@
 import type {
+  BaserunningControl,
+  BaserunningControlMode,
   BatterDecision,
   BattingDrillEntry,
   GameState,
@@ -9,6 +11,8 @@ import type {
   PitchThrowResponse,
   PitchRequest,
   ResolvePitchRequest,
+  ResolveRunnerDecisionsRequest,
+  RunnerDecisionIntent,
   StartGameRequest,
   SwapLineupRequest,
   SwapRotationRequest,
@@ -38,6 +42,8 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import type { IGameService } from './IGameService';
 import { getClientSessionId } from './sessionId';
+import { LRUCache, STATIC_CACHE_MAX_ENTRIES, STATIC_CACHE_TTL_MS } from './clientCache';
+import { applyStatePatch } from './statePatch';
 
 export function resolveApiBaseUrl(baseUrlOverride?: string): string {
   const envUrl = process.env['EXPO_PUBLIC_API_URL'] || process.env['API_BASE_URL'];
@@ -81,9 +87,17 @@ export function resolveApiBaseUrl(baseUrlOverride?: string): string {
  */
 export class HttpGameService implements IGameService {
   private baseUrl: string;
+  private staticCache = new LRUCache<string, unknown>(
+    STATIC_CACHE_MAX_ENTRIES,
+    STATIC_CACHE_TTL_MS,
+  );
 
   constructor(baseUrl?: string) {
     this.baseUrl = resolveApiBaseUrl(baseUrl);
+  }
+
+  clearStaticCaches(): void {
+    this.staticCache.clear();
   }
 
   getBaseUrl(): string {
@@ -159,17 +173,32 @@ export class HttpGameService implements IGameService {
   }
 
   async getTeams(includePlayers: boolean = false): Promise<TeamsResponse> {
+    const cacheKey = `teams:${includePlayers ? 'full' : 'summary'}`;
+    const cached = this.staticCache.get(cacheKey) as TeamsResponse | undefined;
+    if (cached) return cached;
     const query = includePlayers ? '?include_players=true' : '';
-    return this.get<TeamsResponse>(`api/teams${query}`);
+    const res = await this.get<TeamsResponse>(`api/teams${query}`);
+    this.staticCache.set(cacheKey, res);
+    return res;
   }
 
   async getTeamSelection(): Promise<TeamsResponse> {
-    return this.get<TeamsResponse>('api/teams/selection');
+    const cacheKey = 'teams:selection';
+    const cached = this.staticCache.get(cacheKey) as TeamsResponse | undefined;
+    if (cached) return cached;
+    const res = await this.get<TeamsResponse>('api/teams/selection');
+    this.staticCache.set(cacheKey, res);
+    return res;
   }
 
   async getTeamRoster(teamIdOrName: number | string, season: number = 2026): Promise<TeamRosterResponse> {
+    const cacheKey = `roster:${teamIdOrName}:${season}`;
+    const cached = this.staticCache.get(cacheKey) as TeamRosterResponse | undefined;
+    if (cached) return cached;
     const param = typeof teamIdOrName === 'number' ? `team_id=${teamIdOrName}` : `team_name=${encodeURIComponent(teamIdOrName)}`;
-    return this.get<TeamRosterResponse>(`api/rosters?${param}&season=${season}`);
+    const res = await this.get<TeamRosterResponse>(`api/rosters?${param}&season=${season}`);
+    this.staticCache.set(cacheKey, res);
+    return res;
   }
 
   async startGame(
@@ -234,18 +263,20 @@ export class HttpGameService implements IGameService {
     batterApproach?: string;
     contact?: SwingContactReport;
     swingInput?: SwingInputPayload;
+    actionId?: string;
   }): Promise<PitchResolveResponse> {
     const body: ResolvePitchRequest = {};
     if (options?.batterDecision) body.batter_decision = options.batterDecision;
     if (options?.batterApproach) body.batter_approach = options.batterApproach;
     if (options?.contact) body.contact = options.contact;
     if (options?.swingInput) body.swing_input = options.swingInput;
+    if (options?.actionId) body.action_id = options.actionId;
     const res = await this.post<PitchResolveResponse>(
       'api/practice/pitch/resolve',
       body,
     );
-    this.ensureStrategyIntent(res.game_state);
-    if (res.pitch_details) {
+    if (res.game_state) this.ensureStrategyIntent(res.game_state);
+    if (res.pitch_details && res.game_state) {
       this.ensureGamedayPacket({
         pitch_details: res.pitch_details,
         game_state: res.game_state,
@@ -265,19 +296,93 @@ export class HttpGameService implements IGameService {
     batterApproach?: string,
     contact?: SwingContactReport,
     swingInput?: SwingInputPayload,
+    options?: {
+      actionId?: string;
+      preferPatch?: boolean;
+      clientState?: GameState | null;
+    },
   ): Promise<PitchResolveResponse> {
     const body: ResolvePitchRequest = {};
     if (batterDecision) body.batter_decision = batterDecision;
     if (batterApproach) body.batter_approach = batterApproach;
     if (contact) body.contact = contact;
     if (swingInput) body.swing_input = swingInput;
+    if (options?.actionId) body.action_id = options.actionId;
+    const clientState = options?.clientState ?? null;
+    if (options?.preferPatch && clientState) {
+      body.prefer_patch = true;
+      body.client_state_revision = clientState.state_revision;
+    }
     const res = await this.post<PitchResolveResponse>('api/pitch/resolve', body);
-    this.ensureStrategyIntent(res.game_state);
-    if (res.pitch_details) {
+    if (!res.game_state && res.state_patch && clientState) {
+      try {
+        res.game_state = applyStatePatch(clientState, res.state_patch);
+      } catch {
+        const full = await this.getState();
+        res.game_state = full.game ?? clientState;
+      }
+    }
+    if (!res.game_state) {
+      const full = await this.getState();
+      res.game_state = full.game ?? undefined;
+    }
+    if (res.game_state) this.ensureStrategyIntent(res.game_state);
+    if (res.pitch_details && res.game_state) {
       this.ensureGamedayPacket(
         { pitch_details: res.pitch_details, game_state: res.game_state },
       );
     }
+    return res;
+  }
+
+  async resolveRunnerDecisions(
+    runnerDecisions: Record<string, RunnerDecisionIntent>,
+    options?: {
+      actionId?: string;
+      preferPatch?: boolean;
+      clientState?: GameState | null;
+    },
+  ): Promise<PitchResolveResponse> {
+    const body: ResolveRunnerDecisionsRequest = {
+      runner_decisions: runnerDecisions,
+    };
+    if (options?.actionId) body.action_id = options.actionId;
+    const clientState = options?.clientState ?? null;
+    if (options?.preferPatch && clientState) {
+      body.prefer_patch = true;
+      body.client_state_revision = clientState.state_revision;
+    }
+    const res = await this.post<PitchResolveResponse>('api/pitch/resolve_runners', body);
+    if (!res.game_state && res.state_patch && clientState) {
+      try {
+        res.game_state = applyStatePatch(clientState, res.state_patch);
+      } catch {
+        const full = await this.getState();
+        res.game_state = full.game ?? clientState;
+      }
+    }
+    if (!res.game_state) {
+      const full = await this.getState();
+      res.game_state = full.game ?? undefined;
+    }
+    if (res.game_state) this.ensureStrategyIntent(res.game_state);
+    if (res.pitch_details && res.game_state) {
+      this.ensureGamedayPacket(
+        { pitch_details: res.pitch_details, game_state: res.game_state },
+      );
+    }
+    return res;
+  }
+
+  async setBaserunningControl(
+    team: 'home' | 'away',
+    mode: BaserunningControlMode,
+  ): Promise<InitialStateResponse & { baserunning_control?: BaserunningControl }> {
+    const res = await this.post<InitialStateResponse & { baserunning_control?: BaserunningControl }>(
+      'api/baserunning/control',
+      { team, mode },
+    );
+    this.ensureStrategyIntent(res.game ?? undefined);
     return res;
   }
 

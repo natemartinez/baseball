@@ -10,9 +10,11 @@ import math
 from flask import Blueprint, current_app, g, jsonify, request
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from backend.api.play_cache import make_state_patch
 from backend.api.sessions import DEFAULT_SESSION_ID, SessionManager, SessionState, validate_session_id
 from backend.database.roster_store import roster_store
 from backend.engine.game_engine import GameEngine, PitchFlowError
+from backend.engine.game_engine.state_version import RULES_VERSION
 from backend.engine.game_engine.game_logic import ManagerOverrides
 
 api_bp = Blueprint('api', __name__)
@@ -232,6 +234,8 @@ def _build_state_payload(engine=None, session: Optional[SessionState] = None):
         'teams': [home_name, away_name],
         'game': game_payload,
         'game_state': game_payload,
+        'state_revision': game_payload.get('state_revision', 0),
+        'rules_version': RULES_VERSION,
         'lineups': lineups_data,
         'rotations': rotations_data,
     }
@@ -355,7 +359,81 @@ def _parse_pitch_request(data: dict) -> dict:
 
 
 def _pitch_response(outcome: dict, status_code: int = 200):
-    return jsonify(outcome), status_code
+    response = jsonify(outcome)
+    response.status_code = status_code
+    revision = outcome.get('state_revision')
+    if revision is None and isinstance(outcome.get('game_state'), dict):
+        revision = outcome['game_state'].get('state_revision')
+    if revision is not None:
+        response.headers['X-State-Revision'] = str(revision)
+    response.headers['X-Rules-Version'] = RULES_VERSION
+    return response
+
+
+def _parse_action_id(data: dict) -> Optional[str]:
+    raw = data.get('action_id')
+    if raw is None or raw == '':
+        return None
+    if not isinstance(raw, str):
+        raise ValueError('action_id must be a string')
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 128:
+        raise ValueError('action_id must be 1-128 characters')
+    return cleaned
+
+
+def _parse_client_revision(data: dict) -> Optional[int]:
+    raw = data.get('client_state_revision')
+    if raw is None or raw == '':
+        return None
+    if isinstance(raw, bool):
+        raise ValueError('client_state_revision must be an integer')
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError('client_state_revision must be an integer') from error
+
+
+def _finalize_play_route_response(
+    session: SessionState,
+    action_id: Optional[str],
+    data: dict,
+    before_state: Optional[dict],
+    outcome: dict,
+) -> dict:
+    """Applies revision metadata, optional state patch, and idempotency cache."""
+    response_outcome = dict(outcome)
+    if outcome.get('status') != 'success':
+        return response_outcome
+
+    after_state = outcome.get('game_state')
+    revision = outcome.get('state_revision')
+    if revision is None and isinstance(after_state, dict):
+        revision = after_state.get('state_revision')
+    if revision is not None:
+        response_outcome['state_revision'] = revision
+
+    if outcome.get('phase') == 'AWAITING_RUNNER_DECISIONS':
+        if action_id:
+            session.play_cache.put(action_id, response_outcome)
+        return response_outcome
+
+    prefer_patch = bool(data.get('prefer_patch'))
+    if prefer_patch and isinstance(before_state, dict) and isinstance(after_state, dict):
+        before_revision = before_state.get('state_revision')
+        client_revision = _parse_client_revision(data)
+        if client_revision is not None and before_revision == client_revision:
+            response_outcome['state_patch'] = make_state_patch(before_state, after_state)
+            response_outcome['base_state_revision'] = before_revision
+            response_outcome['patch_applied'] = True
+            response_outcome.pop('game_state', None)
+            response_outcome.pop('game', None)
+        else:
+            response_outcome['patch_applied'] = False
+
+    if action_id:
+        session.play_cache.put(action_id, response_outcome)
+    return response_outcome
 
 
 def _pitch_error_status(outcome: dict) -> int:
@@ -524,6 +602,7 @@ def start_game():
             away_name=session.away_roster['team_name'],
             seed=seed,
         )
+        session.play_cache.clear()
         payload = session.engine.get_game_state_payload()
         return jsonify(payload)
 
@@ -593,11 +672,22 @@ def resolve_pitch():
         batter_decision = _parse_batter_decision(data)
         batter_approach = _parse_batter_approach(data)
         manager_override = _parse_manager_override(data)
+        action_id = _parse_action_id(data)
+        _parse_client_revision(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
     with _with_session() as session:
         engine = get_or_create_engine(session)
+        if action_id:
+            cached = session.play_cache.get(action_id)
+            if cached is not None:
+                response = _pitch_response(cached, 200 if cached.get('status') == 'success' else _pitch_error_status(cached))
+                response.headers['X-Idempotent-Replay'] = 'true'
+                return response
+        before_state = None
+        if bool(data.get('prefer_patch')) and engine.has_pending_pitch:
+            before_state = engine.get_game_state_payload()
         outcome = engine.resolve_pitch(
             batter_approach=batter_approach,
             batter_decision=batter_decision,
@@ -605,7 +695,82 @@ def resolve_pitch():
             swing_input=_parse_swing_input(data),
             manager_override=manager_override,
         )
+        outcome = _finalize_play_route_response(session, action_id, data, before_state, outcome)
         return _pitch_response(outcome, 200 if outcome.get('status') == 'success' else _pitch_error_status(outcome))
+
+
+@api_bp.route('/api/pitch/resolve_runners', methods=['POST'])
+def resolve_runner_decisions():
+    data = request.get_json(silent=True) or {}
+    try:
+        action_id = _parse_action_id(data)
+        _parse_client_revision(data)
+    except ValueError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 400
+
+    raw_decisions = data.get('runner_decisions', data.get('runner_actions'))
+    if raw_decisions is None:
+        raw_decisions = {}
+    if not isinstance(raw_decisions, dict):
+        return jsonify({
+            'status': 'error',
+            'message': 'runner_decisions must be an object mapping decision_id to intent',
+            'code': 'INVALID_RUNNER_DECISION',
+        }), 400
+
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        if action_id:
+            cached = session.play_cache.get(action_id)
+            if cached is not None:
+                response = _pitch_response(
+                    cached,
+                    200 if cached.get('status') == 'success' else _pitch_error_status(cached),
+                )
+                response.headers['X-Idempotent-Replay'] = 'true'
+                return response
+        if not engine.has_pending_runner_decision:
+            return _pitch_response(
+                {
+                    'status': 'error',
+                    'message': 'No pending runner decision to resolve',
+                    'code': 'NO_PENDING_RUNNER_DECISION',
+                },
+                409,
+            )
+        before_state = None
+        if bool(data.get('prefer_patch')):
+            before_state = engine.get_game_state_payload()
+        outcome = engine.resolve_runner_decisions(raw_decisions)
+        if outcome.get('status') != 'success':
+            status_code = 409 if outcome.get('code') == 'NO_PENDING_RUNNER_DECISION' else 400
+            return _pitch_response(outcome, status_code)
+        outcome = _finalize_play_route_response(session, action_id, data, before_state, outcome)
+        return _pitch_response(
+            outcome,
+            200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
+        )
+
+
+@api_bp.route('/api/baserunning/control', methods=['POST'])
+def set_baserunning_control():
+    data = request.get_json(silent=True) or {}
+    team = data.get('team', data.get('side'))
+    mode = data.get('mode')
+    if mode is None:
+        return jsonify({'status': 'error', 'message': 'mode is required'}), 400
+    with _with_session() as session:
+        engine = get_or_create_engine(session)
+        try:
+            control = engine.set_baserunning_control(team, mode)
+        except RuntimeError as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 409
+        except ValueError as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 400
+        payload = _build_state_payload(engine=engine, session=session)
+        payload['status'] = 'success'
+        payload['baserunning_control'] = control
+        return jsonify(payload)
 
 
 @api_bp.route('/api/mode', methods=['POST'])
@@ -629,6 +794,7 @@ def start_practice():
             engine.set_mode('PRACTICE')
         except PitchFlowError as error:
             return jsonify({'status': 'error', 'message': str(error)}), 409
+        session.play_cache.clear()
         return jsonify(_build_state_payload(engine=engine, session=session))
 
 
@@ -659,17 +825,27 @@ def practice_resolve_pitch():
     try:
         batter_decision = _parse_batter_decision(data)
         batter_approach = _parse_batter_approach(data)
+        action_id = _parse_action_id(data)
+        _parse_client_revision(data)
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
 
     with _with_session() as session:
         engine = get_or_create_engine(session)
+        if action_id:
+            cached = session.play_cache.get(action_id)
+            if cached is not None:
+                response = _pitch_response(cached, 200 if cached.get('status') == 'success' else _pitch_error_status(cached))
+                response.headers['X-Idempotent-Replay'] = 'true'
+                return response
+        before_state = engine.get_game_state_payload() if bool(data.get('prefer_patch')) else None
         outcome = engine.mode_controller.resolve_pitch(
             batter_approach=batter_approach,
             batter_decision=batter_decision,
             contact=_parse_contact(data),
             swing_input=_parse_swing_input(data),
         )
+        outcome = _finalize_play_route_response(session, action_id, data, before_state, outcome)
         return _pitch_response(
             outcome,
             200 if outcome.get('status') == 'success' else _pitch_error_status(outcome),
@@ -681,6 +857,7 @@ def end_practice():
     with _with_session() as session:
         engine = get_or_create_engine(session)
         engine.set_mode('NORMAL')
+        session.play_cache.clear()
         return jsonify(_build_state_payload(engine=engine, session=session))
 
 
@@ -757,6 +934,7 @@ def reset():
             away_name=session.away_roster['team_name'],
             seed=seed,
         )
+        session.play_cache.clear()
         return jsonify(_build_state_payload(engine=session.engine, session=session))
 
 

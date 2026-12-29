@@ -48,6 +48,33 @@ def test_default_arsenal_payload_sigma_scaled_to_radius():
             )
 
 
+def test_default_sweeper_profile_is_inside_realistic_ranges_and_in_sync():
+    from backend.engine.pitching_engine.pitcher_info.pitch_objects import DEFAULT_ARSENAL
+
+    sweepers = []
+    for source, label in [
+        (DEFAULT_ARSENAL_PAYLOAD, "DEFAULT_ARSENAL_PAYLOAD"),
+        (DEFAULT_ARSENAL, "DEFAULT_ARSENAL"),
+    ]:
+        sweeper = next(item for item in source if item["name"] == "Spin Monster Sweeper")
+        assert 80.0 <= sweeper["velocity_mph"] <= 84.0, label
+        assert 80.0 <= sweeper["velocity_min_mph"] <= sweeper["velocity_mph"], label
+        assert sweeper["velocity_mph"] <= sweeper["velocity_max_mph"] <= 84.0, label
+        assert 10.0 <= sweeper["horizontal_break_in"] <= 18.0, label
+        assert 0.0 <= sweeper["induced_vertical_break_in"] <= 4.0, label
+        sweepers.append(
+            (
+                sweeper["velocity_mph"],
+                sweeper["velocity_min_mph"],
+                sweeper["velocity_max_mph"],
+                sweeper["velocity_display"],
+                sweeper["horizontal_break_in"],
+                sweeper["induced_vertical_break_in"],
+            )
+        )
+    assert sweepers[0] == sweepers[1]
+
+
 def test_hydrated_pitch_object_includes_dynamic_menu_badge():
     p = MagicMock()
     p.pitch_arsenal = [
