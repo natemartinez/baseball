@@ -32,3 +32,10 @@ dist/
 
 .agents/
 .vscode/
+
+# Local tooling & generated reports
+.expo/
+.refactor-radar/
+
+# Raw high-poly cap source mesh (runtime uses mets-cap-runtime.glb)
+frontend/app/assets/mets-cap.glb
