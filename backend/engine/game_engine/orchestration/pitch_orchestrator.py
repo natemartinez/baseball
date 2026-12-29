@@ -15,14 +15,12 @@ if TYPE_CHECKING:
     from ...batting_engine.engine import BatterActivity
 from ...batting_engine.bat import Bat, SwingInput
 from ...batting_engine.batters import BatterInstanceManager, InGameBatterRatings
-from ...batting_engine.contact import derive_fielding_rng
 from ..geometry import nearest_zone_name
 from ..game_logic.game_flow import ManagerOverrides
 from .pitch_context import PitchContext, CountSnapshot, PitchInput
 from .packet_builder import build_gameday_packet, build_pitch_details
 
 from .controllers import (
-    AIBatterController,
     BatterController,
     BatterReaction,
     BatterReactionContext,
@@ -86,7 +84,12 @@ class PitchFlowOrchestrator:
 
     def __init__(self, rng=None, batter_controller: Optional[BatterController] = None):
         self.rng = rng
-        self.batter_controller = batter_controller or AIBatterController(rng=self.rng)
+        if batter_controller is None:
+            from backend.engine.ai.batting import AIBatterController
+
+            self.batter_controller = AIBatterController(rng=self.rng)
+        else:
+            self.batter_controller = batter_controller
         self._phase = PitchPhase.IDLE
         self._pending: Optional[PendingPitch] = None
         self._reaction: Optional[BatterReaction] = None
@@ -313,6 +316,8 @@ class PitchFlowOrchestrator:
         )
 
         cpu_swing_plan: Optional[Dict[str, Any]] = None
+        from backend.engine.ai.batting import AIBatterController
+
         if isinstance(self.batter_controller, AIBatterController) and not await_human_input:
             reaction_ctx = self._reaction_context(
                 self._pending, effective_approach, manager_override=manager_override
@@ -446,7 +451,8 @@ class PitchFlowOrchestrator:
                 if pending.cpu_swing_input is not None:
                     resolved_swing_input = pending.cpu_swing_input
                 else:
-                    from ...batting_engine.ai_swing import CpuSwingPlanner
+                    from backend.engine.ai.batting import CpuSwingPlanner
+                    from ...batting_engine.contact import derive_fielding_rng
 
                     swing_rng = derive_fielding_rng(self.rng)
                     resolved_swing_input = CpuSwingPlanner(

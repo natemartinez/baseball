@@ -11,7 +11,6 @@ import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple, Union
 
-from .ai_swing import CpuSwingPlanner
 from .bat import Bat, SwingInput, sanitize_delivery_for_bat
 from .batter_info import BatterInstanceManager
 from .contact import derive_fielding_rng, resolve_contact_outcome
@@ -192,7 +191,7 @@ class BattingEngine:
         if reaction is None:
             # Direct callers keep the historical single-call behavior. The
             # adaptor is imported lazily to avoid a package import cycle.
-            from ..game_engine.orchestration.controllers import AIBatterController
+            from backend.engine.ai.batting import AIBatterController
 
             reaction = AIBatterController(rng=self.rng).decide(
                 delivery=self.delivery,
@@ -238,6 +237,8 @@ class BattingEngine:
 
         planned_swing = getattr(reaction, 'swing_input', None)
         if planned_swing is None:
+            from backend.engine.ai.batting import CpuSwingPlanner
+
             bat = Bat.from_ratings(ratings)
             swing_rng = self._fielding_rng if self.rng is self._rng_source else derive_fielding_rng(self.rng)
             planned_swing = CpuSwingPlanner(ratings, bat, rng=swing_rng).plan_swing(

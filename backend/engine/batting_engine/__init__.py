@@ -14,9 +14,7 @@ from .batter_info import (
     normalize_hot_zones,
     normalize_traits,
 )
-from .swing_decision import BatterStrategy, SwingEvaluation
 from .bat import Bat, BatContactResult, BatSpec, SwingInput, sanitize_delivery_for_bat
-from .ai_swing import CpuSwingPlanner
 from .engine import BattingEngine, BatterActivity
 
 __all__ = [
@@ -25,9 +23,6 @@ __all__ = [
     'BatSpec',
     'BattingEngine',
     'BatterActivity',
-    'BatterStrategy',
-    'CpuSwingPlanner',
-    'SwingEvaluation',
     'SwingInput',
     'sanitize_delivery_for_bat',
     'BatterInstanceManager',

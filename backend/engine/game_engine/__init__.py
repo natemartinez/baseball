@@ -8,7 +8,6 @@ reaction, and contact resolution without touching game state.
 
 from .main import GameEngine
 from .orchestration import (
-    AIBatterController,
     BatterController,
     BatterReaction,
     BatterReactionContext,
@@ -21,7 +20,6 @@ from .orchestration import (
 )
 
 __all__ = [
-    'AIBatterController',
     'BatterController',
     'BatterReaction',
     'BatterReactionContext',

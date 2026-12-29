@@ -1,7 +1,6 @@
 """Pitch-flow orchestration package."""
 
 from .controllers import (
-    AIBatterController,
     BatterController,
     BatterReaction,
     BatterReactionContext,
@@ -27,7 +26,6 @@ from .pitch_orchestrator import (
 )
 
 __all__ = [
-    'AIBatterController',
     'BatterController',
     'BatterParticipant',
     'BatterReaction',

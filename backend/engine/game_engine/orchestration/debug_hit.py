@@ -10,7 +10,7 @@ import math
 import random
 from typing import Any, Dict, Optional
 
-from ...batting_engine.ai_swing import CpuSwingPlanner
+from backend.engine.ai.batting import CpuSwingPlanner
 from ...batting_engine.bat import Bat, sanitize_delivery_for_bat
 from ...batting_engine.batter_info.batters import BatterInstanceManager
 from ...batting_engine.contact.contact_outcome import resolve_contact_outcome
