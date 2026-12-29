@@ -6,6 +6,8 @@ Defines specific traits of each pitch that will be used for tracking, ratings, a
 from dataclasses import dataclass, field
 from typing import Dict, Any, List, Optional
 
+from .pitch_animation import derive_pitch_animation
+
 
 PITCH_CATEGORIES: Dict[str, str] = {
     '4-Seam Fastball': 'Fastball',
@@ -52,10 +54,10 @@ DEFAULT_ARSENAL: List[Dict[str, Any]] = [
         'name': 'Spin Monster Sweeper',
         'pitch': 'Spin Monster Sweeper',
         'category': 'BREAKING',
-        'velocity_mph': 83.5,
-        'velocity_min_mph': 81.5,
-        'velocity_max_mph': 85.5,
-        'velocity_display': '82–86 mph',
+        'velocity_mph': 82.5,
+        'velocity_min_mph': 80.0,
+        'velocity_max_mph': 84.0,
+        'velocity_display': '80–84 mph',
         'spin_rpm': 2980,
         'spin_rate_rpm': 2980,
         'spin_axis_deg': 85.0,
@@ -65,8 +67,8 @@ DEFAULT_ARSENAL: List[Dict[str, Any]] = [
         'command': 80.0,
         'max_radius_inches': 3.0,
         'sigma': 0.10,
-        'horizontal_break_in': 18.2,
-        'induced_vertical_break_in': 4.5,
+        'horizontal_break_in': 17.5,
+        'induced_vertical_break_in': 3.0,
         'tunnel_partners': ['4SFB', 'SI'],
     },
     {
@@ -121,7 +123,7 @@ DEFAULT_ARSENAL: List[Dict[str, Any]] = [
 # Induced vertical break: positive = ride, negative = drop.
 DEFAULT_PITCH_MOVEMENT: List[Dict[str, Any]] = [
     {'match': 'knuckle curve', 'hb': -7.0, 'ivb': -10.0},
-    {'match': 'sweeper', 'hb': 18.2, 'ivb': 4.5},
+    {'match': 'sweeper', 'hb': 17.5, 'ivb': 3.0},
     {'match': 'slurve', 'hb': 10.0, 'ivb': -1.5},
     {'match': 'gyro', 'hb': 4.5, 'ivb': 0.5},
     {'match': 'slider', 'hb': 5.5, 'ivb': -1.0},
@@ -173,14 +175,37 @@ class Pitch:
     control_rating: float = 75.0
     horizontal_break_in: float = 0.0
     induced_vertical_break_in: float = 0.0
+    spin_axis_deg: Optional[float] = None
     statcast_metrics: Dict[str, Any] = field(default_factory=dict)
+    animation: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        source: Dict[str, Any] = {
+            'name': self.name,
+            'category': self.category,
+            'spin_rpm': self.spin_rpm,
+            'horizontal_break_in': self.horizontal_break_in,
+            'induced_vertical_break_in': self.induced_vertical_break_in,
+        }
+        if self.spin_axis_deg is not None:
+            source['spin_axis_deg'] = self.spin_axis_deg
+        if isinstance(self.animation, dict) and self.animation:
+            source['animation'] = self.animation
+        animation = derive_pitch_animation(source)
+        self.animation = animation
+        self.spin_axis_deg = float(animation['spin_axis_deg'])
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> 'Pitch':
         name = data.get('pitch') or data.get('name') or '4-Seam Fastball'
         category = data.get('category') or PITCH_CATEGORIES.get(name, 'Fastball')
         velocity = float(data.get('velocity_mph') or data.get('avg_velo_mph') or 94.0)
-        spin = int(data.get('spin_rpm') or data.get('avg_spin_rpm') or 2400)
+        spin = int(
+            data.get('spin_rpm')
+            or data.get('spin_rate_rpm')
+            or data.get('avg_spin_rpm')
+            or 2400
+        )
         usage = float(data.get('usage_pct') or data.get('usage_pct_vs_rhb') or 0.25)
         break_r = float(data.get('break_rating', 80.0))
         ctrl_r = float(data.get('control_rating', 75.0))
@@ -197,6 +222,18 @@ class Pitch:
             ivb = data.get('inducedVerticalBreakInches')
         if ivb is None:
             ivb = fallback['ivb']
+        raw_spin_axis = data.get('spin_axis_deg')
+        if raw_spin_axis is None:
+            raw_spin_axis = data.get('spinAxisDeg')
+        spin_axis_deg: Optional[float]
+        if raw_spin_axis is None:
+            spin_axis_deg = None
+        else:
+            try:
+                spin_axis_deg = float(raw_spin_axis)
+            except (TypeError, ValueError):
+                spin_axis_deg = None
+        raw_animation = data.get('animation')
 
         return cls(
             name=name,
@@ -208,7 +245,9 @@ class Pitch:
             control_rating=ctrl_r,
             horizontal_break_in=float(hb),
             induced_vertical_break_in=float(ivb),
-            statcast_metrics=metrics
+            spin_axis_deg=spin_axis_deg,
+            statcast_metrics=metrics,
+            animation=dict(raw_animation) if isinstance(raw_animation, dict) else {},
         )
 
 
@@ -293,6 +332,9 @@ class PitchArsenal:
                 'category': p.category,
                 'velocity_mph': p.velocity_mph,
                 'spin_rpm': p.spin_rpm,
+                'spin_rate_rpm': p.spin_rpm,
+                'spin_axis_deg': p.spin_axis_deg,
+                'animation': dict(p.animation),
                 'usage_pct': p.usage_pct,
                 'break_rating': p.break_rating,
                 'control_rating': p.control_rating,

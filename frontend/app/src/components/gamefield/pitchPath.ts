@@ -1,13 +1,16 @@
 /**
  * Shared pitch-flight path used by the visual pitch ball and backend Bat solver.
  *
- * The formula is the existing PitchVisualizer quadratic break model:
- * horizontal position is linear-to-target plus pfx·t², vertical is gravity
- * plus IVB·t², and depth is linear to the plate. `pfx[0]` is already resolved
- * into scene-space X for the pitcher's hand. Keeping one implementation
- * ensures the backend Bat solver and the existing renderer cannot diverge.
+ * Horizontal position is linear-to-target plus pfx·u^b, vertical is gravity
+ * plus IVB·u^b, and depth is linear to the plate, where u = t / flightTime and
+ * b = breakPower (default 2.0 = classic quadratic). `pfx[0]` is already
+ * resolved into scene-space X for the pitcher's hand. Because u^b = 1 at the
+ * plate, the endpoint stays exact for every break power.
  */
 const GRAVITY = 32.174;
+const DEFAULT_BREAK_POWER = 2.0;
+const MIN_BREAK_POWER = 2.0;
+const MAX_BREAK_POWER = 4.0;
 
 export interface PitchPathPoint {
   x: number;
@@ -21,6 +24,15 @@ export interface PitchPath {
   /** Total break in feet: [horizontal, induced vertical]. */
   pfx: [number, number];
   flightTime: number;
+  /** Late-break exponent for the pfx term; defaults to 2.0. */
+  breakPower?: number;
+}
+
+export function normalizeBreakPower(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_BREAK_POWER;
+  }
+  return Math.max(MIN_BREAK_POWER, Math.min(MAX_BREAK_POWER, value));
 }
 
 function durationOf(path: PitchPath): number {
@@ -42,14 +54,16 @@ export function pitchPointAt(timeSeconds: number, path: PitchPath): PitchPathPoi
   const t = Math.max(0, Math.min(duration, timeSeconds));
   const targetX = path.plate[0] - path.pfx[0];
   const initialVy = initialVerticalVelocity(path);
+  const breakPower = normalizeBreakPower(path.breakPower);
+  const breakU = Math.pow(u, breakPower);
 
   return {
-    x: path.release[0] + (targetX - path.release[0]) * u + path.pfx[0] * u * u,
+    x: path.release[0] + (targetX - path.release[0]) * u + path.pfx[0] * breakU,
     y:
       path.release[1] +
       initialVy * t -
       0.5 * GRAVITY * t * t +
-      path.pfx[1] * u * u,
+      path.pfx[1] * breakU,
     z: path.release[2] + (path.plate[2] - path.release[2]) * u,
   };
 }
@@ -63,19 +77,41 @@ export function pitchVelocityAt(
   const t = Math.max(0, Math.min(duration, timeSeconds));
   const targetX = path.plate[0] - path.pfx[0];
   const initialVy = initialVerticalVelocity(path);
+  const breakPower = normalizeBreakPower(path.breakPower);
+  const breakVelocity = breakPower * Math.pow(u, breakPower - 1);
 
   return {
-    x: (targetX - path.release[0]) / duration + (2 * path.pfx[0] * u) / duration,
-    y: initialVy - GRAVITY * t + (2 * path.pfx[1] * u) / duration,
+    x:
+      (targetX - path.release[0]) / duration +
+      (breakVelocity * path.pfx[0]) / duration,
+    y:
+      initialVy -
+      GRAVITY * t +
+      (breakVelocity * path.pfx[1]) / duration,
     z: (path.plate[2] - path.release[2]) / duration,
   };
 }
 
-export function pitchAcceleration(path: PitchPath): PitchPathPoint {
+export function pitchAcceleration(
+  path: PitchPath,
+  timeSeconds = 0,
+): PitchPathPoint {
   const duration = durationOf(path);
+  const u = Math.max(
+    0,
+    Math.min(1, timeSeconds / Math.max(path.flightTime, 0.01)),
+  );
+  const breakPower = normalizeBreakPower(path.breakPower);
+  const breakAcceleration =
+    breakPower *
+    (breakPower - 1) *
+    Math.pow(u, breakPower - 2);
+
   return {
-    x: (2 * path.pfx[0]) / (duration * duration),
-    y: -GRAVITY + (2 * path.pfx[1]) / (duration * duration),
+    x: (breakAcceleration * path.pfx[0]) / (duration * duration),
+    y:
+      -GRAVITY +
+      (breakAcceleration * path.pfx[1]) / (duration * duration),
     z: 0,
   };
 }

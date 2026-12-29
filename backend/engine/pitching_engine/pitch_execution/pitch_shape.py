@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import math
 from typing import Any, Dict, Optional
 
+from backend.engine.pitch_break_power import delivery_break_power
+
 GRAVITY_FPS2 = 32.174
 CLIENT_FLIGHT_DISTANCE_FT = 59.5
 PLATE_FRONT_FT = 1.417
@@ -95,6 +97,7 @@ def estimate_vaa_deg(
     velocity_mph: float,
     ivb_in: float,
     flight_time_s: Optional[float] = None,
+    break_power: float = 2.0,
 ) -> float:
     """Estimates the vertical approach angle at the plate in degrees."""
     velocity_fps = max(1.0, velocity_mph * 1.4667)
@@ -105,7 +108,7 @@ def estimate_vaa_deg(
     initial_vy = (
         plate_z_ft - ivb_ft - release_z_ft + 0.5 * GRAVITY_FPS2 * t * t
     ) / t
-    final_vy = initial_vy - GRAVITY_FPS2 * t + (2.0 * ivb_ft) / t
+    final_vy = initial_vy - GRAVITY_FPS2 * t + (break_power * ivb_ft) / t
     horizontal_velocity = max(1.0, distance_ft / t)
     raw_vaa = math.degrees(math.atan2(final_vy, horizontal_velocity))
     return (
@@ -141,6 +144,7 @@ def build_pitch_shape(delivery: Dict[str, Any]) -> PitchShape:
         velocity_mph=velocity,
         ivb_in=ivb_in,
         flight_time_s=flight_time,
+        break_power=delivery_break_power(delivery),
     )
 
     lower_name = pitch_name.lower()

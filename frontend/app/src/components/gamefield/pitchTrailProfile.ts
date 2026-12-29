@@ -17,11 +17,28 @@ export type PitchTrailFamily =
   | 'SLIDER'
   | 'SWEEPER'
   | 'CURVE'
+  | 'KNUCKLE_CURVE'
   | 'CHANGEUP'
   | 'SPLITTER'
   | 'OTHER';
 
 export type PitchTrailLinePattern = 'solid' | 'dashed' | 'dotted' | 'segmented';
+
+export interface PitchTrailLook {
+  family: PitchTrailFamily;
+  color: string;
+  accentColor: string;
+  width: number;
+}
+
+export interface PitchTrailLookInput {
+  name: string;
+  category?: string;
+  velocityMph?: number;
+  spinRpm?: number;
+  horizontalBreakIn: number;
+  verticalBreakIn: number;
+}
 
 export interface PitchTrailPreviewInput {
   pitch: PitchArsenalItem;
@@ -37,6 +54,8 @@ export interface PitchTrailStyle {
   family: PitchTrailFamily;
   primaryColor: string;
   accentColor: string;
+  /** Color used for the stroboscopic mirage spheres in the pitch preview. */
+  mirageColor: string;
   opacity: number;
   widthFt: number;
   linePattern: PitchTrailLinePattern;
@@ -65,10 +84,11 @@ export interface PitchTrailProfile {
 const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
   FOUR_SEAM: {
     family: 'FOUR_SEAM',
-    primaryColor: '#67E8F9',
-    accentColor: '#E0F2FE',
-    opacity: 0.78,
-    widthFt: 0.13,
+    primaryColor: '#E2E8F0',
+    accentColor: '#38BDF8',
+    mirageColor: '#38BDF8',
+    opacity: 0.84,
+    widthFt: 0.14,
     linePattern: 'solid',
     dashOnFt: 1.5,
     dashOffFt: 0.5,
@@ -82,6 +102,7 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
     family: 'SINKER',
     primaryColor: '#2DD4BF',
     accentColor: '#99F6E4',
+    mirageColor: '#2DD4BF',
     opacity: 0.82,
     widthFt: 0.18,
     linePattern: 'solid',
@@ -95,8 +116,9 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
   },
   CUTTER: {
     family: 'CUTTER',
-    primaryColor: '#FBBF24',
-    accentColor: '#FDE68A',
+    primaryColor: '#FDE047',
+    accentColor: '#FEF9C3',
+    mirageColor: '#FDE047',
     opacity: 0.82,
     widthFt: 0.13,
     linePattern: 'solid',
@@ -110,10 +132,11 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
   },
   SLIDER: {
     family: 'SLIDER',
-    primaryColor: '#C084FC',
-    accentColor: '#E9D5FF',
-    opacity: 0.8,
-    widthFt: 0.17,
+    primaryColor: '#F59E0B',
+    accentColor: '#FDE68A',
+    mirageColor: '#F59E0B',
+    opacity: 0.86,
+    widthFt: 0.18,
     linePattern: 'segmented',
     dashOnFt: 1.8,
     dashOffFt: 0.55,
@@ -127,6 +150,7 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
     family: 'SWEEPER',
     primaryColor: '#E879F9',
     accentColor: '#F5D0FE',
+    mirageColor: '#A855F7',
     opacity: 0.84,
     widthFt: 0.2,
     linePattern: 'segmented',
@@ -142,10 +166,27 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
     family: 'CURVE',
     primaryColor: '#60A5FA',
     accentColor: '#BFDBFE',
+    mirageColor: '#60A5FA',
     opacity: 0.82,
     widthFt: 0.19,
-    linePattern: 'dotted',
+    linePattern: 'solid',
     dashOnFt: 0.3,
+    dashOffFt: 0.5,
+    markerSpacingFt: 1.4,
+    markerSizeFt: 0.08,
+    flowSpeed: 0.85,
+    endEmphasis: true,
+    tunnelGuide: true,
+  },
+  KNUCKLE_CURVE: {
+    family: 'KNUCKLE_CURVE',
+    primaryColor: '#E62626',
+    accentColor: '#FCA5A5',
+    mirageColor: '#E62626',
+    opacity: 0.88,
+    widthFt: 0.2,
+    linePattern: 'solid',
+    dashOnFt: 1.5,
     dashOffFt: 0.5,
     markerSpacingFt: 1.4,
     markerSizeFt: 0.08,
@@ -157,6 +198,7 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
     family: 'CHANGEUP',
     primaryColor: '#FDBA74',
     accentColor: '#FED7AA',
+    mirageColor: '#FDBA74',
     opacity: 0.58,
     widthFt: 0.16,
     linePattern: 'dashed',
@@ -172,6 +214,7 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
     family: 'SPLITTER',
     primaryColor: '#93C5FD',
     accentColor: '#E0F2FE',
+    mirageColor: '#93C5FD',
     opacity: 0.8,
     widthFt: 0.14,
     linePattern: 'dashed',
@@ -185,8 +228,9 @@ const BASE_STYLES: Record<PitchTrailFamily, PitchTrailStyle> = {
   },
   OTHER: {
     family: 'OTHER',
-    primaryColor: '#E2E8F0',
-    accentColor: '#FFFFFF',
+    primaryColor: '#CBD5E1',
+    accentColor: '#F8FAFC',
+    mirageColor: '#CBD5E1',
     opacity: 0.7,
     widthFt: 0.15,
     linePattern: 'solid',
@@ -204,14 +248,32 @@ function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, value));
 }
 
-export function classifyPitchFamily(
-  pitch: PitchArsenalItem,
+export function breakPowerForFamily(family: PitchTrailFamily): number {
+  if (family === 'SWEEPER') return 3.0;
+  if (
+    family === 'SLIDER' ||
+    family === 'CURVE' ||
+    family === 'KNUCKLE_CURVE'
+  ) {
+    return 2.6;
+  }
+  return 2.0;
+}
+
+export interface PitchTrailIdentity {
+  name?: string;
+  category?: string;
+}
+
+export function classifyPitchFamilyByIdentity(
+  pitch: PitchTrailIdentity,
   effectiveHbIn: number,
   effectiveIvbIn: number,
 ): PitchTrailFamily {
   const name = String(pitch.name ?? '').toLowerCase();
   const category = String(pitch.category ?? '').toLowerCase();
 
+  if (name.includes('knuckle')) return 'KNUCKLE_CURVE';
   if (name.includes('sweep')) return 'SWEEPER';
   if (name.includes('slider') || name.includes('slurve') || name.includes('gyro')) return 'SLIDER';
   if (name.includes('curve') || name.includes('hook') || name.includes('bend')) return 'CURVE';
@@ -250,6 +312,68 @@ export function classifyPitchFamily(
   return 'OTHER';
 }
 
+export function classifyPitchFamily(
+  pitch: PitchArsenalItem,
+  effectiveHbIn: number,
+  effectiveIvbIn: number,
+): PitchTrailFamily {
+  return classifyPitchFamilyByIdentity(pitch, effectiveHbIn, effectiveIvbIn);
+}
+
+function buildPitchTrailStyle(
+  family: PitchTrailFamily,
+  effectiveHbIn: number,
+  effectiveIvbIn: number,
+  velocityMph: number,
+  spinRpm: number,
+): PitchTrailStyle {
+  const baseStyle = BASE_STYLES[family];
+  const breakMagnitude = Math.hypot(effectiveHbIn, effectiveIvbIn);
+  const breakScale = clamp(breakMagnitude / 26, 0, 1);
+  const spinScale = clamp((spinRpm - 1800) / 1600, 0, 1);
+  const velocityScale = clamp(velocityMph / 92, 0.8, 1.25);
+  return {
+    ...baseStyle,
+    opacity: clamp(baseStyle.opacity + breakScale * 0.08, 0.4, 0.95),
+    widthFt: Number((baseStyle.widthFt + breakScale * 0.055).toFixed(3)),
+    markerSpacingFt: Number(
+      (baseStyle.markerSpacingFt * (1 - spinScale * 0.22)).toFixed(3),
+    ),
+    flowSpeed: Number((baseStyle.flowSpeed * velocityScale).toFixed(3)),
+  };
+}
+
+function toPitchTrailLook(style: PitchTrailStyle): PitchTrailLook {
+  return {
+    family: style.family,
+    color: style.primaryColor,
+    accentColor: style.accentColor,
+    width: style.widthFt,
+  };
+}
+
+export const DEFAULT_PITCH_TRAIL_LOOK: PitchTrailLook = toPitchTrailLook(
+  BASE_STYLES.OTHER,
+);
+
+export function resolvePitchTrailLook(input: PitchTrailLookInput): PitchTrailLook {
+  const family = classifyPitchFamilyByIdentity(
+    { name: input.name, category: input.category },
+    input.horizontalBreakIn,
+    input.verticalBreakIn,
+  );
+  const style = buildPitchTrailStyle(
+    family,
+    input.horizontalBreakIn,
+    input.verticalBreakIn,
+    Number.isFinite(input.velocityMph) && (input.velocityMph ?? 0) > 0
+      ? (input.velocityMph as number)
+      : 93,
+    Number.isFinite(input.spinRpm) ? (input.spinRpm as number) : 2400,
+  );
+  return toPitchTrailLook(style);
+}
+
 export function buildPitchTrailProfile(input: PitchTrailPreviewInput): PitchTrailProfile {
   const { pitch, pitcherHand, release, target } = input;
   const velocityMph =
@@ -274,28 +398,22 @@ export function buildPitchTrailProfile(input: PitchTrailPreviewInput): PitchTrai
   );
   const sceneHbIn = resolveHorizontalBreakInches(effectiveHbIn, pitcherHand);
   const flightTimeS = Math.max(0.05, 59.5 / (velocityMph * 1.4667));
+  const family = classifyPitchFamily(pitch, effectiveHbIn, effectiveIvbIn);
   const path: PitchPath = {
     release,
     plate: [target.x, target.z, 0],
     pfx: [sceneHbIn / 12, effectiveIvbIn / 12],
     flightTime: flightTimeS,
+    breakPower: breakPowerForFamily(family),
   };
-  const family = classifyPitchFamily(pitch, effectiveHbIn, effectiveIvbIn);
-  const baseStyle = BASE_STYLES[family];
-  const breakMagnitude = Math.hypot(effectiveHbIn, effectiveIvbIn);
-  const breakScale = clamp(breakMagnitude / 26, 0, 1);
   const spinRpm = pitch.spin_rpm ?? 2400;
-  const spinScale = clamp((spinRpm - 1800) / 1600, 0, 1);
-  const velocityScale = clamp(velocityMph / 92, 0.8, 1.25);
-  const style: PitchTrailStyle = {
-    ...baseStyle,
-    opacity: clamp(baseStyle.opacity + breakScale * 0.08, 0.4, 0.95),
-    widthFt: Number((baseStyle.widthFt + breakScale * 0.055).toFixed(3)),
-    markerSpacingFt: Number(
-      (baseStyle.markerSpacingFt * (1 - spinScale * 0.22)).toFixed(3),
-    ),
-    flowSpeed: Number((baseStyle.flowSpeed * velocityScale).toFixed(3)),
-  };
+  const style = buildPitchTrailStyle(
+    family,
+    effectiveHbIn,
+    effectiveIvbIn,
+    velocityMph,
+    spinRpm,
+  );
 
   const samples: PitchPathPoint[] = [];
   const sampleCount = 40;

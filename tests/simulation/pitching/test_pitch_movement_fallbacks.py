@@ -24,3 +24,12 @@ def test_movement_for_fallback_is_distinct_per_pitch_type():
 
 def test_four_seam_spelling_aliases_share_movement():
     assert movement_for('4-Seam Fastball') == movement_for('Four-Seam Fastball')
+
+
+def test_slider_and_sweeper_fallbacks_are_in_realistic_ranges():
+    sweeper = movement_for('Sweeper')
+    slider = movement_for('Slider')
+    assert 10.0 <= sweeper['hb'] <= 18.0
+    assert 0.0 <= sweeper['ivb'] <= 4.0
+    assert 2.0 <= slider['hb'] <= 7.0
+    assert -3.0 <= slider['ivb'] <= 2.0

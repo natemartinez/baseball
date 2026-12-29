@@ -625,3 +625,31 @@ def test_shape_is_deterministic():
     first = build_pitch_shape(delivery)
     second = build_pitch_shape(dict(delivery))
     assert first == second
+
+
+def test_vaa_reflects_break_power_for_sweeper_and_knuckle_curve():
+    import math
+
+    sweeper = _delivery(
+        pitch_name='Sweeper',
+        hb_in=17.5,
+        ivb_in=3.0,
+        velocity_mph=82.5,
+        category='Breaking',
+    )
+    sweeper_quad = build_pitch_shape(dict(sweeper, break_power=2.0))
+    sweeper_auto = build_pitch_shape(sweeper)
+    sweeper_late = build_pitch_shape(dict(sweeper, break_power=3.0))
+    assert math.isclose(sweeper_auto.vaa_deg, sweeper_late.vaa_deg, abs_tol=1e-9)
+    assert sweeper_late.vaa_deg > sweeper_quad.vaa_deg
+
+    curve = _delivery(
+        pitch_name='Knuckle Curve',
+        hb_in=-8.0,
+        ivb_in=-12.0,
+        velocity_mph=82.0,
+        category='Breaking',
+    )
+    curve_quad = build_pitch_shape(dict(curve, break_power=2.0))
+    curve_late = build_pitch_shape(curve)
+    assert curve_late.vaa_deg < curve_quad.vaa_deg

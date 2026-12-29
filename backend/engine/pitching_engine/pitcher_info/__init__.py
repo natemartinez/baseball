@@ -9,6 +9,12 @@ from .pitch_objects import (
     Pitch,
     PitchArsenal,
 )
+from .pitch_animation import (
+    DEFAULT_SPIN_RPM,
+    DEFAULT_SPIN_AXIS_DEG,
+    derive_pitch_animation,
+    normalize_pitch_animation,
+)
 from .adjusted_ratings import (
     InGamePitcherRatings,
     PitcherInstanceManager,
@@ -48,6 +54,10 @@ __all__ = [
     'movement_for',
     'Pitch',
     'PitchArsenal',
+    'DEFAULT_SPIN_RPM',
+    'DEFAULT_SPIN_AXIS_DEG',
+    'derive_pitch_animation',
+    'normalize_pitch_animation',
     'ActivePitcherState',
     'InGamePitcherRatings',
     'PitcherInstanceManager',

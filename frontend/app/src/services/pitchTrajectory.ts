@@ -21,7 +21,7 @@ interface MovementEntry {
  */
 export const DEFAULT_PITCH_MOVEMENT: MovementEntry[] = [
   { match: 'knuckle curve', hb: -7.0, ivb: -10.0 },
-  { match: 'sweeper', hb: 18.2, ivb: 4.5 },
+  { match: 'sweeper', hb: 17.5, ivb: 3.0 },
   { match: 'slurve', hb: 10.0, ivb: -1.5 },
   { match: 'gyro', hb: 4.5, ivb: 0.5 },
   { match: 'slider', hb: 5.5, ivb: -1.0 },

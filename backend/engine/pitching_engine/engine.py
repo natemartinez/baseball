@@ -8,6 +8,7 @@ import random
 from typing import Dict, Any, Optional, List, Tuple
 
 from .pitcher_info.pitch_objects import PitchArsenal, PITCH_CATEGORIES, movement_for
+from .pitcher_info.pitch_animation import derive_pitch_animation
 from .pitch_selection import PitchSelectionMode, PitchStrategy, select_pitch
 from .pitcher_info.adjusted_ratings import (
     PitcherInstanceManager,
@@ -222,6 +223,51 @@ class PitchingEngine:
             apply_effectiveness_to_velocity,
             apply_effectiveness_to_break,
         )
+        from .pitcher_info.pitch_tunneling import (
+            detect_pitch_tunneling,
+            resolve_tunnel_bonuses,
+        )
+
+        get_pitch_fast = getattr(self.pitcher, 'get_pitch_fast', None)
+        pitch_lookup = get_pitch_fast if callable(get_pitch_fast) else None
+        tunnel_partners = (
+            list(getattr(pitch_metrics, 'tunnel_partners', []) or [])
+            if pitch_metrics is not None
+            else []
+        )
+        if not tunnel_partners and selected_pitch_obj is not None:
+            tunnel_partners = list(
+                getattr(selected_pitch_obj, 'tunnel_partners', []) or []
+            )
+        if not tunnel_partners and pitch_lookup is not None:
+            try:
+                raw_pitch = pitch_lookup(selected_pitch_name)
+                if isinstance(raw_pitch, dict):
+                    tunnel_partners = list(raw_pitch.get('tunnel_partners') or [])
+            except Exception:
+                tunnel_partners = []
+
+        active_sequence = (
+            pitch_sequence
+            if pitch_sequence is not None
+            else getattr(self.pitcher, 'pitch_sequence', [])
+        )
+        tunnel_info = detect_pitch_tunneling(
+            selected_pitch_name,
+            pitch_sequence=active_sequence,
+            tunnel_partners=tunnel_partners,
+            pitch_lookup=pitch_lookup,
+        )
+        tunnel_bonuses = resolve_tunnel_bonuses(
+            bool(tunnel_info.get('is_tunneled')),
+            pitch_effectiveness,
+        )
+        effective_pitch_effectiveness = pitch_effectiveness
+        if pitch_effectiveness is not None:
+            effective_pitch_effectiveness = max(
+                0.0,
+                min(100.0, float(pitch_effectiveness) + tunnel_bonuses['tunnel_effectiveness_bonus']),
+            )
 
         if pitch_metrics is not None:
             effective_pitch_command = pitch_metrics.effective_command
@@ -233,6 +279,15 @@ class PitchingEngine:
             if pitch_effectiveness is not None:
                 cmd_adj = calculate_command_adjustment_from_effectiveness(pitch_effectiveness)
                 effective_pitch_command = max(30.0, min(99.0, effective_pitch_command + cmd_adj))
+
+        if pitch_effectiveness is not None and tunnel_bonuses['tunnel_command_bonus'] != 0.0:
+            effective_pitch_command = max(
+                30.0,
+                min(
+                    99.0,
+                    effective_pitch_command + tunnel_bonuses['tunnel_command_bonus'],
+                ),
+            )
 
         if pitch_effectiveness is not None:
             from ..game_engine.geometry.gameday_math import calculate_execution_sigma, get_max_error_radius_inches
@@ -280,7 +335,7 @@ class PitchingEngine:
                 rng=self.rng,
                 pitch_count=pitch_count,
                 stamina=adjusted_ratings.base_stamina,
-                effectiveness=pitch_effectiveness,
+                effectiveness=effective_pitch_effectiveness,
             )
 
         delivery_math = calculate_pitch_delivery(
@@ -351,12 +406,25 @@ class PitchingEngine:
             'realized_z': delivery_math['realized_z'],
         }
 
+        if selected_pitch_obj is not None:
+            animation = derive_pitch_animation(selected_pitch_obj)
+        else:
+            animation = derive_pitch_animation({
+                'name': selected_pitch_name,
+                'category': pitch_category,
+                'spin_rpm': spin_rpm,
+                'horizontal_break_in': horizontal_break_in,
+                'induced_vertical_break_in': induced_vertical_break_in,
+            })
+
         return {
             'selected_pitch': selected_pitch_name,
             'pitch_category': pitch_category,
             'velocity_mph': round(velocity_mph, 1),
             'release_speed_mph': round(velocity_mph, 1),
             'spin_rpm': spin_rpm,
+            'spin_axis_deg': animation['spin_axis_deg'],
+            'animation': animation,
             'horizontal_break_in': horizontal_break_in,
             'induced_vertical_break_in': induced_vertical_break_in,
             'nominal_zone': nominal_zone,
@@ -382,8 +450,15 @@ class PitchingEngine:
             'execution': exec_dict,
             'is_heart_leak': delivery_math['is_heart_leak'],
             'hit_shadow_target': delivery_math['hit_shadow_target'],
-            'pitch_effectiveness': pitch_effectiveness if pitch_effectiveness is not None else delivery_math['effectiveness_score'],
+            'pitch_effectiveness': effective_pitch_effectiveness if effective_pitch_effectiveness is not None else delivery_math['effectiveness_score'],
+            'base_pitch_effectiveness': pitch_effectiveness,
             'effectiveness_score': delivery_math['effectiveness_score'],
+            'is_tunneled': bool(tunnel_info.get('is_tunneled')),
+            'previous_pitch_id': tunnel_info.get('previous_pitch_id'),
+            'tunnel_partners': list(tunnel_info.get('tunnel_partners') or []),
+            'tunnel_strength': tunnel_bonuses['tunnel_strength'],
+            'tunnel_command_bonus': tunnel_bonuses['tunnel_command_bonus'],
+            'tunnel_effectiveness_bonus': tunnel_bonuses['tunnel_effectiveness_bonus'],
             'strat_result': strat_result,
             'adjusted_ratings': adjusted_ratings.to_dict(),
             'release_point_ft': dict(getattr(self.pitcher, 'release_point_ft', {}) or {}),
