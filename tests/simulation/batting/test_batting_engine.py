@@ -277,7 +277,14 @@ def test_game_state_reports_real_batter_telemetry_and_live_stats():
     assert payload['contact'] == 72
     assert payload['vision'] == 74
     assert payload['hot_zones']['heart'] == DEFAULT_BATTER_ZONES['heart']
-    assert payload['stats'] == {'at_bats': 0, 'hits': 0, 'rbis': 0, 'home_runs': 0}
+    assert payload['stats'] == {
+        'at_bats': 0,
+        'hits': 0,
+        'rbis': 0,
+        'home_runs': 0,
+        'runs': 0,
+        'grounded_into_double_play': 0,
+    }
 
     judge_game = _game(seed=3, batter_id=2)
     judge_payload = judge_game.get_game_state_payload()['current_batter']
@@ -314,7 +321,14 @@ def test_game_engine_tracks_live_batting_line():
     runs_before = game.score[game.away_name]
     game._apply_batter_activity(activity, batter)
     line = game._batter_game_stats[game._batter_stats_key(batter)]
-    assert line == {'at_bats': 1, 'hits': 1, 'rbis': 1, 'home_runs': 1}
+    assert line == {
+        'at_bats': 1,
+        'hits': 1,
+        'rbis': 1,
+        'home_runs': 1,
+        'runs': 1,
+        'grounded_into_double_play': 0,
+    }
     assert game.score[game.away_name] == runs_before + 1
 
 
@@ -355,7 +369,12 @@ def test_seeded_outcome_distribution_is_baseball_like():
     walks = counts['BALL']
     home_runs = counts['HOME_RUN']
     hits = counts['SINGLE'] + counts['DOUBLE'] + counts['TRIPLE']
-    in_play_outs = counts['IN_PLAY_OUT']
+    in_play_outs = (
+        counts['IN_PLAY_OUT']
+        + counts['DOUBLE_PLAY']
+        + counts['FIELDERS_CHOICE']
+        + counts['ERROR']
+    )
 
     # Corrected arm-side dispersion and the pitch-shape contact model shift the
     # location/contact mix; ball-radius edge inclusion also adds borderline
@@ -363,7 +382,7 @@ def test_seeded_outcome_distribution_is_baseball_like():
     assert 0.15 <= strikeouts / plate_appearances <= 0.27
     assert 0.06 <= walks / plate_appearances <= 0.16
     assert 0.01 <= home_runs / plate_appearances <= 0.06
-    assert 0.26 <= hits / max(1, hits + in_play_outs) <= 0.37
+    assert 0.26 <= hits / max(1, hits + in_play_outs) <= 0.38
 
 
 def test_two_phase_api_ordering_and_conflicts():

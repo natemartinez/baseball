@@ -14,15 +14,13 @@ from backend.engine.game_engine.fielding_logic import ActiveDefense, FielderStat
 from backend.engine.game_engine.fielding_logic.zones import is_in_responsibility_zone
 from backend.engine.game_engine.physics.ball_flight import (
     CONTACT_HEIGHT_FT,
-    GROUND_LAUNCH_ANGLE,
-    MAX_GROUND_DISTANCE_FT,
+    EVENT_TOUCHDOWN,
+    BattedBallTrajectory,
+    TrajectoryEvent,
     _clamp,
-    _sample_air_at_time,
-    _sample_ground_at_time,
+    append_deflection,
+    build_flight_motion_dict,
     fence_distance_for_spray,
-    ground_transit_time,
-    solve_air_motion,
-    solve_ground_motion,
 )
 
 
@@ -79,55 +77,7 @@ class InterceptResult:
     chase_speed_fps: float = 27.0
     reaction_delay_s: Optional[float] = None
     direction_angle_deg: Optional[float] = None
-
-
-def _build_air_to_ground_flight(
-    ev: float,
-    launch: float,
-    spray: float,
-    contact_h: float,
-) -> Dict[str, Any]:
-    """Connects airborne projectile kinematics with landing ground bounce and rollout."""
-    air = solve_air_motion(ev, launch, contact_h)
-    t_hang = air["t_hang"]
-    d_landing = air["d_landing"]
-    v_impact_xy = air["v_impact_xy"]
-    v_impact_z = air["v_impact_z"]
-
-    ground_motion = solve_ground_motion(
-        exit_velocity_mph=ev,
-        launch_angle_deg=launch,
-        contact_height_ft=0.0,
-        v_xy=v_impact_xy,
-        v_z=v_impact_z,
-    )
-    d_ground = ground_motion["d_total"]
-    fence_dist = fence_distance_for_spray(spray)
-    d_total = min(fence_dist, d_landing + d_ground)
-    t_ground_roll = ground_transit_time(ground_motion, d_ground)
-    t_total = t_hang + t_ground_roll
-
-    def position_at_t_air(t: float) -> Tuple[float, float]:
-        if t <= t_hang:
-            return _sample_air_at_time(air, t)
-        if t >= t_total:
-            return (d_total, 0.0)
-        s_g, z_g = _sample_ground_at_time(ground_motion, 0.0, t - t_hang)
-        return (min(d_total, d_landing + s_g), max(0.0, z_g))
-
-    return {
-        "exit_velocity_mph": round(ev, 1),
-        "launch_angle_deg": round(launch, 1),
-        "spray_angle_deg": round(spray, 1),
-        "contact_height_ft": contact_h,
-        "t_hang": round(t_hang, 3),
-        "landing_distance_ft": round(d_landing, 1),
-        "total_distance_ft": round(d_total, 1),
-        "v_impact_xy": round(v_impact_xy, 1),
-        "v_impact_z": round(v_impact_z, 1),
-        "t_total": round(t_total, 3),
-        "position_at_t": position_at_t_air,
-    }
+    events: Tuple[TrajectoryEvent, ...] = ()
 
 
 def solve_continuous_ball_flight(
@@ -135,95 +85,64 @@ def solve_continuous_ball_flight(
     launch_angle_deg: float,
     spray_angle_deg: float,
     contact_height_ft: float = CONTACT_HEIGHT_FT,
+    backspin_rpm: Optional[float] = None,
+    sidespin_rpm: Optional[float] = None,
+    trajectory: Optional[BattedBallTrajectory] = None,
+    wall_enabled: bool = True,
 ) -> Dict[str, Any]:
     """
-    Computes a continuous 4D ball trajectory connecting in-air flight
-    to ground skip bounces and turf friction rollout.
+    Computes a continuous 3D ball trajectory connecting in-air flight
+    to ground skip bounces, curved wall interactions, and turf friction rollout.
     """
-    ev = _clamp(float(exit_velocity_mph), 30.0, 125.0)
-    launch = _clamp(float(launch_angle_deg), -30.0, 85.0)
-    spray = _clamp(float(spray_angle_deg), -80.0, 80.0)
-    contact_h = _clamp(float(contact_height_ft), 0.0, 6.0)
-
-    if launch < GROUND_LAUNCH_ANGLE:
-        ground_motion = solve_ground_motion(ev, launch, contact_h)
-        t_hang = ground_motion["t_descent"]
-        d_landing = ground_motion["d_descent"]
-        d_total = min(MAX_GROUND_DISTANCE_FT, ground_motion["d_total"])
-        t_total = ground_transit_time(ground_motion, d_total)
-        v_impact_xy = ground_motion["v_roll0"]
-        v_impact_z = ground_motion["hops"][0]["vz_rebound"] if ground_motion["hops"] else 0.0
-
-        def position_at_t_ground(t: float) -> Tuple[float, float]:
-            if t <= 0.0:
-                return (0.0, contact_h)
-            if t >= t_total:
-                return (d_total, 0.0)
-            s, z = _sample_ground_at_time(ground_motion, contact_h, t)
-            return (min(s, d_total), max(0.0, z))
-
-        return {
-            "exit_velocity_mph": round(ev, 1),
-            "launch_angle_deg": round(launch, 1),
-            "spray_angle_deg": round(spray, 1),
-            "contact_height_ft": contact_h,
-            "t_hang": round(t_hang, 3),
-            "landing_distance_ft": round(d_landing, 1),
-            "total_distance_ft": round(d_total, 1),
-            "v_impact_xy": round(v_impact_xy, 1),
-            "v_impact_z": round(v_impact_z, 1),
-            "t_total": round(t_total, 3),
-            "position_at_t": position_at_t_ground,
-        }
-
-    return _build_air_to_ground_flight(ev, launch, spray, contact_h)
+    return build_flight_motion_dict(
+        exit_velocity_mph=exit_velocity_mph,
+        launch_angle_deg=launch_angle_deg,
+        spray_angle_deg=spray_angle_deg,
+        contact_height_ft=contact_height_ft,
+        backspin_rpm=backspin_rpm,
+        sidespin_rpm=sidespin_rpm,
+        trajectory=trajectory,
+        wall_enabled=wall_enabled,
+    )
 
 
 def generate_bounded_samples(
     ball_flight: Dict[str, Any],
     spray_deg: float,
     t_end: float,
-    sample_count: int = 20,
+    sample_count: Optional[int] = None,
 ) -> List[List[float]]:
     """
-    Generates strictly monotonic 4D [x, y, z, t] trajectory samples bounded in [0, t_end].
-    samples[0] is home plate release; samples[-1] is the exact intercept point.
+    Generates event-pinned 4D [x, y, z, t] trajectory samples bounded in [0, t_end].
+    Allows non-monotonic radial distances on wall caroms while keeping timestamps monotonic.
     """
+    traj = ball_flight.get("trajectory")
+    t_end_val = max(0.01, float(t_end))
+    if isinstance(traj, BattedBallTrajectory):
+        if sample_count is None:
+            return traj.samples_until(t_end_val)
+        sc = max(2, min(64, int(sample_count)))
+        return traj.samples_until(t_end_val, min_samples=sc, max_samples=sc)
+
     phi = math.radians(spray_deg)
     sin_phi = math.sin(phi)
     cos_phi = math.cos(phi)
+    pos_3d_fn = ball_flight.get("position_3d_at_t")
     pos_fn = ball_flight["position_at_t"]
-    t_end = max(0.01, float(t_end))
+    sc = 20 if sample_count is None else max(2, min(64, int(sample_count)))
     contact_h = ball_flight.get("contact_height_ft", CONTACT_HEIGHT_FT)
 
     samples: List[List[float]] = []
-    prev_s = 0.0
-    for i in range(sample_count):
-        u = i / (sample_count - 1)
-        t = u * t_end
+    for i in range(sc):
+        t = (i / (sc - 1)) * t_end_val
         if i == 0:
             samples.append([0.0, 0.0, round(contact_h, 2), 0.0])
-            prev_s = 0.0
-        elif i == sample_count - 1:
-            s_end, z_end = pos_fn(t_end)
-            s_end = max(prev_s, s_end)
-            samples.append([
-                round(s_end * sin_phi, 2),
-                round(s_end * cos_phi, 2),
-                round(z_end, 2),
-                round(t_end, 3),
-            ])
+        elif pos_3d_fn is not None:
+            px, py, pz = pos_3d_fn(t)
+            samples.append([round(px, 2), round(py, 2), round(pz, 2), round(t, 3)])
         else:
             s, z = pos_fn(t)
-            s = max(prev_s, s)
-            prev_s = s
-            samples.append([
-                round(s * sin_phi, 2),
-                round(s * cos_phi, 2),
-                round(z, 2),
-                round(t, 3),
-            ])
-
+            samples.append([round(s * sin_phi, 2), round(s * cos_phi, 2), round(z, 2), round(t, 3)])
     return samples
 
 
@@ -254,11 +173,16 @@ def effective_catch_margin(
     return raw_margin
 
 
+def _attempt_catch_with_margin(p_catch: float, rng: Optional[Any]) -> Tuple[bool, float]:
+    """Resolves a catch probability roll and returns (caught, p_catch - roll) with <= 1 RNG call."""
+    roll = 0.50 if rng is None else float(rng.random())
+    return roll < p_catch, p_catch - roll
+
+
 def _attempt_catch(p_catch: float, rng: Optional[Any]) -> bool:
     """Resolves a catch probability roll via injected rng or deterministic >= 0.50 cutoff."""
-    if rng is None:
-        return p_catch >= 0.50
-    return float(rng.random()) < p_catch
+    caught, _ = _attempt_catch_with_margin(p_catch, rng)
+    return caught
 
 
 def _compute_airborne_pursuit_reach(
@@ -330,9 +254,16 @@ def _build_fielded_intercept(
     chase_speed_fps: Optional[float] = None,
     reaction_delay_s: Optional[float] = None,
     direction_angle_deg: Optional[float] = None,
+    trajectory_override: Optional[BattedBallTrajectory] = None,
 ) -> InterceptResult:
-    """Constructs a fielded InterceptResult with 20 bounded trajectory samples."""
-    samples = generate_bounded_samples(ball_flight, spray_deg, t, 20)
+    """Constructs a fielded InterceptResult with event-pinned trajectory samples."""
+    active_traj = trajectory_override if trajectory_override is not None else ball_flight.get("trajectory")
+    if isinstance(active_traj, BattedBallTrajectory):
+        samples = active_traj.samples_until(max(0.01, float(t)))
+        events = tuple(e for e in active_traj.events if e.t_s <= t + 1e-6)
+    else:
+        samples = generate_bounded_samples(ball_flight, spray_deg, t)
+        events = ()
     if fielding_type == "ROUTINE_FLY_CATCH" and samples:
         samples[-1][2] = round(z, 2)
     speed_mult, turn_delay_s, angle_deg = compute_directional_modifiers((winner.x, winner.y), (x, y))
@@ -362,6 +293,7 @@ def _build_fielded_intercept(
         chase_speed_fps=round(eff_speed, 3),
         reaction_delay_s=round(eff_reaction, 4),
         direction_angle_deg=round(eff_angle, 2),
+        events=events,
     )
 
 
@@ -513,11 +445,22 @@ def solve_defense_intercept(
     sin_phi = math.sin(phi)
     cos_phi = math.cos(phi)
     pos_fn = ball_flight["position_at_t"]
+    pos_3d_fn = ball_flight.get("position_3d_at_t")
+    traj = ball_flight.get("trajectory")
+    hr_evt = ball_flight.get("hr_event")
+    wall_evt = ball_flight.get("wall_hit_event")
     t_total = float(ball_flight["t_total"])
     t_hang = float(ball_flight["t_hang"])
     d_landing = float(ball_flight["landing_distance_ft"])
     d_total = float(ball_flight["total_distance_ft"])
     fence_dist = 60.0 if abs(spray_deg) > 90.0 else fence_distance_for_spray(spray_deg)
+
+    def _xyz_at(t_query: float) -> Tuple[float, float, float, float]:
+        if pos_3d_fn is not None:
+            px, py, pz = pos_3d_fn(t_query)
+            return px, py, pz, math.hypot(px, py)
+        ps, pz = pos_fn(t_query)
+        return ps * sin_phi, ps * cos_phi, pz, ps
 
     launch = ball_flight.get("launch_angle_deg", 15.0)
     is_ground_ball = launch < 10.0
@@ -529,13 +472,11 @@ def solve_defense_intercept(
         steps_infield = int(math.ceil(t_total / dt))
         for step in range(steps_infield + 1):
             t = min(t_total, step * dt)
-            s, z = pos_fn(t)
-            if s > 165.0 or s > d_total + 5.0:
+            x, y, z, s = _xyz_at(t)
+            if wall_evt is None and (s > 165.0 or s > d_total + 5.0):
                 break
             if s < 10.0 or z > 4.5:
                 continue
-            x = s * sin_phi
-            y = s * cos_phi
             cands: List[Tuple[float, FielderState]] = []
             for f in defense.infielders():
                 pos_id = f.position_id
@@ -571,9 +512,9 @@ def solve_defense_intercept(
                         d_sprint = f.sprint_speed_fps * (dt_sprint - tau * (1.0 - math.exp(-dt_sprint / tau)))
                         r_dynamic = d_sprint * f.route_efficiency + f.reach_radius_ft
                         r_cap = (
-                            21.0 + (f.range_rating / 100.0) * 5.0
+                            15.5 + (f.range_rating / 100.0) * 4.5
                             if pos_id in ("1B", "3B")
-                            else 30.0 + (f.range_rating / 100.0) * 6.0
+                            else 18.0 + (f.range_rating / 100.0) * 6.0
                         )
                         r_ground = min(r_cap, r_dynamic)
                 if dist <= r_ground:
@@ -595,13 +536,14 @@ def solve_defense_intercept(
     dt = 0.02
     steps = int(math.ceil(t_hang / dt))
     missed_fielders: set = set()
+    deflect_t: Optional[float] = None
     if not is_ground_ball:
         t_apex = 0.0
         z_peak = 0.0
         apex_steps = 40
         for i in range(apex_steps + 1):
             t_probe = min(t_hang, i * (t_hang / max(1, apex_steps)))
-            _, z_probe = pos_fn(t_probe)
+            _, _, z_probe, _ = _xyz_at(t_probe)
             if z_probe > z_peak:
                 z_peak = z_probe
                 t_apex = t_probe
@@ -612,13 +554,15 @@ def solve_defense_intercept(
         # so the earliest valid intercept locks fielding_type without a later tick overriding it.
         for step in range(steps + 1):
             t = min(t_hang, step * dt)
-            s, z = pos_fn(t)
-            if s >= fence_dist:
+            if hr_evt is not None and t >= hr_evt.t_s:
+                break
+            x, y, z, s = _xyz_at(t)
+            phi_t = math.degrees(math.atan2(x, y)) if s > 1e-6 else spray_deg
+            fence_dist_t = 60.0 if abs(phi_t) > 90.0 else fence_distance_for_spray(phi_t)
+            if wall_evt is None and s >= fence_dist_t:
                 break
 
             is_descending = t >= t_apex
-            x = s * sin_phi
-            y = s * cos_phi
             standing_cands, fallback_cands = _evaluate_airborne_tick(
                 defense=defense,
                 missed_fielders=missed_fielders,
@@ -629,43 +573,81 @@ def solve_defense_intercept(
                 y=y,
                 is_descending=is_descending,
                 is_routine_trajectory=is_routine_trajectory,
-                spray_deg=spray_deg,
+                spray_deg=phi_t,
                 launch=launch,
                 d_total=d_total,
-                fence_dist=fence_dist,
+                fence_dist=fence_dist_t,
             )
             for active_cands in (standing_cands, fallback_cands):
                 for _, winner, fielding_type, intercept_z, p_catch in active_cands:
                     if winner.position_id in missed_fielders:
                         continue
-                    if _attempt_catch(p_catch, rng):
+                    caught, catch_margin = _attempt_catch_with_margin(p_catch, rng)
+                    if caught:
                         return _build_fielded_intercept(
                             ball_flight, spray_deg, winner, fielding_type, s, t, x, y, intercept_z
                         )
                     missed_fielders.add(winner.position_id)
+                    if isinstance(traj, BattedBallTrajectory) and deflect_t is None:
+                        vx_in, vy_in, vz_in = traj.velocity_at_t(t)
+                        deflect_scale = 0.25 + 0.15 * max(0.0, 1.0 + max(-1.0, catch_margin))
+                        dx_off = x - winner.x
+                        dy_off = y - winner.y
+                        off_len = math.hypot(dx_off, dy_off)
+                        kick_x = (dx_off / off_len) * 8.0 if off_len > 1e-4 else 0.0
+                        kick_y = (dy_off / off_len) * 8.0 if off_len > 1e-4 else 0.0
+                        vz_def = max(7.0, abs(vz_in) * 0.28)
+                        traj = append_deflection(
+                            traj,
+                            t,
+                            (vx_in * deflect_scale + kick_x, vy_in * deflect_scale + kick_y, vz_def),
+                            (traj.backspin_rpm * 0.25, traj.sidespin_rpm * 0.25),
+                        )
+                        pos_3d_fn = traj.position_at_t
+                        t_total = traj.states[-1].t_s
+                        t_hang = max(t_hang, next((e.t_s for e in traj.events if e.t_s >= t and e.event_type == EVENT_TOUCHDOWN), t_total))
+                        deflect_t = t
+                        break
+                if deflect_t is not None:
+                    break
+            if deflect_t is not None:
+                break
 
-    # 3. Ball Lands Uncaught: Outfielders Retrieve Rolling Ball
+    # 3. Ball Lands / Caroms / Deflects Uncaught: Outfielders Retrieve Ball
     steps_total = int(math.ceil(t_total / dt))
-    min_recovery_t = (t_hang + 0.35) if missed_fielders else (t_hang + 0.06)
-    for step in range(steps + 1, steps_total + 1):
+    phase3_start_t = max(t_hang, deflect_t if deflect_t is not None else 0.0)
+    phase3_start_step = int(math.floor(phase3_start_t / dt))
+    min_recovery_t = (max(t_hang, (deflect_t or 0.0)) + 0.35) if missed_fielders else (t_hang + 0.06)
+    for step in range(phase3_start_step + 1, steps_total + 1):
         t = min(t_total, step * dt)
         if t < min_recovery_t:
             continue
-        s, z = pos_fn(t)
-        if s >= fence_dist:
+        if hr_evt is not None and t >= hr_evt.t_s:
             break
+        x, y, z, s = _xyz_at(t)
         if z > 5.5:
             continue
-        x = s * sin_phi
-        y = s * cos_phi
-        candidates_out: List[Tuple[float, FielderState]] = []
+        candidates_out: List[Tuple[float, FielderState, bool]] = []
         eligible_out = [
             f for f in defense.outfielders()
             if is_in_responsibility_zone(f.position_id, x, y, margin_ft=25.0)
         ] or defense.outfielders()
-        for f in eligible_out:
+        ball_speed_xy = 0.0
+        if isinstance(traj, BattedBallTrajectory):
+            vx_t, vy_t, _ = traj.velocity_at_t(t)
+            ball_speed_xy = math.hypot(vx_t, vy_t)
+        if not is_ground_ball and s <= 85.0:
+            eligible_infield = [
+                f for f in defense.infielders()
+                if f.position_id in ("P", "1B", "2B", "3B", "SS")
+                and is_in_responsibility_zone(f.position_id, x, y, margin_ft=20.0)
+            ]
+            eligible_fielders = eligible_infield + eligible_out
+        else:
+            eligible_fielders = eligible_out
+        for f in eligible_fielders:
             dist = f.distance_to(x, y)
-            if is_ground_ball:
+            if is_ground_ball or f.is_infield:
                 dt_sprint = max(0.0, t - f.reaction_delay_s)
                 tau = 0.65 - (f.range_rating / 100.0) * 0.15
                 d_sprint = (
@@ -680,23 +662,37 @@ def solve_defense_intercept(
                     f, t_hang, y_landing, spray_deg, launch, d_total, s=d_landing, fence_dist=fence_dist
                 )
                 chase_speed = f.sprint_speed_fps * f.route_efficiency
-                t_resume = (t_hang + 0.35) if f.position_id in missed_fielders else t_hang
+                t_resume = (max(t_hang, deflect_t or 0.0) + 0.35) if f.position_id in missed_fielders else t_hang
                 r_reach = r_at_hang + chase_speed * max(0.0, t - t_resume)
             if dist <= r_reach:
-                candidates_out.append((dist, f))
+                candidates_out.append((dist, f, f.is_infield))
         if candidates_out:
             candidates_out.sort(key=lambda c: c[0])
-            _, winner = candidates_out[0]
+            _, winner, _ = candidates_out[0]
             return _build_fielded_intercept(
-                ball_flight, spray_deg, winner, "GROUND_SCOOP", s, t, x, y, z
+                ball_flight,
+                spray_deg,
+                winner,
+                "GROUND_SCOOP",
+                s,
+                t,
+                x,
+                y,
+                z,
+                trajectory_override=traj if isinstance(traj, BattedBallTrajectory) else None,
             )
 
     # 4. Ball reached rest or wall unfielded
-    s_end = min(d_total, fence_dist)
-    end_x = round(s_end * sin_phi, 2)
-    end_y = round(s_end * cos_phi, 2)
+    end_x, end_y, end_z, s_end = _xyz_at(t_total)
+    end_x = round(end_x, 2)
+    end_y = round(end_y, 2)
     chaser = defense.nearest_fielder_to(end_x, end_y, outfield_only=True, by_eta=True)
-    samples = generate_bounded_samples(ball_flight, spray_deg, t_total, 20)
+    if isinstance(traj, BattedBallTrajectory):
+        samples = traj.samples_until(max(0.01, float(t_total)))
+        events = tuple(e for e in traj.events if e.t_s <= t_total + 1e-6)
+    else:
+        samples = generate_bounded_samples(ball_flight, spray_deg, t_total)
+        events = ()
     return InterceptResult(
         fielded=False,
         fielder_id=chaser.position_id,
@@ -706,8 +702,9 @@ def solve_defense_intercept(
         t_intercept=round(t_total, 3),
         intercept_x=end_x,
         intercept_y=end_y,
-        intercept_z=0.0,
+        intercept_z=round(max(0.0, end_z), 2),
         fielder_start=(chaser.x, chaser.y),
         samples=samples,
         chase_speed_fps=round(chaser.sprint_speed_fps, 2),
+        events=events,
     )

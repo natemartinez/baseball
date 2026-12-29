@@ -2,7 +2,7 @@
 Unified Bat Physics & Analytical Pitch-Path Solver.
 
 Port of the frontend bat-ball swept-cylinder contact math (`battingMath.ts`)
-and quadratic pitch-flight model (`pitchPath.ts`), parameterized by
+and power-law pitch-flight model (`pitchPath.ts`), parameterized by
 `InGameBatterRatings` so both simulation and interactive gameplay share the
 exact same bat model.
 """
@@ -12,6 +12,10 @@ import math
 from typing import Any, Dict, Optional, Tuple
 
 from backend.engine.batting_engine.batter_info.batters import InGameBatterRatings
+from backend.engine.pitch_break_power import (
+    delivery_break_power,
+    normalize_break_power,
+)
 
 GRAVITY = 32.174
 MPH_TO_FPS = 1.46667
@@ -201,6 +205,38 @@ class SwingInput:
         )
 
 
+BACKSPIN_MIN_RPM = -3500.0
+BACKSPIN_MAX_RPM = 5000.0
+SIDESPIN_MIN_RPM = -3000.0
+SIDESPIN_MAX_RPM = 3000.0
+
+
+def _clamp_single_spin(value: Optional[float], low: float, high: float) -> Optional[float]:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return _clamp(number, low, high)
+
+
+def clamp_spin_rpm(
+    backspin_rpm: Optional[float],
+    sidespin_rpm: Optional[float],
+) -> Tuple[Optional[float], Optional[float]]:
+    """
+    Normalizes and clamps optional batted-ball spin rates in RPM.
+
+    Sign conventions:
+    - backspin_rpm > 0: backspin (Magnus lift/carry); < 0: topspin (sink)
+    - sidespin_rpm > 0: slice/fade toward +x (RF); < 0: hook/draw toward -x (LF)
+    """
+    return (
+        _clamp_single_spin(backspin_rpm, BACKSPIN_MIN_RPM, BACKSPIN_MAX_RPM),
+        _clamp_single_spin(sidespin_rpm, SIDESPIN_MIN_RPM, SIDESPIN_MAX_RPM),
+    )
+
+
 @dataclass(frozen=True)
 class BatContactResult:
     """Outcome of resolving a swing against a pitch path."""
@@ -212,16 +248,19 @@ class BatContactResult:
     contact_offset_ft: Optional[float]
     bat_speed_mph: Optional[float]
     contact_tier: str
+    backspin_rpm: Optional[float] = None
+    sidespin_rpm: Optional[float] = None
 
 
 @dataclass(frozen=True)
 class PitchPath:
-    """Analytical quadratic pitch trajectory matching `pitchPath.ts`."""
+    """Analytical power-law pitch trajectory matching `pitchPath.ts`."""
 
     release: Vec3
     plate: Vec3
     pfx: Tuple[float, float]
     flight_time: float
+    break_power: float = 2.0
 
 
 def _duration_of(path: PitchPath) -> float:
@@ -267,6 +306,7 @@ def build_pitch_path(delivery: Dict[str, Any], pitcher_hand: str = "R") -> Pitch
         plate=plate,
         pfx=(pfx_x, pfx_z),
         flight_time=flight_time,
+        break_power=delivery_break_power(delivery),
     )
 
 
@@ -278,10 +318,12 @@ def pitch_point_at(time_s: float, path: PitchPath, clamp_time: bool = True) -> V
     t = _clamp(time_s, 0.0, duration) if clamp_time else max(0.0, time_s)
     target_x = path.plate[0] - path.pfx[0]
     initial_vy = _initial_vertical_velocity(path)
+    break_power = normalize_break_power(path.break_power)
+    break_u = u ** break_power
 
     return (
-        path.release[0] + (target_x - path.release[0]) * u + path.pfx[0] * u * u,
-        path.release[1] + initial_vy * t - 0.5 * GRAVITY * t * t + path.pfx[1] * u * u,
+        path.release[0] + (target_x - path.release[0]) * u + path.pfx[0] * break_u,
+        path.release[1] + initial_vy * t - 0.5 * GRAVITY * t * t + path.pfx[1] * break_u,
         path.release[2] + (path.plate[2] - path.release[2]) * u,
     )
 
@@ -294,10 +336,12 @@ def pitch_velocity_at(time_s: float, path: PitchPath, clamp_time: bool = True) -
     t = _clamp(time_s, 0.0, duration) if clamp_time else max(0.0, time_s)
     target_x = path.plate[0] - path.pfx[0]
     initial_vy = _initial_vertical_velocity(path)
+    break_power = normalize_break_power(path.break_power)
+    break_velocity = break_power * (u ** (break_power - 1.0))
 
     return (
-        (target_x - path.release[0]) / duration + (2.0 * path.pfx[0] * u) / duration,
-        initial_vy - GRAVITY * t + (2.0 * path.pfx[1] * u) / duration,
+        (target_x - path.release[0]) / duration + (break_velocity * path.pfx[0]) / duration,
+        initial_vy - GRAVITY * t + (break_velocity * path.pfx[1]) / duration,
         (path.plate[2] - path.release[2]) / duration,
     )
 
@@ -496,6 +540,10 @@ class Bat:
             la_deg = _clamp(math.degrees(math.atan2(exit_y, horiz_fps)), -25.0, 88.0)
             spray_deg = _clamp(math.degrees(math.atan2(exit_x, -exit_z)), -180.0, 180.0)
             tier = _classify_contact_tier(ev_mph, la_deg)
+            bat_speed_mph_val = bat_speed_fps / MPH_TO_FPS
+            raw_backspin = max(-1200.0, 3200.0 * normal[1] + 24.0 * la_deg)
+            raw_sidespin = math.sin(math.radians(spray_deg)) * (700.0 + 14.0 * bat_speed_mph_val)
+            backspin_rpm, sidespin_rpm = clamp_spin_rpm(raw_backspin, raw_sidespin)
 
             return BatContactResult(
                 contacted=True,
@@ -503,8 +551,10 @@ class Bat:
                 launch_angle_deg=round(la_deg, 1),
                 spray_angle_deg=round(spray_deg, 1),
                 contact_offset_ft=round(offset, 3),
-                bat_speed_mph=round(bat_speed_fps / MPH_TO_FPS, 1),
+                bat_speed_mph=round(bat_speed_mph_val, 1),
                 contact_tier=tier,
+                backspin_rpm=None if backspin_rpm is None else round(backspin_rpm, 1),
+                sidespin_rpm=None if sidespin_rpm is None else round(sidespin_rpm, 1),
             )
 
         return BatContactResult(

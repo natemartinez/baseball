@@ -1,5 +1,6 @@
 import { FIELDERS, FIELDING_ZONES, type Fielder, type FieldingZoneDef } from '../../services/fielders';
-import type { BattedBallSample } from '../../types/api';
+import type { BattedBallSample, TrajectoryEvent } from '../../types/api';
+import { sampleBattedBallTrajectory } from './battedBallTrajectory';
 
 export type PursuitPhase = 'REACTING' | 'PURSUING' | 'CAMPED_WAITING' | 'CATCHING';
 
@@ -50,6 +51,7 @@ export interface AllFieldersParams {
   activeStartStatcast?: [number, number] | [number, number, number] | null;
   activeTargetStatcast?: [number, number] | [number, number, number] | null;
   samples?: BattedBallSample[] | null;
+  events?: TrajectoryEvent[] | null;
   elapsedTime: number;
   totalDuration: number;
   reactionDelay?: number;
@@ -59,6 +61,8 @@ export interface AllFieldersParams {
   fieldingType?: string | null;
   reactionDelaySec?: number | null;
   directionAngleDeg?: number | null;
+  /** Per-position sprint speeds (ft/s) hydrated from each fielder's Player. */
+  fielderSprintSpeedsFps?: Record<string, number> | null;
 }
 
 export interface FielderRenderState {
@@ -172,22 +176,12 @@ function sampleTrajectoryAtTime(
   targetX: number,
   targetY: number,
   totalDuration: number,
+  events?: readonly TrajectoryEvent[] | null,
 ): [number, number] {
   const dur = Math.max(0.05, totalDuration);
   if (samples && samples.length >= 2) {
-    const n = samples.length;
-    const clampedT = Math.max(0.0, Math.min(dur, t));
-    for (let i = 0; i < n - 1; i++) {
-      const s0 = samples[i];
-      const s1 = samples[i + 1];
-      const t0 = s0[3] ?? (i / (n - 1)) * dur;
-      const t1 = s1[3] ?? ((i + 1) / (n - 1)) * dur;
-      if (clampedT <= t1 || i === n - 2) {
-        const span = t1 - t0;
-        const u = span > 1e-6 ? Math.max(0.0, Math.min(1.0, (clampedT - t0) / span)) : 0.0;
-        return [s0[0] + (s1[0] - s0[0]) * u, s0[1] + (s1[1] - s0[1]) * u];
-      }
-    }
+    const sampled = sampleBattedBallTrajectory(samples, t, dur, events);
+    return [sampled.pos[0], sampled.pos[1]];
   }
   const u = Math.max(0.0, Math.min(1.0, t / dur));
   return [targetX * u, targetY * u];
@@ -200,6 +194,7 @@ function analyzeZoneTrajectory(
   totalDuration: number,
   zone: FieldingZoneDef,
   marginFt: number,
+  events?: readonly TrajectoryEvent[] | null,
 ): { enters: boolean; aimX: number; aimY: number; tExit: number } {
   const dur = Math.max(0.05, totalDuration);
   const steps = 64;
@@ -210,7 +205,7 @@ function analyzeZoneTrajectory(
 
   for (let i = 1; i <= steps; i++) {
     const t = (i / steps) * dur;
-    const [px, py] = sampleTrajectoryAtTime(t, samples, targetX, targetY, dur);
+    const [px, py] = sampleTrajectoryAtTime(t, samples, targetX, targetY, dur, events);
     if (isPointInZone(px, py, zone, marginFt)) {
       enters = true;
       aimX = px;
@@ -227,12 +222,13 @@ function findTimeBallCrossesDepth(
   targetY: number,
   totalDuration: number,
   yDepth: number,
+  events?: readonly TrajectoryEvent[] | null,
 ): number {
   const dur = Math.max(0.05, totalDuration);
   const steps = 64;
   for (let i = 1; i <= steps; i++) {
     const t = (i / steps) * dur;
-    const [, py] = sampleTrajectoryAtTime(t, samples, targetX, targetY, dur);
+    const [, py] = sampleTrajectoryAtTime(t, samples, targetX, targetY, dur, events);
     if (py >= yDepth) {
       return t;
     }
@@ -547,6 +543,7 @@ export function computeAllFielderPositions(
     activeStartStatcast,
     activeTargetStatcast,
     samples,
+    events,
     elapsedTime,
     totalDuration,
     reactionDelay = 0.25,
@@ -556,11 +553,13 @@ export function computeAllFielderPositions(
     fieldingType,
     reactionDelaySec,
     directionAngleDeg,
+    fielderSprintSpeedsFps,
   } = params;
 
   const result = new Map<string, FielderRenderState>();
 
   for (const fielder of FIELDERS) {
+    const fielderSprintFps = fielderSprintSpeedsFps?.[fielder.id] ?? null;
     if (
       activeFielderId &&
       fielder.id === activeFielderId &&
@@ -577,7 +576,7 @@ export function computeAllFielderPositions(
         const dy = activeTargetStatcast[1] - startY;
         const totalDist = Math.hypot(dx, dy);
 
-        const speed = Math.max(15.0, chaseSpeedFps ?? 27.0);
+        const speed = Math.max(15.0, chaseSpeedFps ?? fielderSprintFps ?? 27.0);
         const effReaction = Math.min(reactionDelay, Math.max(0.05, totalDuration) * 0.5);
         const dist = Math.min(totalDist, speed * Math.max(0.0, elapsedTime - effReaction));
         const ratio = totalDist >= 1e-6 ? dist / totalDist : 0.0;
@@ -603,6 +602,7 @@ export function computeAllFielderPositions(
           elapsedTime,
           totalDuration,
           reactionDelay,
+          baseSprintFps: fielderSprintFps ?? 27.0,
           isGroundBall: Boolean(isGrounder),
           telemetry: {
             chaseSpeedFps,
@@ -637,7 +637,7 @@ export function computeAllFielderPositions(
 
         const targetR = Math.hypot(targetX, targetY);
 
-        const maxSprint = chaseSpeedFps ?? 28.0;
+        const maxSprint = fielderSprintFps ?? chaseSpeedFps ?? 28.0;
         const effDuration = Math.max(0.05, totalDuration);
         const baseReact = Math.min(reactionDelay, effDuration * 0.4);
         const secondaryReact = baseReact + 0.08;
@@ -720,7 +720,7 @@ export function computeAllFielderPositions(
           const startPos = statcastToScene(fielder.x, fielder.y, 0.0);
           const shadePos: [number, number, number] = [-52.0, 0.0, -86.0];
           const bagPos: [number, number, number] = [-63.64, 0.0, -63.64];
-          const tCutoff = findTimeBallCrossesDepth(samples, targetX, targetY, effDuration, 84.0);
+          const tCutoff = findTimeBallCrossesDepth(samples, targetX, targetY, effDuration, 84.0, events);
           const leg1: KinematicSegment = {
             startPos,
             targetPos: shadePos,
@@ -772,7 +772,7 @@ export function computeAllFielderPositions(
           const marginFt = getZoneMarginFt(fielder.id, isGrounder);
           const zoneHit =
             fielderZone && targetR >= 1.0
-              ? analyzeZoneTrajectory(samples, targetX, targetY, totalDuration, fielderZone, marginFt)
+              ? analyzeZoneTrajectory(samples, targetX, targetY, totalDuration, fielderZone, marginFt, events)
               : { enters: false, aimX: targetX, aimY: targetY, tExit: 0.0 };
 
           const activeIsOutfielder =
@@ -814,7 +814,7 @@ export function computeAllFielderPositions(
             if (isFielded === false) {
               // Unfielded/gap ball: neighboring outfielders sprint smoothly to back up
               maxTravel = 40.0;
-              moveSpeed = 0.60 * (chaseSpeedFps ?? 27.0);
+              moveSpeed = 0.60 * (fielderSprintFps ?? chaseSpeedFps ?? 27.0);
             } else {
               // Caught fly ball: neighboring outfielders jog/shade naturally toward backup
               maxTravel = 14.0;

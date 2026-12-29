@@ -39,6 +39,23 @@ def test_active_defense_from_lineup_maps_players():
     assert cf.player.position == "CF"
 
 
+def test_active_defense_to_dict_serializes_player_speed_and_sprint_fps():
+    burner = Player(name="Burner", position="CF", ratings={"speed": 95.0})
+    anchor = Player(name="Anchor", position="SS", ratings={"speed": 35.0})
+    pitcher = Player(name="Pitcher", position="P")
+    defense = ActiveDefense.from_lineup([burner, anchor], pitcher)
+    payload = defense.to_dict()
+
+    cf = payload["fielders"]["CF"]
+    ss = payload["fielders"]["SS"]
+    assert cf["speed"] == pytest.approx(95.0, abs=0.1)
+    assert ss["speed"] == pytest.approx(35.0, abs=0.1)
+    assert cf["sprint_speed_fps"] == pytest.approx(
+        defense.get_fielder("CF").sprint_speed_fps, abs=0.01
+    )
+    assert cf["sprint_speed_fps"] > ss["sprint_speed_fps"]
+
+
 def test_positioning_rating_applies_depth_shading():
     # CF with 95 positioning shades deeper than default for power protection
     deep_cf = Player(

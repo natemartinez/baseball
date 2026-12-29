@@ -16,7 +16,14 @@ def _batter(id_, name):
 def test_get_line_creates_default():
     t = BatterStatsTracker()
     line = t.get_line(_batter(1, 'Doe'))
-    assert line == {'at_bats': 0, 'hits': 0, 'rbis': 0, 'home_runs': 0}
+    assert line == {
+        'at_bats': 0,
+        'hits': 0,
+        'rbis': 0,
+        'home_runs': 0,
+        'runs': 0,
+        'grounded_into_double_play': 0,
+    }
 
 
 def test_get_line_mutates_persist():

@@ -301,6 +301,15 @@ class ActiveDefense:
                     "x": state.x,
                     "y": state.y,
                     "depth_ft": state.depth_ft,
+                    "speed": round(
+                        float(
+                            state.player.get_rating("speed", state.effective_speed)
+                            if hasattr(state.player, "get_rating")
+                            else getattr(state.player, "speed", state.effective_speed)
+                        ),
+                        1,
+                    ),
+                    "sprint_speed_fps": round(float(state.sprint_speed_fps), 2),
                 }
                 for pos, state in self.fielders.items()
             },

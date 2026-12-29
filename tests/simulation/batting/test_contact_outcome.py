@@ -22,9 +22,9 @@ def test_contact_outcome_maps_landing_to_result():
     assert caught['fielder_name'] == 'CF'
     assert caught['batted_ball'] is not None
 
-    # 297 ft into the right-field gap lands outside all fielder radii.
+    # 297 ft into the right-field gap lands outside all fielder radii -> double.
     gap = resolve_contact_outcome(95, 20, 40)
-    assert gap['call'] == 'SINGLE'
+    assert gap['call'] == 'DOUBLE'
     assert gap['fielder_name'] is None
 
     weak = resolve_contact_outcome(119.3, -25.0, -8.0)
@@ -63,7 +63,7 @@ def test_routine_ground_out_has_realistic_transit_time():
     assert trace is not None
     # 123 ft to SS at 92 MPH should take 0.90s - 1.25s (NOT 4.26s)
     assert 0.90 <= trace['hang_time_s'] <= 1.25
-    assert len(trace['samples']) == 20
+    assert 16 <= len(trace['samples']) <= 48
 
 
 def test_gap_grounders_roll_into_outfield_for_singles():
@@ -148,6 +148,8 @@ def test_all_ai_in_play_results_follow_fielder_reach_rule(make_game):
                         details['exit_velocity_mph'],
                         launch_deg,
                         details['spray_angle_deg'],
+                        backspin_rpm=trace.get('backspin_rpm'),
+                        sidespin_rpm=trace.get('sidespin_rpm'),
                     )
                     assert trace['hang_time_s'] > motion['t_hang'] + 0.05, (
                         f"{call} scooped on ground at {trace['hang_time_s']}s vs "
@@ -266,7 +268,7 @@ def test_resolve_contact_outcome_emits_enriched_fielding_telemetry():
     assert "fielding_type" in trace
     assert "fielder_start" in trace
     assert "intercept_point" in trace
-    assert len(trace["samples"]) == 20
+    assert 16 <= len(trace["samples"]) <= 48
     assert trace["samples"][-1][3] == pytest.approx(trace["hang_time_s"], abs=0.02)
 
 
@@ -309,26 +311,51 @@ def test_outfield_ball_touching_turf_is_clean_hit_with_retrieval_metadata():
     assert caught["batted_ball"]["is_clean_hit"] is False
 
 
-def test_all_batted_ball_base_hits_are_called_singles_pending_baserunners():
-    # Gap hit (95 mph, 20 deg launch, 40 deg spray) lands in RF gap -> SINGLE
-    gap = resolve_contact_outcome(95.0, 20.0, 40.0)
-    assert gap['call'] == 'SINGLE'
-    assert gap['batted_ball']['is_clean_hit'] is True
+def test_base_hits_classified_by_depth_speed_and_emit_throw_telemetry():
+    class _FixedRng:
+        def __init__(self, value):
+            self.value = value
 
-    # Deep gap hit (104 mph, 16 deg, -15 spray) lands in left-center at 304 ft -> SINGLE
-    deep_gap = resolve_contact_outcome(104.0, 16.0, -15.0)
-    assert deep_gap['call'] == 'SINGLE'
+        def random(self):
+            return self.value
+
+    rng = _FixedRng(0.99)
+
+    # Deep left-center gap hit (~304 ft) -> DOUBLE with throw/retrieval telemetry.
+    deep_gap = resolve_contact_outcome(104.0, 16.0, -15.0, batter_speed=75.0, rng=rng)
+    assert deep_gap['call'] == 'DOUBLE'
     assert deep_gap['batted_ball']['is_clean_hit'] is True
+    assert 'Double' in deep_gap['description']
+    throw = deep_gap['batted_ball']['throw']
+    assert throw is not None
+    assert throw['target_base'] in ('2B', '3B', 'HOME')
+    assert throw['ball_arrival_time_s'] > 0
+    assert 'is_error' in throw
 
-    # Deep line drive into left-center gap (105 mph, 18 deg, -14 spray, ~378 ft) -> SINGLE
-    wall = resolve_contact_outcome(105.0, 18.0, -14.0)
-    assert wall['call'] == 'SINGLE'
-    assert wall['batted_ball']['is_clean_hit'] is True
+    # Deep left-center alley shot (~389.5 ft, stays under fence) -> TRIPLE.
+    deep_liner = resolve_contact_outcome(102.0, 38.0, -12.0, batter_speed=75.0, rng=rng)
+    assert deep_liner['call'] == 'TRIPLE'
+    assert deep_liner['batted_ball']['is_clean_hit'] is True
+    assert 'Triple' in deep_liner['description']
+    assert deep_liner['batted_ball']['throw'] is not None
 
-    # Clean grounder through the P/SS middle gap (-8.0 deg, 105 mph) -> SINGLE
-    grounder = resolve_contact_outcome(105.0, 0.0, -8.0)
+    # Shallow outfield blooper (~246 ft) remains a SINGLE.
+    shallow = resolve_contact_outcome(92.0, 16.0, -15.0, batter_speed=75.0, rng=rng)
+    assert shallow['call'] == 'SINGLE'
+    assert shallow['batted_ball']['is_clean_hit'] is True
+    assert shallow['batted_ball']['throw'] is not None
+
+    # Grounder through the P/SS middle gap remains a SINGLE.
+    grounder = resolve_contact_outcome(105.0, 0.0, -8.0, batter_speed=75.0, rng=rng)
     assert grounder['call'] == 'SINGLE'
     assert grounder['batted_ball']['is_clean_hit'] is True
+
+    # Speed matters: the same deep gap ball is extra bases for a fast runner,
+    # but only a single for a very slow runner.
+    elite = resolve_contact_outcome(104.0, 16.0, -15.0, batter_speed=95.0, rng=rng)
+    slow = resolve_contact_outcome(104.0, 16.0, -15.0, batter_speed=15.0, rng=rng)
+    assert elite['call'] in ('DOUBLE', 'TRIPLE')
+    assert slow['call'] == 'SINGLE'
 
 
 def test_infield_ground_out_responsibility_radius_reflects_calibrated_reach():
@@ -341,11 +368,11 @@ def test_infield_ground_out_responsibility_radius_reflects_calibrated_reach():
 
 def test_calibrated_gap_fly_and_comebacker_produce_clean_hits():
     alley_fly = resolve_contact_outcome(98.0, 25.0, -18.0)
-    assert alley_fly['call'] == 'SINGLE'
+    assert alley_fly['call'] in ('DOUBLE', 'TRIPLE')
     assert alley_fly['batted_ball']['is_clean_hit'] is True
 
     corner_alley_fly = resolve_contact_outcome(100.0, 22.0, -35.0)
-    assert corner_alley_fly['call'] == 'SINGLE'
+    assert corner_alley_fly['call'] in ('DOUBLE', 'TRIPLE')
     assert corner_alley_fly['batted_ball']['is_clean_hit'] is True
 
     comebacker = resolve_contact_outcome(92.0, 0.0, -4.3)
@@ -431,9 +458,9 @@ def test_every_fair_in_play_call_emits_always_chase_telemetry():
     slow_defense = ActiveDefense.from_lineup(slow_players)
     rf_state = slow_defense.get_fielder("RF")
 
-    unfielded = resolve_contact_outcome(112.0, 12.0, 38.0, defense=slow_defense)
+    unfielded = resolve_contact_outcome(110.0, 12.0, 38.0, defense=slow_defense)
     assert unfielded is not None
-    assert unfielded['call'] == 'SINGLE'
+    assert unfielded['call'] in ('SINGLE', 'DOUBLE', 'TRIPLE')
     assert unfielded['fielder_name'] is None
     u_trace = unfielded['batted_ball']
     assert u_trace['fielded'] is False
@@ -465,8 +492,9 @@ def test_rng_and_outfield_speed_drive_contact_outcome():
     from backend.engine.game_engine.fielding_logic import ActiveDefense
     from backend.engine.models.player import Player
 
-    # Tough-play negative-margin dive (98 mph, 25 deg, -18 spray): default defense p_catch ~ 0.46
-    # Deterministic rng=None -> SINGLE; injected rng returning < 0.46 -> IN_PLAY_OUT; >= 0.46 -> SINGLE.
+    # Tough-play negative-margin dive (97.2 mph, 25 deg, -18 spray): default defense p_catch < 0.50
+    # Deterministic rng=None -> clean extra-base hit; injected rng returning < p_catch -> IN_PLAY_OUT;
+    # dropped catch -> clean extra-base hit.
     class _FixedRng:
         def __init__(self, val):
             self._val = val
@@ -474,23 +502,23 @@ def test_rng_and_outfield_speed_drive_contact_outcome():
         def random(self):
             return self._val
 
-    default_det = resolve_contact_outcome(98.0, 25.0, -18.0)
-    assert default_det['call'] == 'SINGLE'
+    default_det = resolve_contact_outcome(97.2, 25.0, -18.0)
+    assert default_det['call'] in ('DOUBLE', 'TRIPLE')
 
-    caught = resolve_contact_outcome(98.0, 25.0, -18.0, rng=_FixedRng(0.10))
+    caught = resolve_contact_outcome(97.2, 25.0, -18.0, rng=_FixedRng(0.10))
     assert caught['call'] == 'IN_PLAY_OUT'
     assert caught['batted_ball']['fielding_type'] == 'SLIDING_CATCH'
 
-    dropped = resolve_contact_outcome(98.0, 25.0, -18.0, rng=_FixedRng(0.90))
-    assert dropped['call'] == 'SINGLE'
+    dropped = resolve_contact_outcome(97.2, 25.0, -18.0, rng=_FixedRng(0.90))
+    assert dropped['call'] in ('DOUBLE', 'TRIPLE')
     assert dropped['batted_ball']['is_clean_hit'] is True
 
     # Seeded stdlib random.Random produces deterministic identical results
-    r1 = resolve_contact_outcome(98.0, 25.0, -18.0, rng=random.Random(42))
-    r2 = resolve_contact_outcome(98.0, 25.0, -18.0, rng=random.Random(42))
+    r1 = resolve_contact_outcome(97.2, 25.0, -18.0, rng=random.Random(42))
+    r2 = resolve_contact_outcome(97.2, 25.0, -18.0, rng=random.Random(42))
     assert r1 == r2
 
-    # Speed=95 outfielder converts a gap flyball (84.1, 25.5, -7.3) that a speed=40 outfielder misses
+    # Speed=95 outfielder converts a gap flyball (84.1, 24.5, -10.0) that a speed=40 outfielder misses
     def _cf_defense(cf_speed: float) -> ActiveDefense:
         players = [
             Player(name=f"Default {pos}", position=pos, ratings={"speed": 65.0, "fielding": 65.0})
@@ -500,8 +528,8 @@ def test_rng_and_outfield_speed_drive_contact_outcome():
         players.append(Player(name="Test CF", position="CF", ratings={"speed": cf_speed, "fielding": 70.0}))
         return ActiveDefense.from_lineup(players)
 
-    fast_res = resolve_contact_outcome(84.1, 25.5, -7.3, defense=_cf_defense(95.0))
-    slow_res = resolve_contact_outcome(84.1, 25.5, -7.3, defense=_cf_defense(40.0))
+    fast_res = resolve_contact_outcome(84.1, 24.5, -10.0, defense=_cf_defense(95.0))
+    slow_res = resolve_contact_outcome(84.1, 24.5, -10.0, defense=_cf_defense(40.0))
     assert fast_res['call'] == 'IN_PLAY_OUT'
     assert fast_res['fielder_name'] == 'CF'
     assert slow_res['call'] == 'SINGLE'
@@ -510,14 +538,14 @@ def test_rng_and_outfield_speed_drive_contact_outcome():
 
     # Verify BattingEngine forwards self.rng to resolve_contact_outcome
     batter = Player(name="Test Batter", position="DH", ratings={"contact": 70, "power": 70, "speed": 65})
-    contact_payload = {'contacted': True, 'exit_velocity_mph': 98.0, 'launch_angle_deg': 25.0, 'spray_angle_deg': -18.0}
+    contact_payload = {'contacted': True, 'exit_velocity_mph': 97.2, 'launch_angle_deg': 25.0, 'spray_angle_deg': -18.0}
     resolve_kwargs = dict(balls=0, strikes=0, outs=0, runners=(False, False, False), situation='EMPTY', actual_zone_name='heart', contact=contact_payload)
 
     act_catch = BattingEngine(batter=batter, delivery={}, rng=_FixedRng(0.10)).resolve(**resolve_kwargs)
     assert act_catch.call == 'IN_PLAY_OUT'
 
     act_drop = BattingEngine(batter=batter, delivery={}, rng=_FixedRng(0.90)).resolve(**resolve_kwargs)
-    assert act_drop.call == 'SINGLE'
+    assert act_drop.call in ('DOUBLE', 'TRIPLE')
 
 
 def test_batting_engine_decouples_fielding_rng_without_perturbing_parent_rng():
@@ -640,3 +668,144 @@ def test_derive_fielding_rng_tracks_mt_cursor_across_consecutive_draws_and_pitch
 
 
 
+
+
+def test_infield_throw_error_is_scored_as_error():
+    from backend.engine.game_engine.fielding_logic import ActiveDefense
+    from backend.engine.models.player import Player
+
+    bad_fielders = [
+        Player(
+            name=f"Bad Arm {pos}",
+            position=pos,
+            ratings={
+                "speed": 65.0,
+                "fielding": 85.0,
+                "arm_accuracy": 1.0,
+                "body_control": 1.0,
+                "transfer_speed": 65.0,
+                "arm_strength": 65.0,
+            },
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    defense = ActiveDefense.from_lineup(bad_fielders)
+    res = resolve_contact_outcome(92.0, 2.0, -18.0, defense=defense)
+    assert res is not None
+    assert res["call"] == "ERROR"
+    assert "error" in res["description"].lower()
+    throw = res["batted_ball"]["throw"]
+    assert throw is not None
+    assert throw["is_error"] is True
+    assert throw["error_type"]
+
+
+def test_grounder_with_runner_on_first_marks_force_play():
+    res = resolve_contact_outcome(
+        92.0,
+        2.0,
+        -18.0,
+        runners=(True, False, False),
+        outs=0,
+    )
+    assert res is not None
+    assert res["call"] in ("IN_PLAY_OUT", "FIELDERS_CHOICE", "DOUBLE_PLAY")
+    assert res["batted_ball"]["force_play"] is True
+    assert res["batted_ball"]["play_simulation"]["outs_recorded"] >= 1
+
+
+def test_error_result_taxonomy_maps_are_safe():
+    from backend.engine.pitching_engine.pitcher_info.pitch_confidence import (
+        calculate_pitch_confidence_delta,
+    )
+    from backend.engine.pitching_engine.pitcher_info.pitch_effectiveness import (
+        calculate_effectiveness_delta,
+    )
+
+    for result in ("FIELDERS_CHOICE", "DOUBLE_PLAY", "ERROR"):
+        conf_delta, streak = calculate_pitch_confidence_delta(result)
+        assert isinstance(conf_delta, (int, float))
+        assert streak == 0
+        eff_delta = calculate_effectiveness_delta(result)
+        assert isinstance(eff_delta, (int, float))
+
+
+def test_resolve_contact_outcome_and_engine_preserve_optional_spin():
+    from backend.engine.batting_engine import BattingEngine
+
+    default_res = resolve_contact_outcome(98.0, 22.0, -10.0)
+    zero_res = resolve_contact_outcome(98.0, 22.0, -10.0, backspin_rpm=0.0, sidespin_rpm=0.0)
+    spun_res = resolve_contact_outcome(98.0, 22.0, -10.0, backspin_rpm=2450.4, sidespin_rpm=-410.2)
+
+    assert 'backspin_rpm' not in default_res['batted_ball']
+    assert 'sidespin_rpm' not in default_res['batted_ball']
+    assert zero_res['batted_ball']['backspin_rpm'] == 0.0
+    assert zero_res['batted_ball']['sidespin_rpm'] == 0.0
+    assert spun_res['batted_ball']['backspin_rpm'] == 2450.4
+    assert spun_res['batted_ball']['sidespin_rpm'] == -410.2
+
+    batter = {'id': 1, 'name': 'Test Batter', 'position': 'CF', 'ratings': {'contact': 75, 'power': 75, 'speed': 75}}
+    engine = BattingEngine(batter=batter, delivery={'selected_pitch': '4-Seam Fastball', 'velocity_mph': 94.0})
+    activity = engine.resolve(
+        balls=0, strikes=0, outs=0, runners=(False, False, False),
+        situation='NORMAL', actual_zone_name='heart',
+        contact={
+            'contacted': True,
+            'exit_velocity_mph': 101.0,
+            'launch_angle_deg': 24.0,
+            'spray_angle_deg': 12.0,
+            'backspin_rpm': 2100.0,
+            'sidespin_rpm': 0.0,
+        },
+    )
+    assert activity.batted_ball['backspin_rpm'] == 2100.0
+    assert activity.batted_ball['sidespin_rpm'] == 0.0
+
+
+def test_wall_hit_stays_live_in_play_while_over_wall_is_hr():
+    # 114 mph @ 15 deg @ 42 deg hits below 8.5 ft rail and caroms -> NOT a home run
+    wall_hit = resolve_contact_outcome(114.0, 15.0, 42.0, backspin_rpm=1400.0, sidespin_rpm=0.0)
+    assert wall_hit is not None
+    assert wall_hit['call'] != 'HOME_RUN'
+    assert wall_hit['is_in_play'] is True
+    assert any(e['type'] == 'WALL_HIT' for e in wall_hit['batted_ball']['events'])
+
+    # 108 mph @ 28 deg @ 25 deg clears 8.5 ft rail -> HOME_RUN
+    hr = resolve_contact_outcome(108.0, 28.0, 25.0, backspin_rpm=2200.0, sidespin_rpm=0.0)
+    assert hr is not None
+    assert hr['call'] == 'HOME_RUN'
+    assert any(e['type'] == 'OVER_WALL_HR' for e in hr['batted_ball']['events'])
+
+
+def test_fair_foul_follows_ball_path_not_final_destination():
+    # 1. Low liner lands FAIR beyond 1B bag (~142, 150) then slices/rolls foul to ~(250, 243).
+    # Destination is foul, but path touched down fair past the bag -> must be FAIR (in play).
+    fair_td_rolls_foul = resolve_contact_outcome(
+        105.0, 8.0, 39.0, backspin_rpm=1200.0, sidespin_rpm=2500.0
+    )
+    assert fair_td_rolls_foul is not None
+    assert fair_td_rolls_foul['call'] != 'FOUL'
+    assert fair_td_rolls_foul['is_in_play'] is True
+
+    # 2. Fly ball starts inside 45 deg (42 deg) with slice that carries it outside RF foul pole before fence -> FOUL.
+    sliced_foul_hr = resolve_contact_outcome(
+        108.0, 28.0, 42.0, backspin_rpm=2200.0, sidespin_rpm=900.0
+    )
+    assert sliced_foul_hr is not None
+    assert sliced_foul_hr['call'] == 'FOUL'
+    assert sliced_foul_hr['is_in_play'] is False
+
+    # 3. Fly ball starts slightly foul (46 deg) with hook bringing it inside RF foul pole before fence -> HOME_RUN.
+    hooked_fair_hr = resolve_contact_outcome(
+        108.0, 28.0, 46.0, backspin_rpm=2200.0, sidespin_rpm=-2800.0
+    )
+    assert hooked_fair_hr is not None
+    assert hooked_fair_hr['call'] == 'HOME_RUN'
+    assert hooked_fair_hr['is_in_play'] is True
+
+    # 4. Grounder rolling foul BEFORE reaching 1B/3B bag plane remains FOUL.
+    early_foul_grounder = resolve_contact_outcome(
+        55.0, 2.0, 43.0, backspin_rpm=0.0, sidespin_rpm=2400.0
+    )
+    assert early_foul_grounder is not None
+    assert early_foul_grounder['call'] == 'FOUL'

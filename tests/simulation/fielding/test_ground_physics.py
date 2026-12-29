@@ -30,7 +30,7 @@ def test_samples_emit_monotonic_4d_timestamps():
     # Test downward chopper (LA < 0)
     res_chopper = compute_batted_ball_geometry(88.0, -5.0, -21.4)
     samples_c = res_chopper['samples']
-    assert len(samples_c) == 20
+    assert 16 <= len(samples_c) <= 48
     assert len(samples_c[0]) == 4
     assert samples_c[0] == [0.0, 0.0, 3.0, 0.0]
     assert samples_c[-1][3] == res_chopper['hang_time_s']
@@ -40,7 +40,7 @@ def test_samples_emit_monotonic_4d_timestamps():
     # Test airborne hit (LA >= 10)
     res_fly = compute_batted_ball_geometry(90.0, 32.0, 24.0)
     samples_f = res_fly['samples']
-    assert len(samples_f) == 20
+    assert 16 <= len(samples_f) <= 48
     assert len(samples_f[0]) == 4
     assert samples_f[0] == [0.0, 0.0, 3.0, 0.0]
     assert samples_f[-1][3] == res_fly['hang_time_s']
@@ -96,7 +96,7 @@ def test_ground_ball_trajectory_samples_structure():
     trace = compute_batted_ball_trace(90.0, 0.0, 0.0)
     assert trace is not None
     samples = trace['samples']
-    assert len(samples) == 20
+    assert 16 <= len(samples) <= 48
     # Point 0 is contact height with t=0
     assert samples[0] == [0.0, 0.0, 3.0, 0.0]
     # Check that samples feature at least one point where z drops to ~0 then bounces back up
@@ -130,7 +130,7 @@ def test_ground_ball_samples_are_strictly_monotonic_across_all_archetypes():
                 trace = compute_batted_ball_trace(ev, la, spray)
                 assert trace is not None
                 samples = trace['samples']
-                assert len(samples) == 20
+                assert 16 <= len(samples) <= 48
                 prev_dist = -1e-6
                 for i, pt in enumerate(samples):
                     dist = math.hypot(pt[0], pt[1])

@@ -112,3 +112,29 @@ def resolve_play_at_base(
         description=desc,
     )
 
+
+
+def calculate_base_to_base_time(
+    speed_rating: float = 65.0,
+    distance_ft: float = 90.0,
+    lead_bonus_s: float = 0.0,
+) -> float:
+    """Sprint time between bases for a runner already in motion on base paths."""
+    spd = max(0.0, min(100.0, float(speed_rating)))
+    t_90 = 3.35 + ((100.0 - spd) / 100.0) * 0.85
+    distance = max(0.0, float(distance_ft))
+    raw = (t_90 * distance / 90.0) - max(0.0, float(lead_bonus_s))
+    return round(max(0.1, raw), 3)
+
+
+def calculate_tag_up_time(
+    speed_rating: float = 65.0,
+    distance_ft: float = 90.0,
+    reaction_delay_s: float = 0.2,
+) -> float:
+    """Time from a fielder first touching a caught fly to a runner advancing."""
+    return round(
+        calculate_base_to_base_time(speed_rating, distance_ft)
+        + max(0.0, float(reaction_delay_s)),
+        3,
+    )

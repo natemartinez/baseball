@@ -18,13 +18,18 @@ grounders in front of the plate are infield hits rather than automatic outs.
 
 import math
 import random
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
+from ..bat import clamp_spin_rpm
 from ...game_engine.fielding_logic import ActiveDefense
 from ...game_engine.physics.ball_flight import (
+    BALL_FLIGHT_TRACE_ENABLED,
+    EVENT_OVER_WALL_HR,
+    MODEL_VERSION,
     compute_batted_ball_geometry,
-    compute_batted_ball_trace,
+    evaluate_fair_ball_path,
     ground_transit_time,
+    is_fair_point,
     solve_ground_motion,
 )
 from ...game_engine.physics.fielder_intercept import (
@@ -32,13 +37,22 @@ from ...game_engine.physics.fielder_intercept import (
     solve_continuous_ball_flight,
     solve_defense_intercept,
 )
+from ...game_engine.physics.play_resolution import (
+    CATCH_TYPES,
+    SETTLE_WINDOW_S,
+    simulate_play,
+)
 from ...game_engine.physics.fielder_throw import (
     BASE_COORDINATES,
+    RelayThrowResult,
     ThrowResult,
+    evaluate_throw_accuracy,
     solve_fielder_throw,
+    solve_relay_throw,
 )
 from ...game_engine.physics.runner_timing import (
     BasePlayResult,
+    calculate_base_to_base_time,
     calculate_home_to_first_time,
     resolve_play_at_base,
 )
@@ -208,6 +222,12 @@ def _describe(
         return f'Base hit into {field} ({exit_velocity} MPH, {launch_angle}°).'
     if call == 'FOUL':
         return f'Foul ball into {field} ({exit_velocity} MPH, {launch_angle}°).'
+    if call == 'ERROR':
+        return f'Reached on error ({exit_velocity} MPH, {launch_angle}°).'
+    if call == 'FIELDERS_CHOICE':
+        return "Fielder's choice."
+    if call == 'DOUBLE_PLAY':
+        return 'Double play.'
     if call == 'IN_PLAY_OUT' and fielder is not None:
         label = fielder['label']
         if launch_angle < 8.0:
@@ -236,6 +256,76 @@ def derive_fielding_rng(rng: Optional[Any]) -> Optional[Any]:
     return random.Random(seed)
 
 
+def _relay_throw_telemetry(result: RelayThrowResult) -> Dict[str, Any]:
+    segment = result.segments[-1]
+    return {
+        'thrower_id': result.thrower_id,
+        'target_base': result.target_base,
+        'is_relay': result.is_relay,
+        'cutoff_fielder_id': result.cutoff_fielder_id,
+        'transfer_time_s': segment.transfer_time_s,
+        'throw_flight_time_s': segment.throw_flight_time_s,
+        'throw_start_time_s': segment.throw_start_time_s,
+        'ball_arrival_time_s': result.ball_arrival_time_s,
+        'throw_distance_ft': segment.throw_distance_ft,
+        'throw_velocity_mph': segment.throw_velocity_mph,
+        'offline_distance_ft': segment.offline_distance_ft,
+        'is_unassisted': segment.is_unassisted,
+        'is_error': result.is_error,
+        'error_type': result.error_type,
+        'sample_count': len(segment.samples),
+        'samples': segment.samples,
+    }
+
+
+def _simulation_fields(sim: Dict[str, Any]) -> Dict[str, Any]:
+    """Builds the additive timeline fields for a batted-ball trace."""
+    return {
+        'throw': sim.get('legacy_throw'),
+        'throws': sim.get('throws') or [],
+        'throw_times_s': sim.get('throw_times_s') or {},
+        'possession': sim.get('possession'),
+        'play_end_time_s': sim.get('play_end_time_s'),
+        'settle_window_s': sim.get('settle_window_s', SETTLE_WINDOW_S),
+        'is_clean_hit': bool(sim.get('is_clean_hit')),
+        'force_play': bool(sim.get('force_play')),
+        'outcome_locked': False,
+        'resolution_mode': 'contested',
+        'play_simulation': {
+            'call': sim.get('call'),
+            'runs': sim.get('runs', 0),
+            'rbi': sim.get('rbi', 0),
+            'outs_recorded': sim.get('outs_recorded', 0),
+            'double_play': bool(sim.get('double_play')),
+            'fielders_choice': bool(sim.get('fielders_choice')),
+            'error': sim.get('error'),
+            'error_fielder_id': sim.get('error_fielder_id'),
+            'sac_fly': bool(sim.get('sac_fly')),
+            'result_override': sim.get('result_override'),
+            'description_suffix': sim.get('description_suffix'),
+            'runners': [
+                {
+                    'key': entry.get('key'),
+                    'runner_id': entry.get('runner_id'),
+                    'name': entry.get('name'),
+                    'speed': entry.get('speed'),
+                    'role': entry.get('role'),
+                    'start_base': entry.get('start_base'),
+                    'end_base': entry.get('end_base'),
+                    'is_out': bool(entry.get('is_out')),
+                    'scored': bool(entry.get('scored')),
+                    'safe': bool(entry.get('safe')),
+                    'reason': entry.get('reason'),
+                    'out_reason': entry.get('out_reason'),
+                    'arrival_time_s': entry.get('arrival_time_s'),
+                }
+                for entry in (sim.get('runners') or [])
+                if isinstance(entry, Mapping)
+            ],
+        },
+    }
+
+
 def resolve_contact_outcome(
     exit_velocity_mph: Any,
     launch_angle_deg: Any,
@@ -243,6 +333,12 @@ def resolve_contact_outcome(
     batter_speed: float = 75.0,
     defense: Optional[ActiveDefense] = None,
     rng: Optional[Any] = None,
+    runners: Optional[Tuple[bool, bool, bool]] = None,
+    outs: Optional[int] = None,
+    batter_runner: Optional[Any] = None,
+    base_runners: Optional[Any] = None,
+    backspin_rpm: Optional[float] = None,
+    sidespin_rpm: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Classify a player-contact batted ball from its actual landing point.
@@ -256,23 +352,50 @@ def resolve_contact_outcome(
     if ev is None or launch is None or spray is None:
         return None
 
+    clamped_backspin, clamped_sidespin = clamp_spin_rpm(backspin_rpm, sidespin_rpm)
+    spin_fields: Dict[str, float] = {}
+    if clamped_backspin is not None or clamped_sidespin is not None:
+        spin_fields = {
+            'backspin_rpm': round(0.0 if clamped_backspin is None else clamped_backspin, 1),
+            'sidespin_rpm': round(0.0 if clamped_sidespin is None else clamped_sidespin, 1),
+        }
+
     launch = _clamp(launch, -25.0, 88.5)
     ev = _clamp(ev, 20.0 if launch >= 70.0 else 45.0, 122.0)
     spray = _clamp(spray, -180.0, 180.0)
-    speed = _clamp(_finite(batter_speed) or 75.0, 0.0, 100.0)
-
-    geometry = compute_batted_ball_geometry(ev, launch, spray)
-    if geometry is None:
-        return None
-    trace = compute_batted_ball_trace(ev, launch, spray)
-
-    landing_x = float(geometry['landing_x_ft'])
-    landing_y = float(geometry['landing_y_ft'])
-    distance = float(geometry['distance_ft'])
-    fair = landing_y > 0.0 and abs(landing_x) <= landing_y
+    effective_speed = batter_speed
+    if batter_runner is not None:
+        try:
+            if isinstance(batter_runner, dict):
+                effective_speed = batter_runner.get('speed', batter_speed)
+            else:
+                effective_speed = getattr(batter_runner, 'speed', batter_speed)
+        except Exception:
+            effective_speed = batter_speed
+    speed = _clamp(_finite(effective_speed) or 75.0, 0.0, 100.0)
 
     active_defense = defense or ActiveDefense.default()
-    motion = solve_continuous_ball_flight(ev, launch, spray)
+    motion = solve_continuous_ball_flight(
+        ev,
+        launch,
+        spray,
+        backspin_rpm=clamped_backspin,
+        sidespin_rpm=clamped_sidespin,
+    )
+    geometry = compute_batted_ball_geometry(
+        ev,
+        launch,
+        spray,
+        backspin_rpm=clamped_backspin,
+        sidespin_rpm=clamped_sidespin,
+        trajectory=motion['trajectory'],
+    )
+    if geometry is None:
+        return None
+    trace = geometry if BALL_FLIGHT_TRACE_ENABLED else None
+
+    distance = float(geometry['distance_ft'])
+    fair, _ = evaluate_fair_ball_path(motion['trajectory'])
 
     if not fair:
         if launch >= 10.0:
@@ -282,6 +405,20 @@ def resolve_contact_outcome(
                 and foul_intercept.t_intercept <= float(motion["t_hang"]) + 0.05
                 and foul_intercept.fielding_type in ("ROUTINE_FLY_CATCH", "RUNNING_CATCH", "SLIDING_CATCH", "WALL_LEAP")
             ):
+                foul_sim = simulate_play(
+                    ball_flight=motion,
+                    intercept=foul_intercept,
+                    spray_deg=spray,
+                    defense=active_defense,
+                    bases=base_runners if isinstance(base_runners, Mapping) else None,
+                    runners=runners,
+                    batter_runner=batter_runner,
+                    batter_speed=speed,
+                    outs=int(outs or 0),
+                    launch_angle_deg=launch,
+                    exit_velocity_mph=ev,
+                    is_caught_fly=True,
+                )
                 foul_out_trace = None
                 if trace is not None:
                     foul_out_trace = {
@@ -308,12 +445,17 @@ def resolve_contact_outcome(
                         'chase_speed_fps': foul_intercept.chase_speed_fps,
                         'reaction_delay_s': foul_intercept.reaction_delay_s,
                         'direction_angle_deg': foul_intercept.direction_angle_deg,
-                        'throw': None,
-                        'is_clean_hit': False,
-                        'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),
+                        'model_version': geometry.get('model_version', MODEL_VERSION),
+                        'events': [
+                            e.to_wire_dict()
+                            for e in (motion.get('events') or ())
+                            if e.t_s <= foul_intercept.t_intercept + 1e-6
+                        ],
+                        **spin_fields,
+                        **_simulation_fields(foul_sim),
                     }
                 return {
-                    'call': 'IN_PLAY_OUT',
+                    'call': foul_sim.get('call', 'IN_PLAY_OUT'),
                     'is_in_play': True,
                     'description': f"Foul fly out to {foul_intercept.fielder_id}.",
                     'contact_quality': _contact_quality(ev, launch),
@@ -330,7 +472,7 @@ def resolve_contact_outcome(
         foul_trace = None
         if trace is not None:
             t_stop = max(0.01, float(motion["t_total"]))
-            foul_samples = generate_bounded_samples(motion, spray, t_stop, 20)
+            foul_samples = generate_bounded_samples(motion, spray, t_stop)
             end_x, end_y = foul_samples[-1][0], foul_samples[-1][1]
             end_distance = math.hypot(end_x, end_y)
             foul_trace = {
@@ -355,7 +497,13 @@ def resolve_contact_outcome(
                 'direction_angle_deg': None,
                 'throw': None,
                 'is_clean_hit': False,
-                'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),
+                'model_version': geometry.get('model_version', MODEL_VERSION),
+                'events': [
+                    e.to_wire_dict()
+                    for e in (motion.get('events') or ())
+                    if e.t_s <= t_stop + 1e-6
+                ],
+                **spin_fields,
             }
 
         return {
@@ -376,14 +524,17 @@ def resolve_contact_outcome(
     fence = _fence_distance(spray)
     d_landing = motion["landing_distance_ft"]
 
-    # 1. Home Run Pre-Screening: fair ball clears fence on the fly
-    if launch >= 10.0 and d_landing >= fence + 3.0:
+    hr_evt = motion.get('hr_event')
+    if hr_evt is not None and is_fair_point(hr_evt.pos[0], hr_evt.pos[1]):
         call = 'HOME_RUN'
         hr_trace = None
         if trace is not None:
-            hr_samples = generate_bounded_samples(motion, spray, motion['t_hang'], 20)
-            wall_x = fence * math.sin(math.radians(spray))
-            wall_y = fence * math.cos(math.radians(spray))
+            hr_samples = generate_bounded_samples(motion, spray, motion['t_hang'])
+            wall_x = hr_evt.pos[0]
+            wall_y = hr_evt.pos[1]
+            td_evt = motion.get('touchdown_event')
+            hr_end_x = td_evt.pos[0] if td_evt is not None else d_landing * math.sin(math.radians(spray))
+            hr_end_y = td_evt.pos[1] if td_evt is not None else d_landing * math.cos(math.radians(spray))
             chaser = active_defense.nearest_fielder_to(wall_x, wall_y, outfield_only=True, by_eta=True)
             hr_trace = {
                 'exit_velocity_mph': round(ev, 1),
@@ -392,8 +543,8 @@ def resolve_contact_outcome(
                 'hang_time_s': round(motion['t_hang'], 3),
                 'apex_height_ft': geometry.get('apex_height_ft', 3.0),
                 'distance_ft': round(d_landing, 1),
-                'landing_x_ft': round(d_landing * math.sin(math.radians(spray)), 1),
-                'landing_y_ft': round(d_landing * math.cos(math.radians(spray)), 1),
+                'landing_x_ft': round(hr_end_x, 1),
+                'landing_y_ft': round(hr_end_y, 1),
                 'sample_count': len(hr_samples),
                 'samples': hr_samples,
                 'fielded': False,
@@ -407,7 +558,13 @@ def resolve_contact_outcome(
                 'direction_angle_deg': None,
                 'throw': None,
                 'is_clean_hit': True,
-                'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),
+                'model_version': geometry.get('model_version', MODEL_VERSION),
+                'events': [
+                    e.to_wire_dict()
+                    for e in (motion.get('events') or ())
+                    if e.t_s <= float(motion['t_hang']) + 1e-6
+                ],
+                **spin_fields,
             }
         return {
             'call': 'HOME_RUN',
@@ -424,73 +581,55 @@ def resolve_contact_outcome(
             'fielder_responsibility_radius_ft': None,
         }
 
-    # 2. In-play defensive pursuit & intercept resolution
+    # 2. In-play defensive pursuit, throw race, and possession settlement
     intercept = solve_defense_intercept(motion, spray, active_defense, rng=rng)
 
     is_airborne_catch = (
         launch >= 10.0
         and intercept.fielded
         and intercept.t_intercept <= motion['t_hang'] + 0.05
-        and intercept.fielding_type in ('ROUTINE_FLY_CATCH', 'RUNNING_CATCH', 'SLIDING_CATCH', 'WALL_LEAP')
+        and intercept.fielding_type in CATCH_TYPES
     )
 
-    throw_data = None
+    sim = simulate_play(
+        ball_flight=motion,
+        intercept=intercept,
+        spray_deg=spray,
+        defense=active_defense,
+        bases=base_runners if isinstance(base_runners, Mapping) else None,
+        runners=runners,
+        batter_runner=batter_runner,
+        batter_speed=speed,
+        outs=int(outs or 0),
+        launch_angle_deg=launch,
+        exit_velocity_mph=ev,
+        is_caught_fly=is_airborne_catch,
+    )
+
+    call = str(sim.get('call') or 'SINGLE')
     custom_description = None
-    is_clean_hit = False
-    if is_airborne_catch:
-        call = 'IN_PLAY_OUT'
-        is_clean_hit = False
-    elif intercept.fielded and intercept.s_intercept <= 165.0:
-        is_clean_hit = False
-        # Infield ground out vs. infield single via throw kinematics & runner clock
-        fielder_state = active_defense.get_fielder(intercept.fielder_id)
-        fielder_player = fielder_state.player if fielder_state else None
-
-        throw_res = solve_fielder_throw(
-            fielder_id=intercept.fielder_id,
-            intercept_x=intercept.intercept_x,
-            intercept_y=intercept.intercept_y,
-            intercept_z=intercept.intercept_z,
-            t_intercept=intercept.t_intercept,
-            fielding_type=intercept.fielding_type,
-            fielder=fielder_player,
-            target_base="1B",
+    is_clean_hit = bool(sim.get('is_clean_hit'))
+    force_play = bool(sim.get('force_play'))
+    outcome_locked = False
+    resolution_mode = 'contested'
+    if call == 'ERROR':
+        error_fielder = sim.get('error_fielder_id') or intercept.fielder_id
+        custom_description = f"Reached on throwing error by {error_fielder}."
+    elif call == 'DOUBLE_PLAY':
+        custom_description = "Double play."
+    elif call == 'FIELDERS_CHOICE':
+        custom_description = "Fielder's choice."
+    elif (
+        call == 'SINGLE'
+        and launch < 10.0
+        and intercept.fielded
+        and intercept.s_intercept <= 165.0
+        and str(intercept.fielder_id or '').upper() in ('P', 'C', '1B', '2B', '3B', 'SS')
+    ):
+        custom_description = (
+            f"Infield single to {intercept.fielder_id}. "
+            f"Batter beats the throw ({ev:.1f} MPH, {launch:.1f}°)."
         )
-        runner_t = calculate_home_to_first_time(
-            speed_rating=speed,
-            exit_velocity_mph=ev,
-        )
-        base_play = resolve_play_at_base(throw_res, runner_t)
-
-        if base_play.is_out:
-            call = 'IN_PLAY_OUT'
-        else:
-            call = 'SINGLE'
-            custom_description = f"Infield single to {intercept.fielder_id}. {base_play.description}"
-
-        throw_data = {
-            'thrower_id': throw_res.thrower_id,
-            'target_base': throw_res.target_base,
-            'transfer_time_s': throw_res.transfer_time_s,
-            'throw_flight_time_s': throw_res.throw_flight_time_s,
-            'throw_start_time_s': throw_res.throw_start_time_s,
-            'ball_arrival_time_s': throw_res.ball_arrival_time_s,
-            'runner_arrival_time_s': base_play.runner_arrival_time_s,
-            'margin_s': base_play.margin_s,
-            'throw_distance_ft': throw_res.throw_distance_ft,
-            'throw_velocity_mph': throw_res.throw_velocity_mph,
-            'offline_distance_ft': throw_res.offline_distance_ft,
-            'is_unassisted': throw_res.is_unassisted,
-            'is_out': base_play.is_out,
-            'is_close_play': base_play.is_close_play,
-            'sample_count': len(throw_res.samples),
-            'samples': throw_res.samples,
-        }
-    else:
-        # Base hit (ground ball through infield or ball reached outfield grass / landed untouched)
-        # All batted ball base hits are scored as SINGLE until full baserunner kinetics & 2B throws are implemented.
-        is_clean_hit = True
-        call = 'SINGLE'
 
     # Populate backward-compatible fielder info
     fielder_dict = None
@@ -540,9 +679,22 @@ def resolve_contact_outcome(
             'chase_speed_fps': intercept.chase_speed_fps,
             'reaction_delay_s': intercept.reaction_delay_s,
             'direction_angle_deg': intercept.direction_angle_deg,
-            'throw': throw_data,
+            **{
+                key: value
+                for key, value in _simulation_fields(sim).items()
+                if key not in ('is_clean_hit', 'force_play', 'outcome_locked', 'resolution_mode')
+            },
             'is_clean_hit': is_clean_hit,
-            'model_version': geometry.get('model_version', 'calibrated-projectile-v1'),
+            'force_play': force_play,
+            'outcome_locked': outcome_locked,
+            'resolution_mode': resolution_mode,
+            'model_version': geometry.get('model_version', MODEL_VERSION),
+            'events': [
+                e.to_wire_dict()
+                for e in (intercept.events if getattr(intercept, 'events', None) else (motion.get('events') or ()))
+                if e.t_s <= intercept.t_intercept + 1e-6
+            ],
+            **spin_fields,
         }
 
     final_description = custom_description if custom_description is not None else _describe(

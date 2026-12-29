@@ -21,8 +21,8 @@ def test_contact_subpackage_exports():
 
 
 def test_contact_outcome_functional_classification():
-    # 108 mph at 28 deg straight away = Home Run clearing 420 ft CF wall
-    hr = resolve_contact_outcome(108.0, 28.0, 0.0)
+    # 110 mph at 28 deg straight away = Home Run clearing 420 ft + 8.5 ft CF wall
+    hr = resolve_contact_outcome(110.0, 28.0, 0.0)
     assert hr['call'] == 'HOME_RUN'
     assert hr['is_in_play'] is True
     assert hr['batted_ball'] is not None

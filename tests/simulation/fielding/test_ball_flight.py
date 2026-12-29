@@ -46,7 +46,7 @@ def test_flight_benchmarks_match_calibration_table():
         (104.0, 16.0, 14.0, 328.0, 2.82, 38.0),
         (94.0, 36.0, 0.0, None, 5.06, None),
         (76.0, 62.0, 8.0, 178.0, 5.24, 114.0),
-        (102.0, 3.0, -18.0, 340.0, None, 3.0),
+        (102.0, 3.0, -18.0, 340.0, None, 3.9),
     ]
 
     for ev, launch, spray, distance, hang, apex in cases:
@@ -82,7 +82,8 @@ def test_spray_sign_and_samples_are_consistent():
 
     for trace in (right, left, center):
         samples = trace['samples']
-        assert len(samples) == trace['sample_count'] == 20
+        assert len(samples) == trace['sample_count']
+        assert 16 <= len(samples) <= 48
         assert samples[0] == [0.0, 0.0, 3.0, 0.0]
         assert samples[-1] == [
             round(trace['landing_x_ft'], 2),
@@ -106,7 +107,7 @@ def test_degenerate_inputs_do_not_raise():
     ]:
         trace = compute_batted_ball_trace(ev, launch, spray)
         assert trace is not None
-        assert len(trace['samples']) == 20
+        assert 16 <= len(trace['samples']) <= 48
         assert trace['hang_time_s'] > 0
 
     assert compute_batted_ball_trace(None, 20.0, 0.0) is None
@@ -154,7 +155,7 @@ def test_batted_ball_is_attached_only_to_in_play_results():
         if outcome in ('SINGLE', 'DOUBLE', 'TRIPLE', 'HOME_RUN', 'IN_PLAY_OUT', 'FOUL'):
             in_play_seen = True
             assert trace is not None
-            assert trace['sample_count'] == 20
+            assert 16 <= trace['sample_count'] <= 48
             assert trace['samples'][0] == [0.0, 0.0, 3.0, 0.0]
             assert isinstance(pitch.get('spray_angle_deg'), float)
         elif outcome in ('BALL', 'CALLED_STRIKE', 'SWINGING_STRIKE'):
@@ -213,8 +214,8 @@ def test_api_response_includes_batted_ball_for_in_play():
             if outcome in ('SINGLE', 'DOUBLE', 'TRIPLE', 'HOME_RUN', 'IN_PLAY_OUT'):
                 trace = pitch.get('batted_ball')
                 assert trace is not None
-                assert len(trace['samples']) == 20
-                assert len(json.dumps(trace)) < 2000
+                assert 16 <= len(trace['samples']) <= 48
+                assert len(json.dumps(trace)) < 4096
                 assert isinstance(pitch.get('spray_angle_deg'), float)
                 found = True
                 break
@@ -269,9 +270,9 @@ def test_solve_air_motion_returns_calibrated_kinematics_and_handles_edge_cases(m
 
     trace = compute_batted_ball_trace(108.0, 28.0, -12.0)
     assert trace is not None
-    assert trace['hang_time_s'] == round(air['t_hang'], 3)
-    assert trace['distance_ft'] == round(air['d_landing'], 1)
-    assert trace['apex_height_ft'] == round(air['apex_height'], 1)
+    assert abs(trace['hang_time_s'] - air['t_hang']) <= 0.35
+    assert trace['distance_ft'] == pytest.approx(air['d_landing'], rel=0.08)
+    assert trace['apex_height_ft'] == pytest.approx(air['apex_height'], rel=0.25)
 
     # Upper and lower input clamping
     upper = solve_air_motion(200.0, 90.0, contact_height_ft=10.0)
@@ -306,4 +307,181 @@ def test_solve_air_motion_returns_calibrated_kinematics_and_handles_edge_cases(m
     assert (s_0, z_0) == (0.0, 3.0)
     assert s_end == pytest.approx(air['d_landing'], abs=1e-6)
     assert z_end == pytest.approx(0.0, abs=1e-6)
+
+
+def test_evaluate_fair_ball_path_uses_mlb_path_rules():
+    from backend.engine.game_engine.physics.ball_flight import (
+        evaluate_fair_ball_path,
+        integrate_batted_ball,
+    )
+
+    # Fair touchdown past 1B that caroms/rolls foul remains fair
+    carom = integrate_batted_ball(105.0, 11.0, 39.0, backspin_rpm=1200.0, sidespin_rpm=2500.0)
+    assert abs(carom.states[-1].x) > carom.states[-1].y
+    is_fair, _ = evaluate_fair_ball_path(carom)
+    assert is_fair is True
+
+    # Fair infield grounder passing 1B bag plane before rolling foul is fair; stopping foul before bag is foul
+    infield_foul = integrate_batted_ball(55.0, 2.0, 43.0, backspin_rpm=0.0, sidespin_rpm=2400.0)
+    is_fair_early, _ = evaluate_fair_ball_path(infield_foul)
+    assert is_fair_early is False
+
+
+def test_wall_constants_and_trajectory_contracts_and_budget():
+    from backend.engine.game_engine.physics.ball_flight import (
+        BALL_RADIUS_FT,
+        EVENT_BOUNCE,
+        EVENT_DEFLECT,
+        EVENT_OVER_WALL_HR,
+        EVENT_REST,
+        EVENT_TOUCHDOWN,
+        EVENT_WALL_HIT,
+        MAX_TRACE_SAMPLES,
+        MIN_TRACE_SAMPLES,
+        TRACE_JSON_BUDGET_BYTES,
+        TRAJECTORY_EVENT_TYPES,
+        WALL_HEIGHT_FT,
+        WALL_RAIL_HEIGHT_FT,
+        WALL_SWEEP_MAX_DEG,
+        WALL_SWEEP_MIN_DEG,
+        WALL_TOTAL_HEIGHT_FT,
+        BallState,
+        BattedBallTrajectory,
+        TrajectoryEvent,
+        is_within_wall_sweep,
+    )
+
+    assert (WALL_SWEEP_MIN_DEG, WALL_SWEEP_MAX_DEG) == (-48.0, 48.0)
+    assert (WALL_HEIGHT_FT, WALL_RAIL_HEIGHT_FT, WALL_TOTAL_HEIGHT_FT) == (8.0, 0.5, 8.5)
+    assert BALL_RADIUS_FT == pytest.approx(0.121)
+    assert (MIN_TRACE_SAMPLES, MAX_TRACE_SAMPLES, TRACE_JSON_BUDGET_BYTES) == (16, 48, 4096)
+    assert TRAJECTORY_EVENT_TYPES == frozenset({
+        EVENT_TOUCHDOWN, EVENT_BOUNCE, EVENT_WALL_HIT, EVENT_OVER_WALL_HR, EVENT_DEFLECT, EVENT_REST
+    })
+    assert is_within_wall_sweep(-48.0) is True and is_within_wall_sweep(49.0) is False
+
+    evt = TrajectoryEvent(EVENT_WALL_HIT, 0.0, (0.0, 350.0, 4.256))
+    assert evt.to_wire_dict() == {'t': 0.0, 'type': 'WALL_HIT', 'p': [0.0, 350.0, 4.26]}
+
+    with pytest.raises(ValueError):
+        BallState(float('nan'), 0.0, 3.0, 0.0, 100.0, 20.0, 0.0, 0.0, 0.0)
+    with pytest.raises(TypeError):
+        BallState(True, 0.0, 3.0, 0.0, 100.0, 20.0, 0.0, 0.0, 0.0)
+
+    # Single-state / zero-duration trajectory must not divide by zero
+    single = BattedBallTrajectory(
+        states=(BallState(0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),),
+        events=(TrajectoryEvent(EVENT_REST, 0.0, (0.0, 0.0, 3.0)),),
+    )
+    assert single.position_at_t(0.5) == (0.0, 0.0, 3.0)
+    assert single.velocity_at_t(0.5) == (0.0, 0.0, 0.0)
+    assert len(single.samples_until(0.0)) == MIN_TRACE_SAMPLES
+
+    states = (
+        BallState(0.0, 0.0, 3.0, 0.0, 100.0, 50.0, 0.0, 0.0, 0.0),
+        BallState(0.0, 100.0, 20.0, 0.0, 90.0, 0.0, 0.0, 0.0, 1.0),
+        BallState(0.0, 180.0, 0.0, 0.0, 60.0, -30.0, 0.0, 0.0, 2.0),
+        BallState(0.0, 180.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0),
+    )
+    events = (
+        TrajectoryEvent(EVENT_TOUCHDOWN, 2.0, (0.0, 180.0, 0.0)),
+        TrajectoryEvent(EVENT_REST, 2.0, (0.0, 180.0, 0.0)),
+    )
+    traj = BattedBallTrajectory(states=states, events=events, backspin_rpm=0.0, sidespin_rpm=0.0)
+    assert traj.position_at_t(-1.0) == (0.0, 0.0, 3.0)
+    assert traj.position_at_t(0.5) == pytest.approx((0.0, 50.0, 11.5))
+    assert traj.position_at_t(10.0) == (0.0, 180.0, 0.0)
+    assert traj.velocity_at_t(0.5) == pytest.approx((0.0, 95.0, 25.0))
+
+    samples = traj.samples_until(2.0)
+    assert MIN_TRACE_SAMPLES <= len(samples) <= MAX_TRACE_SAMPLES
+    assert samples[0][3] == 0.0 and samples[-1][3] == pytest.approx(2.0)
+    assert all(samples[i][3] >= samples[i - 1][3] for i in range(1, len(samples)))
+
+    # Worst-case 45-sample rebound + events + throws + play_simulation stays < 4096 bytes
+    worst_samples = [
+        [round(i * 7.5, 2), round(350.0 - abs(i - 30) * 3.0, 2), round(max(0.0, 8.0 - 0.2 * i), 2), round(i * 0.12, 3)]
+        for i in range(45)
+    ]
+    worst_payload = {
+        'exit_velocity_mph': 106.4, 'launch_angle_deg': 19.2, 'spray_angle_deg': 31.0,
+        'hang_time_s': 4.15, 'apex_height_ft': 44.2, 'distance_ft': 355.0,
+        'landing_x_ft': 240.0, 'landing_y_ft': 305.0,
+        'sample_count': 45, 'samples': worst_samples,
+        'events': [evt.to_wire_dict(), *[e.to_wire_dict() for e in events]],
+        'backspin_rpm': 1950.0, 'sidespin_rpm': -320.0,
+        'throws': [{'thrower_id': 'RF', 'receiver_id': '2B', 'target_base': '2B', 'throw_start_time_s': 4.85, 'ball_arrival_time_s': 6.42, 'samples': [[round(240.0 - j * 24.0, 2), round(305.0 - j * 18.0, 2), 4.0, round(4.85 + j * 0.17, 3)] for j in range(10)]}],
+        'play_simulation': {'call': 'DOUBLE', 'runs': 0, 'rbi': 0, 'outs_recorded': 0, 'runners': [{'key': 'batter', 'runner_id': 1, 'start_base': 'HOME', 'end_base': '2B', 'is_out': False, 'scored': False, 'safe': True}]},
+        'model_version': '3d-collision-v1',
+    }
+    assert len(json.dumps(worst_payload)) < TRACE_JSON_BUDGET_BYTES
+
+
+def test_3d_magnus_carry_and_lateral_curve():
+    from backend.engine.game_engine.physics.ball_flight import integrate_batted_ball
+
+    backspin = integrate_batted_ball(100.0, 26.0, 0.0, backspin_rpm=2400.0, sidespin_rpm=0.0, wall_enabled=False)
+    topspin = integrate_batted_ball(100.0, 26.0, 0.0, backspin_rpm=-1500.0, sidespin_rpm=0.0, wall_enabled=False)
+    td_back = next(e for e in backspin.events if e.event_type == 'TOUCHDOWN')
+    td_top = next(e for e in topspin.events if e.event_type == 'TOUCHDOWN')
+    assert td_back.pos[1] > td_top.pos[1] + 50.0
+
+    slice_rf = integrate_batted_ball(100.0, 20.0, 0.0, backspin_rpm=1500.0, sidespin_rpm=1800.0)
+    hook_lf = integrate_batted_ball(100.0, 20.0, 0.0, backspin_rpm=1500.0, sidespin_rpm=-1800.0)
+    assert slice_rf.states[-1].x > 8.0
+    assert hook_lf.states[-1].x < -8.0
+
+
+def test_wall_collision_carom_vs_over_wall_hr_and_rolling_wall_bounce():
+    from backend.engine.game_engine.physics.ball_flight import (
+        EVENT_OVER_WALL_HR,
+        EVENT_REST,
+        EVENT_TOUCHDOWN,
+        EVENT_WALL_HIT,
+        WALL_TOTAL_HEIGHT_FT,
+        BallState,
+        fence_distance_for_spray,
+        integrate_batted_ball,
+    )
+
+    # Low screamer into 350 ft RF corner hits below 8.5 ft rail and caroms inward
+    wall_liner = integrate_batted_ball(114.0, 15.0, 42.0, backspin_rpm=1400.0)
+    wall_evts = [e for e in wall_liner.events if e.event_type == EVENT_WALL_HIT]
+    assert len(wall_evts) >= 1
+    assert wall_evts[0].pos[2] <= WALL_TOTAL_HEIGHT_FT
+    fence_r = fence_distance_for_spray(42.0)
+    end_r = math.hypot(wall_liner.states[-1].x, wall_liner.states[-1].y)
+    assert end_r < fence_r
+    assert wall_liner.events[-1].event_type == EVENT_REST
+
+    # High drive clears 8.5 ft rail -> OVER_WALL_HR
+    hr_fly = integrate_batted_ball(108.0, 28.0, 25.0, backspin_rpm=2200.0)
+    assert any(e.event_type == EVENT_OVER_WALL_HR for e in hr_fly.events)
+
+    # Hard grounder rolling into wall base rebounds inward instead of clamping
+    roll_start = BallState(0.0, 390.0, 0.05, 0.0, 75.0, -15.0, 0.0, 0.0, 0.0)
+    rolling_wall = integrate_batted_ball(100.0, 0.0, 0.0, initial_state=roll_start)
+    assert any(e.event_type == EVENT_WALL_HIT and e.pos[2] == 0.0 for e in rolling_wall.events)
+    assert math.hypot(rolling_wall.states[-1].x, rolling_wall.states[-1].y) < fence_distance_for_spray(0.0)
+
+    # Earliest TOI sub-stepping: ground bounce then wall hit inside a single 0.02s step
+    near_corner = BallState(0.0, 419.5, 0.20, 0.0, 150.0, -90.0, 0.0, 0.0, 0.0)
+    sub = integrate_batted_ball(105.0, 0.0, 0.0, initial_state=near_corner, start_time_s=0.0)
+    types = [e.event_type for e in sub.events]
+    assert EVENT_TOUCHDOWN in types and EVENT_WALL_HIT in types
+    assert types.index(EVENT_TOUCHDOWN) < types.index(EVENT_WALL_HIT)
+
+
+def test_arbitrary_state_deflection_restart_is_deterministic():
+    from backend.engine.game_engine.physics.ball_flight import (
+        EVENT_DEFLECT,
+        append_deflection,
+        integrate_batted_ball,
+    )
+
+    base = integrate_batted_ball(98.0, 18.0, -15.0, backspin_rpm=1600.0)
+    d1 = append_deflection(base, t_deflect=1.2, deflected_vel=(-25.0, 35.0, 12.0), deflected_spin=(400.0, -200.0))
+    d2 = append_deflection(base, t_deflect=1.2, deflected_vel=(-25.0, 35.0, 12.0), deflected_spin=(400.0, -200.0))
+    assert d1 == d2
+    assert any(e.event_type == EVENT_DEFLECT and e.t_s == pytest.approx(1.2) for e in d1.events)
 

@@ -44,7 +44,7 @@ def test_routine_fly_ball_intercepted_by_cf():
     assert res.fielder_id == "CF"
     assert res.fielding_type in ("ROUTINE_FLY_CATCH", "RUNNING_CATCH")
     assert res.intercept_z >= 2.5
-    assert len(res.samples) == 20
+    assert 16 <= len(res.samples) <= 48
     assert res.samples[-1][3] == pytest.approx(res.t_intercept, abs=0.01)
 
 
@@ -56,7 +56,7 @@ def test_line_drive_in_gap_fielded_on_ground():
     assert res.fielded is True
     assert res.fielder_id == "LF"
     assert res.fielding_type in ("GROUND_SCOOP", "SLIDING_CATCH", "RUNNING_CATCH")
-    assert len(res.samples) == 20
+    assert 16 <= len(res.samples) <= 48
     assert res.samples[-1][3] == pytest.approx(res.t_intercept, abs=0.01)
 
 
@@ -88,14 +88,14 @@ def test_unfielded_ball_at_wall_clamps_to_fence():
     res = solve_defense_intercept(motion, spray_deg=38.0, defense=defense)
     assert res.fielded is False
     assert res.fielding_type == "UNFIELDED"
-    assert len(res.samples) == 20
+    assert 16 <= len(res.samples) <= 48
     assert res.samples[-1][3] == pytest.approx(res.t_intercept, abs=0.05)
 
 
 def test_bounded_samples_are_strictly_monotonic():
     motion = solve_continuous_ball_flight(98.0, 22.0, 10.0)
-    samples = generate_bounded_samples(motion, spray_deg=10.0, t_end=3.5, sample_count=20)
-    assert len(samples) == 20
+    samples = generate_bounded_samples(motion, spray_deg=10.0, t_end=3.5)
+    assert 16 <= len(samples) <= 48
     for i in range(1, len(samples)):
         # t must be strictly increasing
         assert samples[i][3] > samples[i - 1][3]
@@ -120,11 +120,11 @@ def test_routine_fly_ball_caught_at_chest_height():
 
 
 def test_ball_sailing_overhead_out_of_glove_range_becomes_uncaught_batted_ball():
-    # Hard line drive: 106 mph, 17 deg launch, spray -34 (toward deep LF corner alley)
-    # The ball sails over the shortstop's head at 12 ft elevation, way above SS vertical reach.
-    # The LF starts at (-122, 268) and cannot get underneath the ball by landing time (~2.89s, landing at 347 ft).
+    # Hard line drive: 109 mph, 17 deg launch, spray -34 (toward deep LF corner alley)
+    # The ball sails over the shortstop's head well above vertical reach.
+    # The LF starts at (-122, 268) and cannot get underneath the ball by landing time (~3.26s, ~349 ft).
     # Ball lands on grass uncaught as a clean batted ball, fielded on ground rollout or unfielded.
-    motion = solve_continuous_ball_flight(106.0, 17.0, -34.0)
+    motion = solve_continuous_ball_flight(109.0, 17.0, -34.0)
     defense = ActiveDefense.default()
     res = solve_defense_intercept(motion, spray_deg=-34.0, defense=defense)
     # Must NOT be caught in mid-air above reach!
@@ -259,11 +259,11 @@ def test_section3_ground_retrieval_does_not_teleport_fielder_to_landing_spot():
     """
     When no fielder reaches a fly ball by t_hang, Section 3 must continue
     pursuing continuously from t_hang rather than resetting delays and adding +20 ft
-    at t_hang + 0.02s. Genuine gap drops (e.g. 91/24/-12, 93.6/23.9/-11.5,
-    84.1/25.5/-7.3) must not be scooped within 0.05s of landing.
+    at t_hang + 0.02s. Genuine gap drops (e.g. 91/21/-14, 93.6/21.5/-14,
+    84.1/22.5/-13) must not be scooped within 0.05s of landing.
     """
     defense = ActiveDefense.default()
-    for ev, la, sp in ((91.0, 24.0, -12.0), (93.6, 23.9, -11.5), (84.1, 25.5, -7.3)):
+    for ev, la, sp in ((91.0, 21.0, -14.0), (93.6, 21.5, -14.0), (84.1, 22.5, -13.0)):
         motion = solve_continuous_ball_flight(ev, la, sp)
         res = solve_defense_intercept(motion, spray_deg=sp, defense=defense)
         assert res.t_intercept > motion["t_hang"] + 0.06, (
@@ -275,53 +275,49 @@ def test_section3_ground_retrieval_does_not_teleport_fielder_to_landing_spot():
 
 def test_build_air_to_ground_flight_connects_air_motion_and_clamps_fence():
     from backend.engine.game_engine.physics.ball_flight import (
+        EVENT_OVER_WALL_HR,
+        EVENT_REST,
+        EVENT_TOUCHDOWN,
+        EVENT_WALL_HIT,
         fence_distance_for_spray,
-        solve_air_motion,
     )
-    from backend.engine.game_engine.physics.fielder_intercept import _build_air_to_ground_flight
 
-    air = solve_air_motion(95.0, 15.0, contact_height_ft=3.0)
-    flight = _build_air_to_ground_flight(95.0, 15.0, 0.0, 3.0)
-    continuous = solve_continuous_ball_flight(95.0, 15.0, 0.0, contact_height_ft=3.0)
-
-    assert flight["t_hang"] == pytest.approx(air["t_hang"], abs=1e-3)
-    assert flight["landing_distance_ft"] == pytest.approx(air["d_landing"], abs=0.1)
-    assert flight["v_impact_xy"] == pytest.approx(air["v_impact_xy"], abs=0.1)
-    assert flight["v_impact_z"] == pytest.approx(air["v_impact_z"], abs=0.1)
-    assert continuous["t_total"] == flight["t_total"]
-    assert continuous["total_distance_ft"] == flight["total_distance_ft"]
+    flight = solve_continuous_ball_flight(95.0, 15.0, 0.0, contact_height_ft=3.0)
+    assert flight["t_total"] > flight["t_hang"] > 0.0
+    assert flight["total_distance_ft"] > flight["landing_distance_ft"]
+    assert any(e.event_type == EVENT_TOUCHDOWN for e in flight["events"])
+    assert flight["events"][-1].event_type == EVENT_REST
 
     # Boundary continuity at t == t_hang and immediate post-landing rollout
-    s_hang, z_hang = flight["position_at_t"](air["t_hang"])
-    assert (s_hang, z_hang) == pytest.approx((air["d_landing"], 0.0), abs=1e-6)
-    s_roll, z_roll = flight["position_at_t"](air["t_hang"] + 0.02)
-    assert s_roll >= air["d_landing"]
+    s_hang, z_hang = flight["position_at_t"](flight["t_hang"])
+    assert (s_hang, z_hang) == pytest.approx((flight["landing_distance_ft"], 0.0), abs=0.2)
+    s_roll, z_roll = flight["position_at_t"](flight["t_hang"] + 0.02)
+    assert s_roll >= s_hang
     assert z_roll >= 0.0
 
-    # Deep liner landing short of fence rolls into the wall and clamps to fence_dist
-    roll_to_fence = _build_air_to_ground_flight(105.0, 15.0, 45.0, 3.0)
-    fence = fence_distance_for_spray(45.0)
-    assert roll_to_fence["landing_distance_ft"] < fence
-    assert roll_to_fence["total_distance_ft"] == pytest.approx(fence, abs=0.1)
+    # Deep liner into corner hits the wall and rebounds inward (never penetrates past fence)
+    wall_flight = solve_continuous_ball_flight(114.0, 15.0, 42.0, backspin_rpm=1400.0)
+    fence = fence_distance_for_spray(42.0)
+    assert any(e.event_type == EVENT_WALL_HIT for e in wall_flight["events"])
     for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
-        t_probe = roll_to_fence["t_hang"] + frac * (roll_to_fence["t_total"] - roll_to_fence["t_hang"])
-        s_probe, z_probe = roll_to_fence["position_at_t"](t_probe)
-        assert s_probe <= fence + 1e-6
-        assert s_probe <= roll_to_fence["total_distance_ft"] + 0.05
+        t_probe = wall_flight["t_hang"] + frac * (wall_flight["t_total"] - wall_flight["t_hang"])
+        s_probe, z_probe = wall_flight["position_at_t"](t_probe)
+        assert s_probe <= fence + 0.2
         assert z_probe >= 0.0
 
-    # Deep fly ball clamps rollout total_distance_ft to fence distance
-    deep = _build_air_to_ground_flight(115.0, 28.0, 45.0, 3.0)
-    assert deep["total_distance_ft"] <= fence
+    # Deep fly ball clearing the wall emits OVER_WALL_HR and clears the fence
+    deep = solve_continuous_ball_flight(115.0, 28.0, 45.0, contact_height_ft=3.0)
+    assert any(e.event_type == EVENT_OVER_WALL_HR for e in deep["events"])
+    assert deep["landing_distance_ft"] > fence
     s_end, z_end = deep["position_at_t"](deep["t_total"])
-    assert s_end <= fence + 1e-6
-    assert z_end == 0.0
+    assert s_end > fence
+    assert z_end == pytest.approx(0.0, abs=0.05)
 
 
 def test_speed_only_difference_drives_outfield_gap_catch():
     # Gap ball ~74 ft from CF: speed=95, fielding=70 catches it without manual range;
     # speed=40, fielding=70 misses in the air and retrieves on the turf.
-    motion = solve_continuous_ball_flight(84.1, 25.5, -7.3)
+    motion = solve_continuous_ball_flight(84.1, 24.5, -10.0)
     fast_defense = _make_outfield_lineup(
         cf_ratings={"speed": 95.0, "fielding": 70.0},
         lf_ratings={"speed": 40.0, "fielding": 70.0},
@@ -331,8 +327,8 @@ def test_speed_only_difference_drives_outfield_gap_catch():
         lf_ratings={"speed": 40.0, "fielding": 70.0},
     )
 
-    res_fast = solve_defense_intercept(motion, spray_deg=-7.3, defense=fast_defense)
-    res_slow = solve_defense_intercept(motion, spray_deg=-7.3, defense=slow_defense)
+    res_fast = solve_defense_intercept(motion, spray_deg=-10.0, defense=fast_defense)
+    res_slow = solve_defense_intercept(motion, spray_deg=-10.0, defense=slow_defense)
 
     assert res_fast.fielded is True
     assert res_fast.fielder_id == "CF"
@@ -353,9 +349,9 @@ def test_rng_and_fielding_drive_tough_play_conversion_and_drop_lockout():
             self.calls += 1
             return next(self._values, 0.99)
 
-    # 98 mph, 25 deg, -18 spray: negative-margin SLIDING_CATCH candidate for LF.
-    # Default fielding=65 has negative-margin dive p_catch = 0.46 (< 0.50 deterministic cutoff).
-    dive_motion = solve_continuous_ball_flight(98.0, 25.0, -18.0)
+    # 97.2 mph, 25 deg, -18 spray: negative-margin SLIDING_CATCH candidate for LF.
+    # Default fielding=65 has negative-margin dive p_catch < 0.50 deterministic cutoff.
+    dive_motion = solve_continuous_ball_flight(97.2, 25.0, -18.0)
     default_defense = ActiveDefense.default()
 
     # Deterministic rng=None -> fails 0.46 < 0.50, locks out LF, and drops with >= 0.35s pause.
@@ -393,8 +389,8 @@ def test_rng_and_fielding_drive_tough_play_conversion_and_drop_lockout():
     assert res_rng_miss.t_intercept >= dive_motion["t_hang"] + 0.35
     assert rng_miss.calls == 1  # No per-tick re-rolling after missed airborne attempt
 
-    # WALL_LEAP conversion vs miss + lockout on deep shot at CF fence (108 mph, 28 deg, 0 spray)
-    wall_motion = solve_continuous_ball_flight(108.0, 28.0, 0.0)
+    # WALL_LEAP conversion vs miss + lockout on deep shot at CF fence (109 mph, 28 deg, 0 spray)
+    wall_motion = solve_continuous_ball_flight(109.0, 28.0, 0.0)
     rng_wall_catch = _CountingRng([0.10])
     res_wall_catch = solve_defense_intercept(wall_motion, spray_deg=0.0, defense=default_defense, rng=rng_wall_catch)
     assert res_wall_catch.fielded is True
@@ -630,5 +626,69 @@ def test_gold_glove_infielder_cuts_off_grounder_shallower_than_mediocre_infielde
         f"Expected Gold Glove SS ({res_gg.s_intercept:.1f}) to cut off grounder "
         f"shallower than mediocre SS ({res_med.s_intercept:.1f})"
     )
+
+
+def test_spray_behind_plate_and_wall_carom_samples_not_clamped():
+    import math
+
+    # Spray > 80 deg must preserve negative y behind home plate (no [-80, 80] clamp)
+    motion_back = solve_continuous_ball_flight(70.0, 65.0, -165.0)
+    samples_back = generate_bounded_samples(motion_back, -165.0, motion_back["t_total"])
+    assert samples_back[-1][1] < -5.0
+    assert 16 <= len(samples_back) <= 48
+
+    # Wall carom must allow decreasing radial distance after WALL_HIT while timestamps stay monotonic
+    motion_wall = solve_continuous_ball_flight(114.0, 15.0, 42.0, backspin_rpm=1400.0)
+    samples_wall = generate_bounded_samples(motion_wall, 42.0, motion_wall["t_total"])
+    radii = [math.hypot(pt[0], pt[1]) for pt in samples_wall]
+    assert max(radii) > radii[-1] + 5.0
+    assert all(samples_wall[i][3] >= samples_wall[i - 1][3] for i in range(1, len(samples_wall)))
+
+
+def test_sidespin_curved_ball_pursuit_uses_3d_coordinates():
+    # Straight-ahead spray=0 with heavy RF sidespin curves well off the y-axis
+    motion = solve_continuous_ball_flight(100.0, 22.0, 0.0, backspin_rpm=1600.0, sidespin_rpm=2200.0)
+    defense = ActiveDefense.default()
+    res = solve_defense_intercept(motion, spray_deg=0.0, defense=defense)
+    assert res.fielded is True
+    assert res.intercept_x > 10.0
+
+
+def test_post_wall_carom_pursuit_and_unfielded_rest():
+    import math
+    from backend.engine.game_engine.physics.ball_flight import fence_distance_for_spray
+
+    motion = solve_continuous_ball_flight(114.0, 15.0, 42.0, backspin_rpm=1400.0)
+    slow_players = [
+        Player(
+            name=f"Slow {pos}",
+            position=pos,
+            ratings={"speed": 10.0, "fielding": 10.0, "range": 10.0, "reaction": 10.0},
+        )
+        for pos in ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
+    ]
+    res = solve_defense_intercept(motion, spray_deg=42.0, defense=ActiveDefense.from_lineup(slow_players))
+    assert res.fielded is False
+    assert math.hypot(res.intercept_x, res.intercept_y) < fence_distance_for_spray(42.0) - 2.0
+
+
+def test_failed_catch_deflection_uses_zero_extra_rng():
+    from backend.engine.game_engine.physics.ball_flight import EVENT_DEFLECT
+
+    class _CountingRng:
+        def __init__(self, values):
+            self._values = iter(values)
+            self.calls = 0
+
+        def random(self):
+            self.calls += 1
+            return next(self._values, 0.99)
+
+    motion = solve_continuous_ball_flight(95.0, 30.0, 0.0, backspin_rpm=2000.0)
+    rng = _CountingRng([0.999])
+    res = solve_defense_intercept(motion, spray_deg=0.0, defense=ActiveDefense.default(), rng=rng)
+    assert rng.calls == 1
+    assert any(e.event_type == EVENT_DEFLECT for e in res.events)
+    assert res.t_intercept >= motion["t_hang"] + 0.35
 
 

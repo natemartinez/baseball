@@ -1,8 +1,21 @@
 import math
 import subprocess
 import sys
-from backend.engine.batting_engine.bat import Bat, BatSpec, SwingInput, build_pitch_path, pitch_point_at
+from backend.engine.batting_engine.bat import (
+    Bat,
+    BatSpec,
+    PitchPath,
+    SwingInput,
+    build_pitch_path,
+    pitch_point_at,
+    pitch_velocity_at,
+)
 from backend.engine.batting_engine.batter_info import BatterInstanceManager
+from backend.engine.pitch_break_power import (
+    delivery_break_power,
+    normalize_break_power,
+    resolve_break_power,
+)
 
 
 def _ratings(power=60.0, contact=60.0, vision=60.0, hand="R", zones=None, pitcher_hand="R"):
@@ -95,6 +108,116 @@ def test_pitch_path_ends_at_realized_plate_and_mirrors_lhp_break():
     assert math.isclose(end_pt[0], 0.25, abs_tol=1e-5)
     assert math.isclose(end_pt[1], 2.4, abs_tol=1e-5)
     assert math.isclose(end_pt[2], 0.0, abs_tol=1e-5)
+
+
+def _path_delivery(pitch_name, category='Breaking', hb=17.5, ivb=3.0, power=None):
+    delivery = _delivery(x=0.1, z=2.2, velo=82.5, hb=hb, ivb=ivb)
+    delivery['selected_pitch'] = pitch_name
+    delivery['pitch_category'] = category
+    if power is not None:
+        delivery['break_power'] = power
+    return delivery
+
+
+def test_break_power_mapping_matches_frontend_family_table():
+    expected = [
+        ('Spin Monster Sweeper', 'Breaking', 3.0),
+        ('Sweeper', 'Breaking', 3.0),
+        ('Slider', 'Breaking', 2.6),
+        ('Slurve', 'Breaking', 2.6),
+        ('Gyroball', 'Breaking', 2.6),
+        ('Knuckle Curve', 'Breaking', 2.6),
+        ('Spike Curveball', 'Breaking', 2.6),
+        ('4-Seam Fastball', 'Fastball', 2.0),
+        ('Power Sinker', 'Fastball', 2.0),
+        ('Cutter', 'Fastball', 2.0),
+        ('Changeup', 'OffSpeed', 2.0),
+        ('Splitter', 'OffSpeed', 2.0),
+    ]
+    for name, category, power in expected:
+        assert resolve_break_power(name, category) == power, name
+        path = build_pitch_path(_path_delivery(name, category=category))
+        assert path.break_power == power, name
+
+
+def test_break_power_normalization_and_explicit_delivery_override():
+    assert normalize_break_power(None) == 2.0
+    assert normalize_break_power(float('nan')) == 2.0
+    assert normalize_break_power(1.0) == 2.0
+    assert normalize_break_power(2.8) == 2.8
+    assert normalize_break_power(9.0) == 4.0
+
+    slider_override = dict(_path_delivery('Slider'), break_power=3.2)
+    assert delivery_break_power(slider_override) == 3.2
+    assert build_pitch_path(slider_override).break_power == 3.2
+
+    clamped = dict(_path_delivery('Sweeper'), break_power=99.0)
+    assert build_pitch_path(clamped).break_power == 4.0
+    fallback = dict(_path_delivery('Sweeper'), break_power=float('nan'))
+    assert build_pitch_path(fallback).break_power == 2.0
+
+
+def test_pitch_path_late_break_keeps_plate_endpoint_and_scales_with_u_power():
+    for power in (2.0, 2.6, 3.0):
+        path = build_pitch_path(_path_delivery('Sweeper', hb=17.5, ivb=3.0, power=power))
+        baseline = PitchPath(
+            release=path.release,
+            plate=(path.plate[0] - path.pfx[0], path.plate[1] - path.pfx[1], path.plate[2]),
+            pfx=(0.0, 0.0),
+            flight_time=path.flight_time,
+            break_power=power,
+        )
+        end = pitch_point_at(path.flight_time, path)
+        assert math.isclose(end[0], path.plate[0], abs_tol=1e-9)
+        assert math.isclose(end[1], path.plate[1], abs_tol=1e-9)
+        assert math.isclose(end[2], path.plate[2], abs_tol=1e-9)
+
+        for u in (0.25, 0.5, 0.6, 0.75, 1.0):
+            time_s = path.flight_time * u
+            actual = pitch_point_at(time_s, path)
+            ghost = pitch_point_at(time_s, baseline)
+            break_u = u ** power
+            assert math.isclose(actual[0] - ghost[0], path.pfx[0] * break_u, abs_tol=1e-9)
+            assert math.isclose(actual[1] - ghost[1], path.pfx[1] * break_u, abs_tol=1e-9)
+            assert math.isclose(actual[2], ghost[2], abs_tol=1e-9)
+
+    quad = build_pitch_path(_path_delivery('Sweeper', hb=17.5, ivb=3.0, power=2.0))
+    late = build_pitch_path(_path_delivery('Sweeper', hb=17.5, ivb=3.0, power=3.0))
+    baseline = PitchPath(
+        release=quad.release,
+        plate=(quad.plate[0] - quad.pfx[0], quad.plate[1] - quad.pfx[1], quad.plate[2]),
+        pfx=(0.0, 0.0),
+        flight_time=quad.flight_time,
+    )
+    u = 0.6
+    quad_break = pitch_point_at(quad.flight_time * u, quad)[0] - pitch_point_at(quad.flight_time * u, baseline)[0]
+    late_break = pitch_point_at(late.flight_time * u, late)[0] - pitch_point_at(late.flight_time * u, baseline)[0]
+    assert math.isclose(quad_break, (17.5 / 12.0) * 0.36, abs_tol=1e-9)
+    assert math.isclose(late_break, (17.5 / 12.0) * 0.216, abs_tol=1e-9)
+
+
+def test_pitch_velocity_matches_finite_difference_for_late_break():
+    h = 1e-5
+    for power in (2.6, 3.0):
+        path = build_pitch_path(_path_delivery('Slider' if power == 2.6 else 'Sweeper', power=power))
+        for u in (0.25, 0.6, 0.9):
+            time_s = path.flight_time * u
+            before = pitch_point_at(time_s - h, path)
+            after = pitch_point_at(time_s + h, path)
+            velocity = pitch_velocity_at(time_s, path)
+            assert math.isclose(velocity[0], (after[0] - before[0]) / (2 * h), abs_tol=1e-4)
+            assert math.isclose(velocity[1], (after[1] - before[1]) / (2 * h), abs_tol=1e-4)
+            assert math.isclose(velocity[2], (after[2] - before[2]) / (2 * h), abs_tol=1e-4)
+
+    path = build_pitch_path(_path_delivery('Sweeper', power=3.0))
+    plate_velocity = pitch_velocity_at(path.flight_time, path)
+    expected_x = (
+        path.plate[0]
+        - path.pfx[0]
+        - path.release[0]
+        + 3.0 * path.pfx[0]
+    ) / path.flight_time
+    assert math.isclose(plate_velocity[0], expected_x, abs_tol=1e-9)
 
 
 def test_swing_input_sanitizes_non_finite_and_out_of_range_values():
@@ -233,3 +356,48 @@ def test_vertical_aim_above_vs_below_ball_shifts_launch_angle():
     )
     assert high_aim.contacted and low_aim.contacted
     assert high_aim.launch_angle_deg < low_aim.launch_angle_deg
+
+
+def test_bat_contact_result_spin_defaults_and_clamp_spin_rpm():
+    from backend.engine.batting_engine.bat import (
+        BACKSPIN_MAX_RPM,
+        BACKSPIN_MIN_RPM,
+        SIDESPIN_MAX_RPM,
+        SIDESPIN_MIN_RPM,
+        BatContactResult,
+        clamp_spin_rpm,
+    )
+
+    legacy = BatContactResult(
+        contacted=True, exit_velocity_mph=98.0, launch_angle_deg=22.0,
+        spray_angle_deg=-10.0, contact_offset_ft=2.1, bat_speed_mph=72.0, contact_tier="BARREL",
+    )
+    assert legacy.backspin_rpm is None and legacy.sidespin_rpm is None
+    assert clamp_spin_rpm(0.0, 0.0) == (0.0, 0.0)
+    assert clamp_spin_rpm(None, None) == (None, None)
+    assert clamp_spin_rpm(9999.0, -9999.0) == (BACKSPIN_MAX_RPM, SIDESPIN_MIN_RPM)
+    assert clamp_spin_rpm(-9999.0, 9999.0) == (BACKSPIN_MIN_RPM, SIDESPIN_MAX_RPM)
+    assert clamp_spin_rpm(math.nan, math.inf) == (None, None)
+    assert clamp_spin_rpm(True, False) == (None, None)
+
+
+def test_bat_resolve_swing_derives_physically_signed_backspin_and_sidespin():
+    from backend.engine.batting_engine.bat import BACKSPIN_MAX_RPM, BACKSPIN_MIN_RPM
+
+    bat = Bat.from_ratings(_ratings(power=80.0, contact=80.0, vision=80.0, hand="R"))
+    delivery = _delivery(x=0.0, z=2.5)
+    undercut = bat.resolve_swing(
+        delivery,
+        SwingInput(aim_x=0.0, aim_y=2.38, timing_offset_ms=0.0, charge=0.7),
+        actual_zone_name="heart",
+    )
+    topped = bat.resolve_swing(
+        delivery,
+        SwingInput(aim_x=0.0, aim_y=2.62, timing_offset_ms=0.0, charge=0.7),
+        actual_zone_name="heart",
+    )
+    assert undercut.contacted and topped.contacted
+    assert undercut.backspin_rpm is not None and topped.backspin_rpm is not None
+    assert undercut.sidespin_rpm is not None and topped.sidespin_rpm is not None
+    assert undercut.backspin_rpm > topped.backspin_rpm
+    assert BACKSPIN_MIN_RPM <= topped.backspin_rpm <= BACKSPIN_MAX_RPM

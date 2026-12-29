@@ -1,4 +1,9 @@
 import type { ActiveBattedBallData } from '../gamefield/types';
+import type {
+  PossessionTelemetry,
+  ThrowTelemetry,
+  TrajectoryEvent,
+} from '../../types/api';
 
 export interface HitPreset {
   id: string;
@@ -14,6 +19,9 @@ export interface HitPreset {
   apexHeight: number;
   distance: number;
   samples: [number, number, number, number][];
+  events?: TrajectoryEvent[] | null;
+  backspinRpm?: number | null;
+  sidespinRpm?: number | null;
   fielded?: boolean;
   fielderId?: string | null;
   fieldingType?: string | null;
@@ -21,556 +29,21 @@ export interface HitPreset {
   interceptPoint?: [number, number, number] | null;
 }
 
-export const G = 32.174;
-export const MPH_TO_FPS = 1.46667;
-export const CONTACT_HEIGHT_FT = 3.0;
-export const TRACE_SAMPLE_COUNT = 20;
-
-export const DRAG_K_AT_45 = 0.20;
-export const DRAG_K_AT_70 = 0.12;
-export const GROUND_LAUNCH_ANGLE = 10.0;
-
-// Dr. Alan Nathan's ground interaction & turf friction parameters
-export const AIR_DRAG_GROUND_FACTOR = 0.93;
-export const COR_VERTICAL_DIRT = 0.52;
-export const COR_HORIZONTAL_DIRT = 0.78;
-export const COR_VERTICAL_GRASS = 0.42;
-export const COR_HORIZONTAL_GRASS = 0.70;
-export const COR_VERTICAL = 0.52;
-export const COR_HORIZONTAL = 0.82;
-export const SKID_TO_ROLL_FACTOR = 0.88;
-export const TURF_FRICTION_COEFF = 0.48;
-export const HOP_CUTOFF_APEX_FT = 0.20;
 export const MAX_GROUND_DISTANCE_FT = 420.0;
 
-export interface GroundHop {
-  vzHop: number;
-  vxyHop: number;
-  apexFt: number;
-  durationS: number;
-  distanceFt: number;
-}
-
-export interface GroundMotion {
-  v0z: number;
-  v0xy: number;
-  tDescent: number;
-  dDescent: number;
-  vzImpact: number;
-  hops: GroundHop[];
-  aRoll: number;
-  vRoll0: number;
-  tRoll: number;
-  dRoll: number;
-  dTotal: number;
-  tTotal: number;
-}
-
-export interface BattedBallTrajectory {
-  exitVelocityMph: number;
-  launchAngleDeg: number;
-  sprayAngleDeg: number;
-  hangTime: number;
-  apexHeight: number;
-  distance: number;
-  landingPos: [number, number, number];
-  samples: [number, number, number, number][];
-}
-
-export interface AerodynamicFlightData {
-  distance: number;
-  hangTime: number;
-  landingPos: [number, number, number];
-  apexHeight: number;
-  samples: [number, number, number, number][];
-}
-
-export interface KinematicGrounderData {
-  distance: number;
-  hangTime: number;
-  landingPos: [number, number, number];
-  apexHeight: number;
-  samples: [number, number, number, number][];
-}
-
-export function clamp(value: number, low: number, high: number): number {
+function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, value));
 }
 
-export function roundTo(value: number, decimals: number): number {
-  const factor = Math.pow(10, decimals);
+function roundTo(value: number, decimals: number): number {
+  const factor = 10 ** decimals;
   return Math.round(value * factor) / factor;
 }
 
-export function dragCoefficient(launchAngleDeg: number): number {
-  if (launchAngleDeg <= 45.0) {
-    return DRAG_K_AT_45;
-  }
-  if (launchAngleDeg >= 70.0) {
-    return DRAG_K_AT_70;
-  }
-  const span = 70.0 - 45.0;
-  const t = (launchAngleDeg - 45.0) / span;
-  return DRAG_K_AT_45 + (DRAG_K_AT_70 - DRAG_K_AT_45) * t;
-}
-
 /**
- * Kinematic ground motion solver based on Dr. Alan Nathan's equations:
- * - Phase 1: Descent to first impact with z = 0.
- * - Phase 2: Multi-hop skip bounces using vertical and horizontal COR.
- * - Phase 3: Coulomb turf friction rolling deceleration.
+ * Calibrated offline fallback presets generated from backend `ball_flight.py` (Nathan 3D + wall solver).
+ * Live debug launches always hit `/api/debug/hit` first and only use these presets when offline.
  */
-export function solveGroundMotion(
-  exitVelocityMph: number,
-  launchAngleDeg: number,
-  contactHeightFt: number = CONTACT_HEIGHT_FT,
-): GroundMotion {
-  const theta = (launchAngleDeg * Math.PI) / 180.0;
-  const v0 = exitVelocityMph * MPH_TO_FPS;
-  const v0z = v0 * Math.sin(theta);
-  const v0xy = v0 * Math.cos(theta) * AIR_DRAG_GROUND_FACTOR;
-
-  const discriminant = v0z * v0z + 2.0 * G * contactHeightFt;
-  const tDescent = (v0z + Math.sqrt(Math.max(0.0, discriminant))) / G;
-  const dDescent = v0xy * tDescent;
-  const vzImpact = -(v0z - G * tDescent);
-  let vxyCurrent = v0xy;
-  let vzCurrent = vzImpact;
-
-  const corV = launchAngleDeg < 0.0 ? COR_VERTICAL_DIRT : COR_VERTICAL_GRASS;
-  const corH = launchAngleDeg < 0.0 ? COR_HORIZONTAL_DIRT : COR_HORIZONTAL_GRASS;
-
-  const hops: GroundHop[] = [];
-  const maxHops = 3;
-  while (hops.length < maxHops) {
-    const vzHop = vzCurrent * corV;
-    const vxyHop = vxyCurrent * corH;
-    const apexFt = (vzHop * vzHop) / (2.0 * G);
-    if (apexFt < HOP_CUTOFF_APEX_FT) {
-      break;
-    }
-    const tHop = (2.0 * vzHop) / G;
-    const dHop = vxyHop * tHop;
-    hops.push({
-      vzHop,
-      vxyHop,
-      apexFt,
-      durationS: tHop,
-      distanceFt: dHop,
-    });
-    vzCurrent = vzHop;
-    vxyCurrent = vxyHop;
-  }
-
-  const aRoll = TURF_FRICTION_COEFF * G;
-  const vRoll0 = vxyCurrent * SKID_TO_ROLL_FACTOR;
-  const tRoll = aRoll > 1e-6 ? vRoll0 / aRoll : 0.0;
-  const dRoll = aRoll > 1e-6 ? (vRoll0 * vRoll0) / (2.0 * aRoll) : 0.0;
-
-  const dTotal = dDescent + hops.reduce((acc, h) => acc + h.distanceFt, 0) + dRoll;
-  const tTotal = tDescent + hops.reduce((acc, h) => acc + h.durationS, 0) + tRoll;
-
-  return {
-    v0z,
-    v0xy,
-    tDescent,
-    dDescent,
-    vzImpact,
-    hops,
-    aRoll,
-    vRoll0,
-    tRoll,
-    dRoll,
-    dTotal,
-    tTotal,
-  };
-}
-
-/**
- * Computes exact kinematic time to reach target distance across the 3 phases:
- * - Phase 1: Descent
- * - Phase 2: Multi-hop skips
- * - Phase 3: Coulomb turf friction roll
- */
-export function groundTransitTime(motion: GroundMotion, distanceFt: number): number {
-  const targetD = Math.max(0.0, distanceFt);
-  const v0xy = Math.max(1e-3, motion.v0xy);
-  const tDesc = motion.tDescent;
-  const dDesc = motion.dDescent;
-
-  if (targetD <= dDesc) {
-    return clamp(targetD / v0xy, 0.05, 12.0);
-  }
-
-  let curD = dDesc;
-  let curT = tDesc;
-
-  for (const hop of motion.hops) {
-    const dh = hop.distanceFt;
-    const th = hop.durationS;
-    const vh = Math.max(1e-3, hop.vxyHop);
-    if (targetD <= curD + dh) {
-      return clamp(curT + (targetD - curD) / vh, 0.05, 12.0);
-    }
-    curD += dh;
-    curT += th;
-  }
-
-  const remD = targetD - curD;
-  const vRoll0 = motion.vRoll0;
-  const aRoll = motion.aRoll;
-  if (aRoll > 1e-6 && vRoll0 > 1e-6) {
-    const disc = Math.max(0.0, vRoll0 * vRoll0 - 2.0 * aRoll * remD);
-    const tau = (vRoll0 - Math.sqrt(disc)) / aRoll;
-    curT += tau;
-  }
-  return clamp(curT, 0.05, 12.0);
-}
-
-export function sampleGroundAtTime(
-  motion: GroundMotion,
-  contactHeightFt: number,
-  t: number,
-): [number, number] {
-  const tDesc = motion.tDescent;
-  const v0xy = motion.v0xy;
-  const v0z = motion.v0z;
-
-  if (t <= tDesc) {
-    const s = v0xy * t;
-    const z = Math.max(0.0, contactHeightFt + v0z * t - 0.5 * G * t * t);
-    return [s, z];
-  }
-
-  let curT = tDesc;
-  let curD = motion.dDescent;
-  for (const hop of motion.hops) {
-    const th = hop.durationS;
-    const dh = hop.distanceFt;
-    const vh = hop.vxyHop;
-    const vzh = hop.vzHop;
-    if (t <= curT + th) {
-      const dt = t - curT;
-      const s = curD + vh * dt;
-      const z = Math.max(0.0, vzh * dt - 0.5 * G * dt * dt);
-      return [s, z];
-    }
-    curT += th;
-    curD += dh;
-  }
-
-  const dt = t - curT;
-  const aRoll = motion.aRoll;
-  const vRoll0 = motion.vRoll0;
-  const s = curD + vRoll0 * dt - 0.5 * aRoll * dt * dt;
-  return [s, 0.0];
-}
-
-/**
- * Constructs a strictly non-decreasing sequence of sample times from t=0 to t=transitTimeS.
- * Captures the initial airborne descent touchdown and first hop apex while guaranteeing
- * strictly monotonic distances and smooth rolling without time or position inversions.
- */
-export function buildMonotonicGroundTimes(
-  motion: GroundMotion,
-  transitTimeS: number,
-  sampleCount: number = TRACE_SAMPLE_COUNT,
-): number[] {
-  const tDesc = motion.tDescent;
-  const hops = motion.hops;
-  const tSamples = new Array<number>(sampleCount).fill(0.0);
-
-  if (hops.length > 0 && transitTimeS > tDesc + 0.05) {
-    const tHop1 = hops[0].durationS;
-    if (transitTimeS >= tDesc + tHop1 + 0.1) {
-      tSamples[1] = 0.5 * tDesc;
-      tSamples[2] = tDesc;
-      tSamples[3] = tDesc + 0.5 * tHop1;
-      tSamples[4] = tDesc + tHop1;
-      const tRemStart = tSamples[4];
-      const denom = Math.max(1, sampleCount - 1 - 4);
-      for (let k = 5; k < sampleCount; k++) {
-        tSamples[k] = tRemStart + ((k - 4) * (transitTimeS - tRemStart)) / denom;
-      }
-      return tSamples;
-    } else if (transitTimeS > tDesc) {
-      tSamples[1] = 0.5 * tDesc;
-      tSamples[2] = tDesc;
-      const tRemStart = tDesc;
-      const denom = Math.max(1, sampleCount - 1 - 2);
-      for (let k = 3; k < sampleCount; k++) {
-        tSamples[k] = tRemStart + ((k - 2) * (transitTimeS - tRemStart)) / denom;
-      }
-      return tSamples;
-    }
-  }
-
-  const dt = transitTimeS / Math.max(1, sampleCount - 1);
-  for (let k = 0; k < sampleCount; k++) {
-    tSamples[k] = k * dt;
-  }
-  return tSamples;
-}
-
-export function generateGroundSamples(
-  motion: GroundMotion,
-  contactHeightFt: number,
-  sinPhi: number,
-  cosPhi: number,
-  sampleCount: number,
-  distanceFt: number,
-  transitTimeS: number,
-): [number, number, number, number][] {
-  const times = buildMonotonicGroundTimes(motion, transitTimeS, sampleCount);
-  const samples: [number, number, number, number][] = [];
-  for (let k = 0; k < times.length; k++) {
-    const t = times[k];
-    if (k === 0) {
-      samples.push([0.0, 0.0, roundTo(contactHeightFt, 2), 0.0]);
-    } else if (k === sampleCount - 1) {
-      samples.push([
-        roundTo(distanceFt * sinPhi, 1),
-        roundTo(distanceFt * cosPhi, 1),
-        0.0,
-        roundTo(transitTimeS, 3),
-      ]);
-    } else {
-      const [s, z] = sampleGroundAtTime(motion, contactHeightFt, t);
-      samples.push([
-        roundTo(s * sinPhi, 2),
-        roundTo(s * cosPhi, 2),
-        roundTo(z, 2),
-        roundTo(t, 3),
-      ]);
-    }
-  }
-  return samples;
-}
-
-/**
- * Universal batted ball trajectory generator: mathematically identical to
- * Dr. Alan Nathan's physical flight engine in backend/engine/game_engine/ball_flight.py.
- */
-export function computeBattedBallTrajectory(
-  exitVelocityMph: number,
-  launchAngleDeg: number,
-  sprayAngleDeg: number,
-  contactHeightFt: number = CONTACT_HEIGHT_FT,
-  sampleCount: number = TRACE_SAMPLE_COUNT,
-): BattedBallTrajectory {
-  const ev = clamp(exitVelocityMph, 30.0, 125.0);
-  const launch = clamp(launchAngleDeg, -30.0, 88.5);
-  const spray = clamp(sprayAngleDeg, -80.0, 80.0);
-  const contactHeight = clamp(contactHeightFt, 0.0, 6.0);
-  const count = clamp(Math.round(sampleCount), 2, 64);
-
-  const theta = (launch * Math.PI) / 180.0;
-  const phi = (spray * Math.PI) / 180.0;
-  const v0 = ev * MPH_TO_FPS;
-  const v0z = v0 * Math.sin(theta);
-  const v0xy = v0 * Math.cos(theta);
-
-  if (launch < GROUND_LAUNCH_ANGLE) {
-    const motion = solveGroundMotion(ev, launch, contactHeight);
-    const distance = Math.min(MAX_GROUND_DISTANCE_FT, motion.dTotal);
-    const tHang = groundTransitTime(motion, distance);
-    const landingX = roundTo(distance * Math.sin(phi), 1);
-    const landingY = roundTo(distance * Math.cos(phi), 1);
-    let apexHeight = contactHeight;
-    if (motion.hops.length > 0) {
-      apexHeight = Math.max(apexHeight, ...motion.hops.map((h) => h.apexFt));
-    }
-    const samples = generateGroundSamples(
-      motion,
-      contactHeight,
-      Math.sin(phi),
-      Math.cos(phi),
-      count,
-      distance,
-      tHang,
-    );
-
-    return {
-      exitVelocityMph: roundTo(ev, 1),
-      launchAngleDeg: roundTo(launch, 1),
-      sprayAngleDeg: roundTo(spray, 1),
-      hangTime: roundTo(tHang, 3),
-      apexHeight: roundTo(apexHeight, 1),
-      distance: roundTo(distance, 1),
-      landingPos: [landingX, 0, -landingY],
-      samples,
-    };
-  }
-
-  const discriminant = v0z * v0z + 2.0 * G * contactHeight;
-  let tVac = (v0z + Math.sqrt(Math.max(0.0, discriminant))) / G;
-  tVac = Math.max(tVac, 0.05);
-
-  let hangFactor =
-    1.0 -
-    0.008 * Math.max(0.0, launch - 45.0) -
-    0.0002 * Math.max(0.0, 95.0 - ev);
-  hangFactor = clamp(hangFactor, 0.80, 1.05);
-  const tHang = clamp(tVac * hangFactor, 0.05, 7.0);
-
-  let distance = 0.0;
-  let landingX = 0.0;
-  let landingY = 0.0;
-  let c = 0.0;
-
-  if (Math.abs(v0xy) >= 1e-6) {
-    const k = dragCoefficient(launch);
-    distance = (v0xy / k) * (1.0 - Math.exp(-k * tHang));
-    landingX = roundTo(distance * Math.sin(phi), 1);
-    landingY = roundTo(distance * Math.cos(phi), 1);
-    const travel = v0xy * tHang;
-    c = travel > 1e-6 ? clamp(1.0 - distance / travel, 0.0, 0.95) : 0.0;
-  }
-
-  let gEff = (2.0 * (contactHeight + v0z * tHang)) / (tHang * tHang);
-  gEff = clamp(gEff, 1.0, 250.0);
-
-  let apexHeight = contactHeight;
-  if (v0z > 0.0) {
-    apexHeight += (v0z * v0z) / (2.0 * gEff);
-  }
-
-  const sinPhi = Math.sin(phi);
-  const cosPhi = Math.cos(phi);
-  const samples: [number, number, number, number][] = [];
-
-  for (let i = 0; i < count; i++) {
-    const u = i / (count - 1);
-    const t = u * tHang;
-    const s = v0xy * tHang * u * (1.0 - c * u);
-    const x = s * sinPhi;
-    const y = s * cosPhi;
-    let z = contactHeight + v0z * t - 0.5 * gEff * t * t;
-    if (z < 0.0) {
-      z = 0.0;
-    }
-    samples.push([roundTo(x, 2), roundTo(y, 2), roundTo(z, 2), roundTo(t, 3)]);
-  }
-
-  samples[0] = [0.0, 0.0, roundTo(contactHeight, 2), 0.0];
-  samples[count - 1] = [landingX, landingY, 0.0, roundTo(tHang, 3)];
-
-  return {
-    exitVelocityMph: roundTo(ev, 1),
-    launchAngleDeg: roundTo(launch, 1),
-    sprayAngleDeg: roundTo(spray, 1),
-    hangTime: roundTo(tHang, 3),
-    apexHeight: roundTo(apexHeight, 1),
-    distance: roundTo(distance, 1),
-    landingPos: [landingX, 0, -landingY],
-    samples,
-  };
-}
-
-/**
- * Backward compatibility wrapper for aerodynamic flight trajectories.
- */
-export function generateAerodynamicFlight(
-  exitVelocityMph: number,
-  launchAngleDeg: number,
-  sprayAngleDeg: number,
-  contactHeightFt: number = CONTACT_HEIGHT_FT,
-  sampleCount: number = TRACE_SAMPLE_COUNT,
-): AerodynamicFlightData {
-  const traj = computeBattedBallTrajectory(
-    exitVelocityMph,
-    launchAngleDeg,
-    sprayAngleDeg,
-    contactHeightFt,
-    sampleCount,
-  );
-  return {
-    distance: traj.distance,
-    hangTime: traj.hangTime,
-    landingPos: traj.landingPos,
-    apexHeight: traj.apexHeight,
-    samples: traj.samples,
-  };
-}
-
-/**
- * Backward compatibility wrapper for kinematic ground ball trajectories.
- */
-export function generateKinematicGrounder(
-  exitVelocityMph: number,
-  launchAngleDeg: number,
-  sprayAngleDeg: number,
-  _frictionCoeff?: number,
-  sampleCount: number = TRACE_SAMPLE_COUNT,
-): KinematicGrounderData {
-  const traj = computeBattedBallTrajectory(
-    exitVelocityMph,
-    launchAngleDeg,
-    sprayAngleDeg,
-    CONTACT_HEIGHT_FT,
-    sampleCount,
-  );
-  return {
-    distance: traj.distance,
-    hangTime: traj.hangTime,
-    landingPos: traj.landingPos,
-    apexHeight: traj.apexHeight,
-    samples: traj.samples,
-  };
-}
-
-function computeBoundedGrounderTrajectory(
-  ev: number,
-  launch: number,
-  spray: number,
-  interceptPt: [number, number, number],
-  contactHeightFt: number = CONTACT_HEIGHT_FT,
-  count: number = TRACE_SAMPLE_COUNT,
-): BattedBallTrajectory {
-  const phi = (spray * Math.PI) / 180.0;
-  const sinPhi = Math.sin(phi);
-  const cosPhi = Math.cos(phi);
-  const distance = Math.hypot(interceptPt[0], interceptPt[1]);
-  const motion = solveGroundMotion(ev, launch, contactHeightFt);
-  const tHang = groundTransitTime(motion, distance);
-  let apexHeight = contactHeightFt;
-  if (motion.hops.length > 0) {
-    apexHeight = Math.max(apexHeight, ...motion.hops.map((h) => h.apexFt));
-  }
-  const samples = generateGroundSamples(
-    motion,
-    contactHeightFt,
-    sinPhi,
-    cosPhi,
-    count,
-    distance,
-    tHang,
-  );
-  samples[count - 1] = [
-    roundTo(interceptPt[0], 2),
-    roundTo(interceptPt[1], 2),
-    roundTo(interceptPt[2], 2),
-    roundTo(tHang, 3),
-  ];
-
-  return {
-    exitVelocityMph: roundTo(ev, 1),
-    launchAngleDeg: roundTo(launch, 1),
-    sprayAngleDeg: roundTo(spray, 1),
-    hangTime: roundTo(tHang, 3),
-    apexHeight: roundTo(apexHeight, 1),
-    distance: roundTo(distance, 1),
-    landingPos: [roundTo(interceptPt[0], 1), 0, roundTo(-interceptPt[1], 1)],
-    samples,
-  };
-}
-
-const ssChopperTraj = computeBoundedGrounderTrajectory(88.0, -5.0, -19.4, [-38.2, 108.5, 0.0]);
-const oneBGrounderTraj = computeBoundedGrounderTrajectory(95.0, 2.0, 44.2, [58.4, 60.1, 0.0]);
-const lineDriveGapTraj = computeBattedBallTrajectory(104.0, 16.0, -16.0);
-const flyBallRfTraj = computeBattedBallTrajectory(90.0, 32.0, 24.0);
-const moonshotTraj = computeBattedBallTrajectory(106.0, 32.0, 0.0);
-
 export const HIT_PRESETS: HitPreset[] = [
   {
     id: 'ss_chopper',
@@ -580,17 +53,51 @@ export const HIT_PRESETS: HitPreset[] = [
     launchAngle: -5.0,
     exitVelocity: 88.0,
     sprayAngle: -19.4,
-    hangTime: ssChopperTraj.hangTime,
+    hangTime: 1.52,
     isGrounder: true,
-    landingPos: ssChopperTraj.landingPos,
-    apexHeight: ssChopperTraj.apexHeight,
-    distance: ssChopperTraj.distance,
-    samples: ssChopperTraj.samples,
+    landingPos: [-41.4, 0, -117.4],
+    apexHeight: 3.0,
+    distance: 124.5,
+    backspinRpm: -520.0,
+    sidespinRpm: 0.0,
+    events: [
+      { t: 0.207, type: 'TOUCHDOWN', p: [-8.61, 24.46, 0.0] },
+      { t: 0.566, type: 'BOUNCE', p: [-20.35, 57.78, 0.0] },
+    ],
+    samples: [
+      [0.0, 0.0, 3.0, 0.0],
+      [-2.68, 7.62, 2.22, 0.063],
+      [-5.33, 15.13, 1.32, 0.127],
+      [-7.93, 22.53, 0.29, 0.19],
+      [-8.61, 24.46, 0.0, 0.207],
+      [-10.18, 28.91, 0.24, 0.253],
+      [-12.29, 34.89, 0.46, 0.317],
+      [-14.37, 40.8, 0.54, 0.38],
+      [-16.42, 46.64, 0.48, 0.443],
+      [-18.46, 52.41, 0.29, 0.507],
+      [-20.35, 57.78, 0.0, 0.566],
+      [-20.44, 58.03, 0.0, 0.57],
+      [-21.91, 62.22, 0.0, 0.633],
+      [-23.38, 66.4, 0.0, 0.697],
+      [-24.85, 70.58, 0.0, 0.76],
+      [-26.33, 74.76, 0.0, 0.823],
+      [-27.8, 78.94, 0.0, 0.887],
+      [-29.27, 83.12, 0.0, 0.95],
+      [-30.74, 87.3, 0.0, 1.013],
+      [-32.13, 91.24, 0.0, 1.077],
+      [-33.45, 94.98, 0.0, 1.14],
+      [-34.77, 98.72, 0.0, 1.203],
+      [-36.08, 102.46, 0.0, 1.267],
+      [-37.4, 106.2, 0.0, 1.33],
+      [-38.72, 109.94, 0.0, 1.393],
+      [-40.03, 113.68, 0.0, 1.457],
+      [-41.35, 117.42, 0.0, 1.52],
+    ],
     fielded: true,
     fielderId: 'SS',
     fieldingType: 'GROUND_SCOOP',
     fielderStart: [-45.0, 115.0],
-    interceptPoint: [-38.2, 108.5, 0.0],
+    interceptPoint: [-41.35, 117.42, 0.0],
   },
   {
     id: '1b_grounder',
@@ -600,37 +107,110 @@ export const HIT_PRESETS: HitPreset[] = [
     launchAngle: 2.0,
     exitVelocity: 95.0,
     sprayAngle: 44.2,
-    hangTime: oneBGrounderTraj.hangTime,
+    hangTime: 0.86,
     isGrounder: true,
-    landingPos: oneBGrounderTraj.landingPos,
-    apexHeight: oneBGrounderTraj.apexHeight,
-    distance: oneBGrounderTraj.distance,
-    samples: oneBGrounderTraj.samples,
+    landingPos: [72.5, 0, -74.5],
+    apexHeight: 3.4,
+    distance: 104.0,
+    backspinRpm: -65.0,
+    sidespinRpm: 0.0,
+    events: [{ t: 0.609, type: 'TOUCHDOWN', p: [54.97, 56.53, 0.0] }],
+    samples: [
+      [0.0, 0.0, 3.0, 0.0],
+      [3.46, 3.56, 3.15, 0.036],
+      [6.89, 7.09, 3.26, 0.072],
+      [10.29, 10.59, 3.33, 0.107],
+      [13.67, 14.05, 3.35, 0.143],
+      [17.01, 17.49, 3.34, 0.179],
+      [20.32, 20.89, 3.28, 0.215],
+      [23.6, 24.27, 3.18, 0.251],
+      [26.86, 27.62, 3.04, 0.287],
+      [30.08, 30.94, 2.86, 0.323],
+      [33.29, 34.23, 2.64, 0.358],
+      [36.46, 37.49, 2.38, 0.394],
+      [39.61, 40.73, 2.08, 0.43],
+      [42.73, 43.94, 1.74, 0.466],
+      [45.82, 47.12, 1.36, 0.502],
+      [48.89, 50.28, 0.95, 0.537],
+      [51.94, 53.41, 0.49, 0.573],
+      [54.96, 56.52, 0.0, 0.609],
+      [57.52, 59.14, 0.19, 0.645],
+      [60.05, 61.75, 0.34, 0.681],
+      [62.57, 64.34, 0.45, 0.717],
+      [65.07, 66.92, 0.52, 0.752],
+      [67.56, 69.47, 0.54, 0.788],
+      [70.03, 72.01, 0.52, 0.824],
+      [72.48, 74.54, 0.47, 0.86],
+    ],
     fielded: true,
     fielderId: '1B',
-    fieldingType: 'BACKHAND_PICK',
-    fielderStart: [63.6, 63.6],
-    interceptPoint: [58.4, 60.1, 0.0],
+    fieldingType: 'GROUND_SCOOP',
+    fielderStart: [63.3, 81.0],
+    interceptPoint: [72.48, 74.54, 0.0],
   },
   {
     id: 'line_drive_gap',
     name: 'Line Drive into Gap',
     category: 'line_drive',
-    description: 'Searing line drive into the left-center alley. Tests rapid translation pan.',
+    description: 'Searing line drive into the left-center alley caroming off the wall.',
     launchAngle: 16.0,
     exitVelocity: 104.0,
     sprayAngle: -16.0,
-    hangTime: lineDriveGapTraj.hangTime,
+    hangTime: 5.425,
     isGrounder: false,
-    landingPos: lineDriveGapTraj.landingPos,
-    apexHeight: lineDriveGapTraj.apexHeight,
-    distance: lineDriveGapTraj.distance,
-    samples: lineDriveGapTraj.samples,
-    fielded: true,
+    landingPos: [-87.0, 0, -303.4],
+    apexHeight: 30.8,
+    distance: 392.0,
+    backspinRpm: 1468.0,
+    sidespinRpm: 0.0,
+    events: [
+      { t: 2.972, type: 'TOUCHDOWN', p: [-87.0, 303.4, 0.0] },
+      { t: 3.796, type: 'BOUNCE', p: [-99.95, 348.55, 0.0] },
+      { t: 4.065, type: 'BOUNCE', p: [-103.36, 360.45, 0.0] },
+      { t: 4.713, type: 'WALL_HIT', p: [-108.89, 379.77, 0.0] },
+    ],
+    samples: [
+      [0.0, 0.0, 3.0, 0.0],
+      [-7.12, 24.82, 10.03, 0.181],
+      [-13.88, 48.41, 15.96, 0.362],
+      [-20.33, 70.89, 20.84, 0.542],
+      [-26.49, 92.37, 24.71, 0.723],
+      [-32.39, 112.95, 27.61, 0.904],
+      [-38.05, 132.71, 29.57, 1.085],
+      [-43.5, 151.72, 30.63, 1.266],
+      [-48.76, 170.04, 30.8, 1.447],
+      [-53.83, 187.73, 30.12, 1.627],
+      [-58.74, 204.84, 28.6, 1.808],
+      [-63.49, 221.41, 26.26, 1.989],
+      [-68.1, 237.48, 23.11, 2.17],
+      [-72.57, 253.07, 19.19, 2.351],
+      [-76.91, 268.23, 14.5, 2.532],
+      [-81.14, 282.96, 9.06, 2.712],
+      [-85.25, 297.31, 2.89, 2.893],
+      [-87.0, 303.4, 0.0, 2.972],
+      [-88.67, 309.24, 1.15, 3.074],
+      [-91.58, 319.37, 2.37, 3.255],
+      [-94.43, 329.3, 2.57, 3.436],
+      [-97.22, 339.04, 1.77, 3.617],
+      [-99.95, 348.55, 0.0, 3.796],
+      [-99.96, 348.6, 0.0, 3.797],
+      [-102.27, 356.65, 0.25, 3.978],
+      [-103.36, 360.45, 0.0, 4.065],
+      [-104.23, 363.5, 0.0, 4.159],
+      [-105.9, 369.33, 0.0, 4.34],
+      [-107.38, 374.51, 0.0, 4.521],
+      [-108.79, 379.45, 0.0, 4.702],
+      [-108.89, 379.77, 0.0, 4.713],
+      [-107.54, 378.84, 0.0, 4.883],
+      [-106.5, 378.12, 0.0, 5.063],
+      [-105.88, 377.69, 0.0, 5.244],
+      [-105.67, 377.54, 0.0, 5.425],
+    ],
+    fielded: false,
     fielderId: 'LF',
-    fieldingType: 'GROUND_SCOOP',
+    fieldingType: 'UNFIELDED',
     fielderStart: [-122.0, 268.0],
-    interceptPoint: [-75.0, 260.0, 0.0],
+    interceptPoint: [-105.67, 377.54, 0.0],
   },
   {
     id: 'fly_ball_rf',
@@ -640,32 +220,101 @@ export const HIT_PRESETS: HitPreset[] = [
     launchAngle: 32.0,
     exitVelocity: 90.0,
     sprayAngle: 24.0,
-    hangTime: flyBallRfTraj.hangTime,
+    hangTime: 4.62,
     isGrounder: false,
-    landingPos: flyBallRfTraj.landingPos,
-    apexHeight: flyBallRfTraj.apexHeight,
-    distance: flyBallRfTraj.distance,
-    samples: flyBallRfTraj.samples,
+    landingPos: [137.4, 0, -308.6],
+    apexHeight: 75.5,
+    distance: 337.8,
+    backspinRpm: 2236.0,
+    sidespinRpm: 0.0,
+    events: [],
+    samples: [
+      [0.0, 0.0, 3.0, 0.0],
+      [6.85, 15.39, 13.31, 0.154],
+      [13.4, 30.1, 22.71, 0.308],
+      [19.68, 44.2, 31.25, 0.462],
+      [25.71, 57.74, 38.96, 0.616],
+      [31.51, 70.78, 45.87, 0.77],
+      [37.11, 83.35, 52.0, 0.924],
+      [42.52, 95.49, 57.39, 1.078],
+      [47.75, 107.25, 62.03, 1.232],
+      [52.82, 118.64, 65.97, 1.386],
+      [57.75, 129.71, 69.21, 1.54],
+      [62.54, 140.47, 71.77, 1.694],
+      [67.21, 150.96, 73.65, 1.848],
+      [71.76, 161.18, 74.88, 2.002],
+      [76.21, 171.17, 75.47, 2.156],
+      [80.56, 180.93, 75.42, 2.31],
+      [84.81, 190.49, 74.74, 2.464],
+      [88.98, 199.86, 73.45, 2.618],
+      [93.08, 209.05, 71.55, 2.772],
+      [97.09, 218.07, 69.06, 2.926],
+      [101.04, 226.94, 65.98, 3.08],
+      [104.92, 235.65, 62.31, 3.234],
+      [108.74, 244.23, 58.09, 3.388],
+      [112.5, 252.68, 53.3, 3.542],
+      [116.2, 261.0, 47.96, 3.696],
+      [119.86, 269.2, 42.09, 3.85],
+      [123.46, 277.29, 35.69, 4.004],
+      [127.01, 285.27, 28.78, 4.158],
+      [130.52, 293.15, 21.36, 4.312],
+      [133.98, 300.92, 13.45, 4.466],
+      [137.4, 308.6, 5.0, 4.62],
+    ],
     fielded: true,
     fielderId: 'RF',
     fieldingType: 'ROUTINE_FLY_CATCH',
     fielderStart: [122.0, 268.0],
-    interceptPoint: [102.5, 272.0, 4.5],
+    interceptPoint: [137.4, 308.6, 5.0],
   },
   {
     id: 'moonshot_hr',
     name: 'Moonshot Home Run',
     category: 'home_run',
-    description: '424-ft blast over dead center. Tests max elevation and expansive stadium tracking.',
-    launchAngle: 32.0,
-    exitVelocity: 106.0,
+    description: '430-ft blast clearing the 420-ft center-field wall.',
+    launchAngle: 28.0,
+    exitVelocity: 110.0,
     sprayAngle: 0.0,
-    hangTime: moonshotTraj.hangTime,
+    hangTime: 5.003,
     isGrounder: false,
-    landingPos: moonshotTraj.landingPos,
-    apexHeight: moonshotTraj.apexHeight,
-    distance: moonshotTraj.distance,
-    samples: moonshotTraj.samples,
+    landingPos: [0.0, 0, -430.1],
+    apexHeight: 84.3,
+    distance: 430.1,
+    backspinRpm: 2044.0,
+    sidespinRpm: 0.0,
+    events: [
+      { t: 4.834, type: 'OVER_WALL_HR', p: [0.0, 420.0, 9.85] },
+      { t: 5.003, type: 'TOUCHDOWN', p: [0.0, 430.07, 0.0] },
+      { t: 5.003, type: 'REST', p: [0.0, 430.07, 0.0] },
+    ],
+    samples: [
+      [0.0, 0.0, 3.0, 0.0],
+      [0.0, 28.67, 17.87, 0.208],
+      [0.0, 55.49, 30.98, 0.417],
+      [0.0, 80.7, 42.46, 0.625],
+      [0.0, 104.49, 52.4, 0.834],
+      [0.0, 127.03, 60.88, 1.042],
+      [0.0, 148.46, 67.97, 1.251],
+      [0.0, 168.92, 73.73, 1.459],
+      [0.0, 188.49, 78.2, 1.668],
+      [0.0, 207.27, 81.43, 1.876],
+      [0.0, 225.35, 83.45, 2.085],
+      [0.0, 242.79, 84.29, 2.293],
+      [0.0, 259.65, 83.99, 2.501],
+      [0.0, 275.97, 82.56, 2.71],
+      [0.0, 291.82, 80.05, 2.918],
+      [0.0, 307.21, 76.46, 3.127],
+      [0.0, 322.2, 71.82, 3.335],
+      [0.0, 336.8, 66.17, 3.544],
+      [0.0, 351.04, 59.51, 3.752],
+      [0.0, 364.95, 51.87, 3.961],
+      [0.0, 378.55, 43.29, 4.169],
+      [0.0, 391.84, 33.78, 4.378],
+      [0.0, 404.85, 23.38, 4.586],
+      [0.0, 417.59, 12.11, 4.794],
+      [0.0, 420.0, 9.85, 4.834],
+      [0.0, 430.07, 0.0, 5.003],
+    ],
     fielded: false,
     fielderId: null,
     fieldingType: 'HOME_RUN',
@@ -719,6 +368,9 @@ export function buildActiveBattedBallFromPreset(
     fieldingType: preset.fieldingType,
     fielderStart: preset.fielderStart,
     interceptPoint: preset.interceptPoint,
+    events: preset.events ?? undefined,
+    backspinRpm: preset.backspinRpm ?? null,
+    sidespinRpm: preset.sidespinRpm ?? null,
   };
 }
 
@@ -739,6 +391,12 @@ export interface BackendDebugBattedBall {
   chase_speed_fps?: number | null;
   reaction_delay_s?: number | null;
   direction_angle_deg?: number | null;
+  throws?: ThrowTelemetry[] | null;
+  play_end_time_s?: number | null;
+  possession?: PossessionTelemetry | null;
+  events?: TrajectoryEvent[] | null;
+  backspin_rpm?: number | null;
+  sidespin_rpm?: number | null;
 }
 
 /**
@@ -776,6 +434,15 @@ export function buildActiveBattedBallFromBackendTrace(
     chaseSpeedFps: trace.chase_speed_fps,
     reactionDelaySec: trace.reaction_delay_s,
     directionAngleDeg: trace.direction_angle_deg,
+    throws: Array.isArray(trace.throws) ? trace.throws : undefined,
+    playEndTime:
+      typeof trace.play_end_time_s === 'number' && Number.isFinite(trace.play_end_time_s)
+        ? trace.play_end_time_s
+        : undefined,
+    possession: trace.possession ?? null,
+    events: Array.isArray(trace.events) ? trace.events : undefined,
+    backspinRpm: trace.backspin_rpm ?? null,
+    sidespinRpm: trace.sidespin_rpm ?? null,
   };
 }
 

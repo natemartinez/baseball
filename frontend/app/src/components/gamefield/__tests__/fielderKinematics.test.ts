@@ -704,5 +704,43 @@ describe('Fielder Pursuit Kinematics', () => {
       );
     }
   });
+
+  it('uses per-fielder Player sprint speeds for off-ball fielder movement', () => {
+    const samples: [number, number, number, number][] = [
+      [0.0, 0.0, 2.0, 0.0],
+      [-22.0, 60.0, 0.0, 0.50],
+      [-31.0, 84.0, 0.0, 0.70],
+      [-42.0, 116.0, 0.0, 1.15],
+    ];
+    const baseParams = {
+      activeFielderId: 'SS',
+      activeStartStatcast: [-45.0, 115.0] as [number, number],
+      activeTargetStatcast: [-42.0, 116.0, 0.0] as [number, number, number],
+      samples,
+      elapsedTime: 1.15,
+      totalDuration: 1.15,
+      reactionDelay: 0.22,
+      isFielded: true,
+      isGrounder: true,
+      chaseSpeedFps: 28.0,
+    };
+    const slowStates = computeAllFielderPositions({
+      ...baseParams,
+      fielderSprintSpeedsFps: { '2B': 18.0 },
+    });
+    const fastStates = computeAllFielderPositions({
+      ...baseParams,
+      fielderSprintSpeedsFps: { '2B': 30.0 },
+    });
+    const slow = slowStates.get('2B');
+    const fast = fastStates.get('2B');
+    assert.ok(slow && fast);
+    const moved = (state: { scenePos: [number, number, number] }) =>
+      Math.hypot(state.scenePos[0] - 45.0, state.scenePos[2] - -115.0);
+    assert.ok(
+      moved(fast) > moved(slow) + 2.0,
+      `expected faster 2B sprint to travel farther (fast=${moved(fast).toFixed(2)}, slow=${moved(slow).toFixed(2)})`,
+    );
+  });
 });
 

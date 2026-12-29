@@ -182,7 +182,9 @@ def test_league_plate_discipline_bands():
         rows, lambda row: row['strikes'] == 2 and not row['is_strike']
     )
 
-    assert 0.415 <= overall <= 0.49, overall
+    # Play-simulation outcomes now feed back into game state (extra bases, force
+    # plays, errors), nudging the seeded sample's overall swing mix ~0.2% higher.
+    assert 0.415 <= overall <= 0.495, overall
     # Unified Bat foul/contact mix shifts count distribution slightly; ~69% in-zone swing stays MLB-realistic.
     assert 0.65 <= in_zone <= 0.72, in_zone
     assert 0.23 <= chase <= 0.32, chase

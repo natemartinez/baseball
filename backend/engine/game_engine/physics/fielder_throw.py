@@ -6,7 +6,7 @@ aerodynamic throw flight times to base targets (or unassisted bag touches), and
 generates bounded 10-sample 4D space-time trajectories [x, y, z, t].
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,6 +38,22 @@ class ThrowResult:
     offline_distance_ft: float
     is_unassisted: bool
     samples: List[List[float]]  # 10 samples of [x, y, z, t]
+    is_error: bool = False
+    error_type: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class RelayThrowResult:
+    """Resolution of a direct throw or an outfielder -> cutoff -> target relay."""
+
+    target_base: str
+    thrower_id: str
+    cutoff_fielder_id: Optional[str]
+    is_relay: bool
+    segments: Tuple[ThrowResult, ...]
+    ball_arrival_time_s: float
+    is_error: bool = False
+    error_type: Optional[str] = None
 
 
 def calculate_transfer_time(
@@ -82,6 +98,7 @@ def solve_fielder_throw(
     sprint_speed: float = 27.0,
     fielder: Optional[Player] = None,
     intercept: Optional[Any] = None,
+    target_coords: Optional[Tuple[float, float, float]] = None,
 ) -> ThrowResult:
     """
     Calculates physical throw trajectory from intercept location to target base.
@@ -106,7 +123,14 @@ def solve_fielder_throw(
         t_intercept = getattr(intercept, "t_intercept", t_intercept)
         fielding_type = getattr(intercept, "fielding_type", fielding_type)
 
-    target_pos = BASE_COORDINATES.get(target_base.upper(), BASE_COORDINATES["1B"])
+    if target_coords is not None:
+        target_pos = (
+            float(target_coords[0]),
+            float(target_coords[1]),
+            float(target_coords[2]),
+        )
+    else:
+        target_pos = BASE_COORDINATES.get(target_base.upper(), BASE_COORDINATES["1B"])
     target_x, target_y, target_z = target_pos
 
     dist_to_target = math.hypot(target_x - intercept_x, target_y - intercept_y)
@@ -196,3 +220,195 @@ def solve_fielder_throw(
         samples=samples,
     )
 
+
+
+def evaluate_throw_accuracy(
+    throw: ThrowResult,
+    receiver_catch_radius_ft: float = 3.5,
+    rng: Optional[Any] = None,
+    error_probability: float = 0.0,
+) -> ThrowResult:
+    """Flags a throw as an error when accuracy dispersion misses the receiver."""
+    if throw.is_error:
+        return throw
+    error_type: Optional[str] = None
+    radius = max(0.25, float(receiver_catch_radius_ft))
+    if float(throw.offline_distance_ft) > radius:
+        error_type = "THROW_OFFLINE"
+    elif error_probability > 0.0:
+        if rng is not None:
+            if float(rng.random()) < min(1.0, float(error_probability)):
+                error_type = "THROW_ERROR"
+        elif float(error_probability) >= 1.0:
+            error_type = "THROW_ERROR"
+    if error_type is None:
+        return throw
+    return replace(throw, is_error=True, error_type=error_type)
+
+
+def _relay_fielder(defense: Any, intercept_x: float, intercept_y: float, target_pos: Tuple[float, float, float]) -> Optional[Any]:
+    if defense is None:
+        return None
+    fielders = defense.infielders() if hasattr(defense, "infielders") else []
+    candidates = [f for f in fielders if getattr(f, "position_id", "") in ("1B", "2B", "3B", "SS")]
+    if not candidates:
+        candidates = list(fielders)
+    if not candidates:
+        return None
+
+    def _path_score(fielder: Any) -> float:
+        return math.hypot(fielder.x - intercept_x, fielder.y - intercept_y) + math.hypot(
+            target_pos[0] - fielder.x, target_pos[1] - fielder.y
+        )
+
+    return min(candidates, key=_path_score)
+
+
+def solve_relay_throw(
+    fielder_id: str,
+    intercept_x: float,
+    intercept_y: float,
+    intercept_z: float,
+    t_intercept: float,
+    target_base: str,
+    *,
+    defense: Optional[Any] = None,
+    fielder: Optional[Player] = None,
+    relay_threshold_ft: float = 240.0,
+    rng: Optional[Any] = None,
+    receiver_catch_radius_ft: float = 3.5,
+    error_probability: float = 0.0,
+) -> RelayThrowResult:
+    """Solves a direct throw or an outfielder -> cutoff -> target relay."""
+    target_code = str(target_base or "1B").upper()
+    target_pos = BASE_COORDINATES.get(target_code, BASE_COORDINATES["1B"])
+    target_xy = (target_pos[0], target_pos[1])
+    distance = math.hypot(target_pos[0] - intercept_x, target_pos[1] - intercept_y)
+
+    direct = solve_fielder_throw(
+        fielder_id,
+        intercept_x,
+        intercept_y,
+        intercept_z,
+        t_intercept,
+        fielder=fielder,
+        target_base=target_code,
+    )
+    direct_eval = evaluate_throw_accuracy(
+        direct,
+        receiver_catch_radius_ft=receiver_catch_radius_ft,
+        rng=rng,
+        error_probability=error_probability,
+    )
+    cutoff = _relay_fielder(defense, intercept_x, intercept_y, target_pos) if distance > relay_threshold_ft else None
+    if cutoff is None:
+        return RelayThrowResult(
+            target_base=target_code,
+            thrower_id=str(fielder_id).upper(),
+            cutoff_fielder_id=None,
+            is_relay=False,
+            segments=(direct_eval,),
+            ball_arrival_time_s=direct_eval.ball_arrival_time_s,
+            is_error=direct_eval.is_error,
+            error_type=direct_eval.error_type,
+        )
+
+    first = solve_fielder_throw(
+        fielder_id,
+        intercept_x,
+        intercept_y,
+        intercept_z,
+        t_intercept,
+        fielder=fielder,
+        target_base=getattr(cutoff, "position_id", "cutoff"),
+        target_coords=(float(cutoff.x), float(cutoff.y), 5.0),
+    )
+    first_eval = evaluate_throw_accuracy(
+        first,
+        receiver_catch_radius_ft=max(1.0, float(receiver_catch_radius_ft) * 1.7),
+        rng=rng,
+        error_probability=0.0,
+    )
+    second = solve_fielder_throw(
+        getattr(cutoff, "position_id", "cutoff"),
+        float(cutoff.x),
+        float(cutoff.y),
+        5.0,
+        first_eval.ball_arrival_time_s,
+        fielder=getattr(cutoff, "player", None),
+        target_base=target_code,
+    )
+    second_eval = evaluate_throw_accuracy(
+        second,
+        receiver_catch_radius_ft=receiver_catch_radius_ft,
+        rng=rng,
+        error_probability=error_probability,
+    )
+    is_error = first_eval.is_error or second_eval.is_error
+    error_type = first_eval.error_type or second_eval.error_type
+    return RelayThrowResult(
+        target_base=target_code,
+        thrower_id=str(fielder_id).upper(),
+        cutoff_fielder_id=getattr(cutoff, "position_id", None),
+        is_relay=True,
+        segments=(first_eval, second_eval),
+        ball_arrival_time_s=second_eval.ball_arrival_time_s,
+        is_error=is_error,
+        error_type=error_type,
+    )
+
+
+def solve_double_play_pivot(
+    first_throw: ThrowResult,
+    *,
+    defense: Optional[Any] = None,
+    pivot_fielder_id: Optional[str] = None,
+    rng: Optional[Any] = None,
+    receiver_catch_radius_ft: float = 3.5,
+) -> RelayThrowResult:
+    """Computes the 2B pivot transfer and relay throw to first base."""
+    pivot_id = str(pivot_fielder_id or "2B").upper()
+    pivot_state = defense.get_fielder(pivot_id) if defense is not None else None
+    pivot_player = getattr(pivot_state, "player", None)
+    if pivot_state is not None:
+        px = float(pivot_state.x)
+        py = float(pivot_state.y)
+    else:
+        base_xy = BASE_COORDINATES.get(pivot_id, BASE_COORDINATES["2B"])
+        px, py = float(base_xy[0]), float(base_xy[1])
+    if pivot_player is None:
+        from backend.engine.models.player import Player
+
+        pivot_player = Player(
+            name=f"Default {pivot_id}",
+            position=pivot_id,
+            ratings={"speed": 65.0, "fielding": 65.0},
+        )
+
+    second = solve_fielder_throw(
+        pivot_id,
+        px,
+        py,
+        5.0,
+        first_throw.ball_arrival_time_s,
+        fielder=pivot_player,
+        target_base="1B",
+    )
+    second_eval = evaluate_throw_accuracy(
+        second,
+        receiver_catch_radius_ft=receiver_catch_radius_ft,
+        rng=rng,
+        error_probability=0.0,
+    )
+    is_error = first_throw.is_error or second_eval.is_error
+    error_type = first_throw.error_type or second_eval.error_type
+    return RelayThrowResult(
+        target_base="1B",
+        thrower_id=str(first_throw.thrower_id).upper(),
+        cutoff_fielder_id=pivot_id,
+        is_relay=True,
+        segments=(first_throw, second_eval),
+        ball_arrival_time_s=second_eval.ball_arrival_time_s,
+        is_error=is_error,
+        error_type=error_type,
+    )

@@ -9,12 +9,13 @@ outcome. GameEngine remains the only mutable game-state machine.
 
 import random
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple, Union
 
 from .ai_swing import CpuSwingPlanner, sanitize_delivery_for_bat
 from .bat import Bat, SwingInput
 from .batter_info import BatterInstanceManager
 from .contact import derive_fielding_rng, resolve_contact_outcome
+from ..models.baserunner import Baserunner
 
 from ..game_engine.physics.ball_flight import compute_batted_ball_trace
 
@@ -41,6 +42,7 @@ class BatterActivity:
     batter_ratings: Dict[str, Any]
     batted_ball: Optional[Dict[str, Any]] = None
     swing_decision: Optional[Dict[str, Any]] = None
+    batter_runner: Optional[Baserunner] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -76,6 +78,10 @@ class BattingEngine:
         batter: Any,
         delivery: Dict[str, Any],
         rng: Optional[random.Random] = None,
+        base_runners: Optional[Mapping[str, Any]] = None,
+        batting_team: Optional[str] = None,
+        inning: int = 1,
+        score_diff: int = 0,
     ):
         if isinstance(batter, dict):
             try:
@@ -89,6 +95,10 @@ class BattingEngine:
         self.rng = rng or random
         self._rng_source = self.rng
         self._fielding_rng = derive_fielding_rng(self.rng)
+        self.base_runners = dict(base_runners or {})
+        self.batting_team = batting_team
+        self.inning = int(inning or 1)
+        self.score_diff = int(score_diff or 0)
 
     def resolve(
         self,
@@ -105,6 +115,10 @@ class BattingEngine:
         contact: Optional[Dict[str, Any]] = None,
         swing_input: Optional[Union[SwingInput, Dict[str, Any]]] = None,
         defense: Optional[Any] = None,
+        base_runners: Optional[Mapping[str, Any]] = None,
+        batting_team: Optional[str] = None,
+        inning: Optional[int] = None,
+        score_diff: Optional[int] = None,
     ) -> BatterActivity:
         """Resolves the batter's activity for the pitch in flight."""
         ratings = BatterInstanceManager.get_adjusted_ratings(
@@ -115,6 +129,12 @@ class BattingEngine:
         )
         zone_category = str(self.delivery.get('realized_zone_cat', 'SHADOW')).upper()
         is_strike = bool(self.delivery.get('is_strike', False))
+        effective_base_runners = (
+            base_runners if base_runners is not None else self.base_runners
+        )
+        effective_batting_team = batting_team if batting_team is not None else self.batting_team
+        effective_inning = int(inning if inning is not None else self.inning)
+        effective_score_diff = int(score_diff if score_diff is not None else self.score_diff)
 
         # Player-controlled contact: a precomputed contact report bypasses the AI
         # swing/contact RNG entirely and derives the outcome from landing point.
@@ -126,6 +146,12 @@ class BattingEngine:
                 zone_category=zone_category,
                 is_strike=is_strike,
                 defense=defense,
+                runners=runners,
+                outs=outs,
+                base_runners=effective_base_runners,
+                batting_team=effective_batting_team,
+                inning=effective_inning,
+                score_diff=effective_score_diff,
             )
 
         # Explicit swing_input (e.g., player-controlled bat aim/timing):
@@ -155,6 +181,12 @@ class BattingEngine:
                 swing_probability=1.0,
                 swing_decision=getattr(reaction, 'decision_factors', None),
                 defense=defense,
+                runners=runners,
+                outs=outs,
+                base_runners=effective_base_runners,
+                batting_team=effective_batting_team,
+                inning=effective_inning,
+                score_diff=effective_score_diff,
             )
 
         if reaction is None:
@@ -227,6 +259,12 @@ class BattingEngine:
             swing_probability=swing_probability,
             swing_decision=getattr(reaction, 'decision_factors', None),
             defense=defense,
+            runners=runners,
+            outs=outs,
+            base_runners=effective_base_runners,
+            batting_team=effective_batting_team,
+            inning=effective_inning,
+            score_diff=effective_score_diff,
         )
 
     def _swinging_strike_activity(
@@ -260,6 +298,15 @@ class BattingEngine:
             swing_decision=swing_decision,
         )
 
+    def _snapshot_batter_runner(
+        self,
+        ratings: Any,
+        batting_team: Optional[str] = None,
+    ) -> Baserunner:
+        speed = float(getattr(ratings, 'speed', 75.0) or 75.0)
+        team = batting_team if batting_team is not None else getattr(self.batter, 'team', None)
+        return Baserunner.from_player(self.batter, team=team, speed=speed)
+
     def _resolve_bat_swing(
         self,
         swing_input: SwingInput,
@@ -272,6 +319,12 @@ class BattingEngine:
         swing_probability: float,
         swing_decision: Optional[Dict[str, Any]] = None,
         defense: Optional[Any] = None,
+        runners: Optional[Tuple[bool, bool, bool]] = None,
+        outs: Optional[int] = None,
+        base_runners: Optional[Mapping[str, Any]] = None,
+        batting_team: Optional[str] = None,
+        inning: int = 1,
+        score_diff: int = 0,
     ) -> BatterActivity:
         bat = Bat.from_ratings(ratings)
         clean_delivery = sanitize_delivery_for_bat(self.delivery)
@@ -291,14 +344,21 @@ class BattingEngine:
                 swing_decision=swing_decision,
             )
 
+        batter_runner = self._snapshot_batter_runner(ratings, batting_team)
         fielding_rng = self._fielding_rng if self.rng is self._rng_source else derive_fielding_rng(self.rng)
         outcome = resolve_contact_outcome(
             bat_result.exit_velocity_mph,
             bat_result.launch_angle_deg,
             bat_result.spray_angle_deg,
-            batter_speed=float(getattr(ratings, 'speed', 75.0) or 75.0),
+            batter_speed=batter_runner.speed,
             defense=defense,
             rng=fielding_rng,
+            runners=runners,
+            outs=outs,
+            batter_runner=batter_runner,
+            base_runners=base_runners,
+            backspin_rpm=bat_result.backspin_rpm,
+            sidespin_rpm=bat_result.sidespin_rpm,
         )
         if outcome is None:
             return self._swinging_strike_activity(
@@ -335,6 +395,7 @@ class BattingEngine:
             batter_ratings=ratings.to_dict(),
             batted_ball=batted_ball,
             swing_decision=swing_decision,
+            batter_runner=batter_runner,
         )
 
     def _resolve_contact_report(
@@ -346,6 +407,12 @@ class BattingEngine:
         zone_category: str,
         is_strike: bool,
         defense: Optional[Any] = None,
+        runners: Optional[Tuple[bool, bool, bool]] = None,
+        outs: Optional[int] = None,
+        base_runners: Optional[Mapping[str, Any]] = None,
+        batting_team: Optional[str] = None,
+        inning: int = 1,
+        score_diff: int = 0,
     ) -> BatterActivity:
         """Builds a player-contact activity from a contact report."""
         base = {
@@ -371,14 +438,21 @@ class BattingEngine:
                 batted_ball=None,
             )
 
+        batter_runner = self._snapshot_batter_runner(ratings, batting_team)
         fielding_rng = self._fielding_rng if self.rng is self._rng_source else derive_fielding_rng(self.rng)
         outcome = resolve_contact_outcome(
             contact.get('exit_velocity_mph'),
             contact.get('launch_angle_deg'),
             contact.get('spray_angle_deg'),
-            batter_speed=float(getattr(ratings, 'speed', 75.0) or 75.0),
+            batter_speed=batter_runner.speed,
             defense=defense,
             rng=fielding_rng,
+            runners=runners,
+            outs=outs,
+            batter_runner=batter_runner,
+            base_runners=base_runners,
+            backspin_rpm=contact.get('backspin_rpm'),
+            sidespin_rpm=contact.get('sidespin_rpm'),
         )
         if outcome is None:
             return BatterActivity(
@@ -405,4 +479,5 @@ class BattingEngine:
             spray_angle_deg=outcome['spray_angle_deg'],
             contact_quality=outcome['contact_quality'],
             batted_ball=outcome['batted_ball'],
+            batter_runner=batter_runner,
         )

@@ -1,7 +1,7 @@
 """
 Batter Statistics Tracking.
 
-Tracks in-game per-batter box score stats: at_bats, hits, rbis, home_runs.
+Tracks in-game per-batter box score stats: at_bats, hits, rbis, home_runs, runs, GIDP.
 """
 
 from typing import Any, Dict, Optional
@@ -30,9 +30,20 @@ class BatterStatsTracker:
     def get_line(self, batter: Any) -> Dict[str, int]:
         """Returns or creates the mutable in-game batting line for a batter."""
         key = self.stats_key(batter)
-        return self._stats.setdefault(
-            key, {'at_bats': 0, 'hits': 0, 'rbis': 0, 'home_runs': 0}
+        line = self._stats.setdefault(
+            key,
+            {
+                'at_bats': 0,
+                'hits': 0,
+                'rbis': 0,
+                'home_runs': 0,
+                'runs': 0,
+                'grounded_into_double_play': 0,
+            },
         )
+        line.setdefault('runs', 0)
+        line.setdefault('grounded_into_double_play', 0)
+        return line
 
     def all_stats(self) -> Dict[str, Dict[str, int]]:
         """Returns internal stats dictionary."""
