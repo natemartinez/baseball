@@ -30,6 +30,41 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+_BAD_CONTACT_CONFIG: Dict[str, Any] = {
+    "foul_cutoff": 0.38,
+    "topped_grounder_cutoff": 0.64,
+    "handle_ld_cutoff": 0.88,
+    "foul": {"dy_min": 0.01, "dy_max": 0.06, "timing_ms": -52.0, "charge_base": 0.15, "charge_pwr": 0.25, "charge_min": 0.12, "charge_max": 0.50},
+    "topped_grounder": {
+        "dx_neg_min": 0.08, "dx_neg_max": 0.28,
+        "dx_pos_min": 0.08, "dx_pos_max": 0.32,
+        "dy_min": -0.010, "dy_max": 0.010,
+        "timings_ms": (-10.0, 48.0, 52.0, 56.0, 60.0),
+        "charge_base": 0.62, "charge_pwr": 0.28, "charge_min": 0.60, "charge_max": 0.90,
+    },
+    "handle_ld": {
+        "dx_min": 0.16, "dx_max": 0.32,
+        "dy_min": -0.056, "dy_max": -0.036,
+        "timings_ms": (-10.0, 48.0, 52.0, 56.0, 60.0),
+        "charge_base": 0.45, "charge_pwr": 0.30, "charge_min": 0.45, "charge_max": 0.78,
+    },
+    "popup": {
+        "steep_prob": 0.35,
+        "steep_dx_min": 0.05, "steep_dx_max": 0.25,
+        "steep_dy_min": 0.16, "steep_dy_max": 0.20,
+        "steep_timings_ms": (-10.0, 5.0, 20.0, 35.0, 48.0),
+        "shallow_dx_min": 0.42, "shallow_dx_max": 0.55,
+        "shallow_dy_min": 0.11, "shallow_dy_max": 0.13,
+        "shallow_timings_ms": (-10.0, 48.0, 52.0, 56.0, 60.0),
+        "charge_base": 0.10, "charge_pwr": 0.28, "charge_min": 0.10, "charge_max": 0.40,
+    },
+    "drive_max_la_deg": 22.0,
+    "popup_min_la_deg": 58.0,
+    "retry_dy_drive": 0.008,
+    "retry_dy_popup": -0.015,
+}
+
+
 class CpuSwingPlanner:
     """Plans a `SwingInput` for an AI batter from calibrated tier probabilities."""
 
@@ -273,42 +308,43 @@ class CpuSwingPlanner:
         actual_zone_name: str,
         pitcher_hand: str,
     ) -> SwingInput:
+        cfg = _BAD_CONTACT_CONFIG
         power_u = _clamp(self.ratings.power, 0.0, 100.0) / 100.0
         side_sign = 1.0 if self.bat.spec.batter_side == "R" else -1.0
         mode_roll = self.rng.random()
-        is_foul_mode = mode_roll < 0.38
+        is_foul_mode = mode_roll < cfg["foul_cutoff"]
         if is_foul_mode:
-            # Late/early follow-through foul-off (abs(spray) > 45 deg -> FOUL).
+            b = cfg["foul"]
             dx = 0.0
-            dy = self.rng.uniform(0.01, 0.06)
-            timing_ms = -52.0
-            bad_charge = _clamp(0.15 + 0.25 * power_u, 0.12, 0.50)
-        elif mode_roll < 0.66:
-            # Topped grounder: committed swing that tops the ball (dy > 0) across infield lanes.
+            dy = self.rng.uniform(b["dy_min"], b["dy_max"])
+            timing_ms = b["timing_ms"]
+            bad_charge = _clamp(b["charge_base"] + b["charge_pwr"] * power_u, b["charge_min"], b["charge_max"])
+        elif mode_roll < cfg["topped_grounder_cutoff"]:
+            b = cfg["topped_grounder"]
             if self.rng.random() < 0.5:
-                dx = -side_sign * self.rng.uniform(0.08, 0.28)
+                dx = -side_sign * self.rng.uniform(b["dx_neg_min"], b["dx_neg_max"])
             else:
-                dx = side_sign * self.rng.uniform(0.08, 0.32)
-            dy = self.rng.uniform(0.025, 0.055)
-            timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
-            bad_charge = _clamp(0.58 + 0.30 * power_u, 0.56, 0.89)
-        elif mode_roll < 0.80:
-            # Handle line-drive contact for singles and outfield hits (below HR launch band).
-            dx = side_sign * self.rng.uniform(0.65, 0.78)
-            dy = self.rng.uniform(-0.048, -0.034)
-            timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
-            bad_charge = _clamp(0.10 + 0.30 * power_u, 0.10, 0.45)
+                dx = side_sign * self.rng.uniform(b["dx_pos_min"], b["dx_pos_max"])
+            dy = self.rng.uniform(b["dy_min"], b["dy_max"])
+            timing_ms = self.rng.choice(b["timings_ms"])
+            bad_charge = _clamp(b["charge_base"] + b["charge_pwr"] * power_u, b["charge_min"], b["charge_max"])
+        elif mode_roll < cfg["handle_ld_cutoff"]:
+            b = cfg["handle_ld"]
+            dx = side_sign * self.rng.uniform(b["dx_min"], b["dx_max"])
+            dy = self.rng.uniform(b["dy_min"], b["dy_max"])
+            timing_ms = self.rng.choice(b["timings_ms"])
+            bad_charge = _clamp(b["charge_base"] + b["charge_pwr"] * power_u, b["charge_min"], b["charge_max"])
         else:
-            # Under-it popup: mix steep catcher/infield pop-ups with shallow bloopers.
-            if self.rng.random() < 0.35:
-                dx = -side_sign * self.rng.uniform(0.05, 0.25)
-                dy = -self.rng.uniform(0.16, 0.20)
-                timing_ms = self.rng.choice((-10.0, 5.0, 20.0, 35.0, 48.0))
+            b = cfg["popup"]
+            if self.rng.random() < b["steep_prob"]:
+                dx = -side_sign * self.rng.uniform(b["steep_dx_min"], b["steep_dx_max"])
+                dy = -self.rng.uniform(b["steep_dy_min"], b["steep_dy_max"])
+                timing_ms = self.rng.choice(b["steep_timings_ms"])
             else:
-                dx = -side_sign * self.rng.uniform(0.42, 0.55)
-                dy = -self.rng.uniform(0.11, 0.13)
-                timing_ms = self.rng.choice((-10.0, 48.0, 52.0, 56.0, 60.0))
-            bad_charge = _clamp(0.10 + 0.28 * power_u, 0.10, 0.40)
+                dx = -side_sign * self.rng.uniform(b["shallow_dx_min"], b["shallow_dx_max"])
+                dy = -self.rng.uniform(b["shallow_dy_min"], b["shallow_dy_max"])
+                timing_ms = self.rng.choice(b["shallow_timings_ms"])
+            bad_charge = _clamp(b["charge_base"] + b["charge_pwr"] * power_u, b["charge_min"], b["charge_max"])
 
         fallback_swing: Optional[SwingInput] = None
         for idx in range(10):
@@ -331,18 +367,17 @@ class CpuSwingPlanner:
                 if not is_foul_mode and (
                     result.contact_tier == "BARREL"
                     or (
-                        mode_roll < 0.80
+                        mode_roll < cfg["handle_ld_cutoff"]
                         and result.launch_angle_deg is not None
-                        and result.launch_angle_deg >= 16.5
+                        and result.launch_angle_deg >= cfg["drive_max_la_deg"]
                     )
                     or (
-                        mode_roll >= 0.80
+                        mode_roll >= cfg["handle_ld_cutoff"]
                         and result.launch_angle_deg is not None
-                        and result.launch_angle_deg < 58.0
+                        and result.launch_angle_deg < cfg["popup_min_la_deg"]
                     )
                 ):
-                    # Nudge vertical aim so bad contact stays out of the HR band.
-                    dy += 0.012 if mode_roll < 0.80 else -0.015
+                    dy += cfg["retry_dy_drive"] if mode_roll < cfg["handle_ld_cutoff"] else cfg["retry_dy_popup"]
                     continue
                 return swing
             if is_foul_mode:

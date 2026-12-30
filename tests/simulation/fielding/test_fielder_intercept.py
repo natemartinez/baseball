@@ -913,4 +913,15 @@ def test_priority_rank_orders_tiers_and_hierarchy():
     assert _priority_rank(f_2b, 50.0, 165.0, 0.0, 172.4, is_ground_ball=True, margin_ft=25.0)[1] == 2
 
 
+def test_slowed_infield_grounder_recovered_by_infielder_not_outfielder():
+    defense = ActiveDefense.default()
+    motion = solve_continuous_ball_flight(45.0, -13.0, 9.8)
+    res = solve_defense_intercept(motion, spray_deg=9.8, defense=defense)
+    assert res.fielded is True
+    assert res.fielder_id in ("P", "1B", "2B", "3B", "SS"), (
+        f"Expected infielder to recover slowed infield grounder, got {res.fielder_id} at "
+        f"({res.intercept_x:.1f}, {res.intercept_y:.1f})"
+    )
+
+
 

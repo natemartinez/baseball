@@ -25,6 +25,9 @@ from backend.engine.game_engine.physics.ball_flight import (
 
 
 TAU_ACCEL_S = 0.60
+INFIELD_RECOVERY_MAX_DIST_FT = 145.0
+INFIELD_RECOVERY_MAX_SPEED_FPS = 45.0
+PITCHER_RECOVERY_MAX_DIST_FT = 72.0
 
 
 def compute_directional_modifiers(
@@ -686,10 +689,13 @@ def solve_defense_intercept(
         if isinstance(traj, BattedBallTrajectory):
             vx_t, vy_t, _ = traj.velocity_at_t(t)
             ball_speed_xy = math.hypot(vx_t, vy_t)
-        if not is_ground_ball and s <= 145.0:
+        if s <= INFIELD_RECOVERY_MAX_DIST_FT and (
+            not is_ground_ball or ball_speed_xy <= INFIELD_RECOVERY_MAX_SPEED_FPS
+        ):
             eligible_infield = [
                 f for f in defense.infielders()
-                if f.position_id in ("P", "1B", "2B", "3B", "SS")
+                if f.position_id in ("1B", "2B", "3B", "SS")
+                or (f.position_id == "P" and s <= PITCHER_RECOVERY_MAX_DIST_FT)
             ]
             eligible_fielders = eligible_infield + eligible_out
         else:
