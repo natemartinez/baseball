@@ -182,9 +182,9 @@ def test_league_plate_discipline_bands():
         rows, lambda row: row['strikes'] == 2 and not row['is_strike']
     )
 
-    # Play-simulation outcomes now feed back into game state (extra bases, force
-    # plays, errors), nudging the seeded sample's overall swing mix ~0.2% higher.
-    assert 0.415 <= overall <= 0.495, overall
+    # Consecutive-strike, same-location, and heart boosts intentionally raise
+    # overall swing rate slightly above 50% while keeping chase ~30% and Z-swing ~70%.
+    assert 0.45 <= overall <= 0.54, overall
     # Unified Bat foul/contact mix shifts count distribution slightly; ~69% in-zone swing stays MLB-realistic.
     assert 0.65 <= in_zone <= 0.72, in_zone
     assert 0.23 <= chase <= 0.32, chase
@@ -457,3 +457,49 @@ def test_config_contains_every_zone_class_and_approach_mode():
         assert zone_class in MODEL_CONFIG['three_ball_no_strike']
     for mode in ('AUTO', 'AGGRESSIVE', 'PATIENT', 'CONTACT'):
         assert mode in MODEL_CONFIG['approach']
+
+
+def test_first_pitch_heart_and_low_vision_strike_discipline():
+    avg = BatterStrategy(_ratings(vision=55.0))
+    low = BatterStrategy(_ratings(vision=40.0))
+    high = BatterStrategy(_ratings(vision=95.0))
+
+    # 0-0 heart strikes should be attacked aggressively while 0-0 chase stays low
+    heart_00 = _probability(avg, (0, 0), 'heart', 'Fastball')
+    chase_00 = _probability(avg, (0, 0), 'chase', 'Breaking')
+    assert heart_00 >= 0.58, heart_00
+    assert chase_00 <= 0.18, chase_00
+
+    # Low-vision batters should chase more balls, not become more passive on heart strikes
+    low_heart = _probability(low, (1, 1), 'heart', 'Fastball')
+    high_heart = _probability(high, (1, 1), 'heart', 'Fastball')
+    assert low_heart >= high_heart - 0.01, (low_heart, high_heart)
+    low_chase = _probability(low, (1, 1), 'chase', 'Breaking')
+    high_chase = _probability(high, (1, 1), 'chase', 'Breaking')
+    assert low_chase - high_chase >= 0.08, (low_chase, high_chase)
+
+
+def test_consecutive_strikes_and_same_location_boost_heart_strongest():
+    model = BatterStrategy(_ratings(vision=60.0))
+    strike_shadow = {'pitch_category': 'Fastball', 'zone_name': 'lower-away', 'is_strike': True, 'result': 'CALLED_STRIKE'}
+    strike_heart = {'pitch_category': 'Fastball', 'zone_name': 'heart', 'is_strike': True, 'result': 'CALLED_STRIKE'}
+
+    base_shadow = _probability(model, (1, 1), 'shadow_strike', 'Fastball')
+    streak_shadow = _probability(
+        model, (1, 1), 'shadow_strike', 'Fastball',
+        pitch_sequence=[strike_shadow, strike_shadow],
+    )
+    assert streak_shadow > base_shadow + 0.05
+
+    base_heart = _probability(model, (1, 1), 'heart', 'Fastball')
+    streak_heart_other_loc = _probability(
+        model, (1, 1), 'heart', 'Fastball',
+        pitch_sequence=[strike_shadow, strike_shadow],
+    )
+    streak_heart_same_loc = _probability(
+        model, (1, 1), 'heart', 'Fastball',
+        pitch_sequence=[strike_heart, strike_heart],
+    )
+    assert streak_heart_other_loc > base_heart
+    assert streak_heart_same_loc > streak_heart_other_loc
+    assert (streak_heart_same_loc - base_heart) >= 0.08

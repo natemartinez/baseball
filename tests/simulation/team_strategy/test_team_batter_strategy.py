@@ -176,3 +176,35 @@ def test_invalid_override_batter_approach_falls_back_without_rng_drift():
     assert actual.swing_probability == expected.swing_probability
     assert actual.decision == expected.decision
     assert c_invalid.rng.getstate() == c_valid.rng.getstate()
+
+
+def test_patient_team_strategy_targets_out_of_zone_without_suppressing_heart():
+    nyy = TeamStrategyProfile(
+        team_abbr="NYY",
+        team_name="New York Yankees",
+        philosophy_label="Plate Discipline",
+        analytics=TeamAnalyticsProfile(plate_patience_logit=-0.25),
+    )
+    heart_fb = {
+        "realized_zone_cat": "HEART",
+        "is_strike": True,
+        "nominal_zone": "heart",
+        "pitch_category": "Fastball",
+        "velocity_mph": 94.0,
+    }
+    chase_sl = {
+        "realized_zone_cat": "CHASE",
+        "is_strike": False,
+        "nominal_zone": "chase-away",
+        "pitch_category": "Breaking",
+        "velocity_mph": 85.0,
+    }
+    b = BatterStrategy({"vision": 60.0, "power": 70.0}, rng=random.Random(7))
+
+    neutral_heart = b.evaluate_swing(heart_fb, balls=1, strikes=1)
+    nyy_heart = b.evaluate_swing(heart_fb, balls=1, strikes=1, team_strategy=nyy)
+    neutral_chase = b.evaluate_swing(chase_sl, balls=1, strikes=1)
+    nyy_chase = b.evaluate_swing(chase_sl, balls=1, strikes=1, team_strategy=nyy)
+
+    assert nyy_heart.probability == neutral_heart.probability
+    assert neutral_chase.probability - nyy_chase.probability >= 0.04

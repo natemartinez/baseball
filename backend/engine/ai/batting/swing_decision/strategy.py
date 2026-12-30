@@ -64,16 +64,25 @@ def _compute_team_flow_logit(
     team_strategy: Optional[Any],
     flow_state: Optional[Any],
     score_diff: int = 0,
+    *,
+    zone_class: str = 'shadow_ball',
+    config: Optional[Dict[str, Any]] = None,
 ) -> Optional[float]:
     """Computes clamped team-strategy and game-flow swing logit offset, or None if inactive."""
     if team_strategy is None and flow_state is None:
         return None
 
+    team_flow_cfg = (config or MODEL_CONFIG)['team_flow']
+    patience_weights = team_flow_cfg['patience_zone_weight']
+
     logit_delta = 0.0
     if team_strategy is not None:
         analytics = getattr(team_strategy, 'analytics', None)
         if analytics is not None:
-            logit_delta += _number(getattr(analytics, 'plate_patience_logit', 0.0), 0.0)
+            patience = _number(getattr(analytics, 'plate_patience_logit', 0.0), 0.0)
+            if patience < 0.0:
+                patience *= float(patience_weights.get(zone_class, 1.0))
+            logit_delta += patience
 
     if flow_state is not None:
         from backend.engine.game_engine.game_logic.game_flow import FLOW_TRIGGER_EFFECTS
@@ -96,10 +105,226 @@ def _compute_team_flow_logit(
             else 1.0
         )
         is_late_close = bool(getattr(flow_state, 'is_late_close', False)) if flow_state is not None else False
-        nudge_base = 0.10 if is_late_close else 0.05
+        nudge_base = float(
+            team_flow_cfg['behind_nudge_late_close']
+            if is_late_close
+            else team_flow_cfg['behind_nudge_default']
+        )
         logit_delta += nudge_base * aggression_when_behind
 
-    return _clamp(logit_delta, -0.8, 0.8)
+    return _clamp(logit_delta, float(team_flow_cfg['clamp_min']), float(team_flow_cfg['clamp_max']))
+
+
+def _z_score(value: float, cfg: Dict[str, Any]) -> float:
+    return _clamp(
+        (value - float(cfg['center'])) / float(cfg['scale']),
+        -float(cfg['clamp']),
+        float(cfg['clamp']),
+    )
+
+
+def _directional(entry: Dict[str, Any], strike: bool) -> float:
+    return float(entry['strike'] if strike else entry['ball'])
+
+
+def _count_and_two_strike_factors(
+    count_key: str,
+    strikes: int,
+    zone_class: str,
+    base_logit: float,
+    config: Dict[str, Any],
+) -> Tuple[float, float]:
+    if count_key == '3-0':
+        count_factor = float(config['three_ball_no_strike'][zone_class]) - base_logit
+    elif count_key == '0-0' and 'first_pitch' in config:
+        count_factor = float(config['first_pitch'][zone_class]) - base_logit
+    elif strikes == 2:
+        count_factor = float(config['two_strike']['general'])
+    else:
+        count_factor = float(config['count_logit'].get(count_key, 0.0))
+
+    two_strike_factor = 0.0
+    if strikes == 2:
+        if zone_class in ('heart', 'shadow_strike'):
+            two_strike_factor = float(config['two_strike']['in_zone'])
+        elif zone_class == 'shadow_ball':
+            two_strike_factor = float(config['two_strike']['shadow_ball'])
+        elif zone_class == 'chase':
+            two_strike_factor = float(config['two_strike']['chase'])
+        else:
+            two_strike_factor = float(config['two_strike']['waste'])
+
+    return count_factor, two_strike_factor
+
+
+def _discipline_factor(vision: Any, strike: bool, config: Dict[str, Any]) -> float:
+    discipline_cfg = config['discipline']
+    z = _z_score(_number(vision, float(discipline_cfg['center'])), discipline_cfg)
+    return _directional(discipline_cfg, strike) * z
+
+
+def _hot_cold_factor(
+    hot_zones: Dict[str, float],
+    zone_name: str,
+    strike: bool,
+    config: Dict[str, Any],
+) -> float:
+    hot_cold_cfg = config['hot_cold']
+    slugging = _number(hot_zones.get(zone_name, hot_cold_cfg['center']), float(hot_cold_cfg['center']))
+    return _directional(hot_cold_cfg, strike) * _z_score(slugging, hot_cold_cfg)
+
+
+def _pitch_factors(
+    info: Dict[str, Any],
+    strikes: int,
+    pitcher_ratings: Optional[Dict[str, Any]],
+    config: Dict[str, Any],
+) -> Dict[str, float]:
+    strike = info['is_strike']
+    category = info['pitch_category']
+    pitch_type_cfg = config['pitch_type'].get(category, config['pitch_type']['Fastball'])
+    pitch_type_factor = _directional(pitch_type_cfg, strike)
+    if strikes == 2 and not strike:
+        pitch_type_factor += float(pitch_type_cfg['two_strike_ball'])
+
+    velocity_cfg = config['velocity']
+    velocity_factor = _directional(velocity_cfg, strike) * _z_score(info['velocity'], velocity_cfg)
+
+    movement_cfg = config['movement']
+    movement = info['horizontal_break'] + info['vertical_break']
+    movement_factor = _directional(movement_cfg, strike) * _z_score(movement, movement_cfg)
+
+    pitcher_stuff_factor = 0.0
+    if not strike and category in ('Breaking', 'OffSpeed'):
+        ratings_source = pitcher_ratings or info['pitcher_ratings'] or {}
+        stuff_cfg = config['pitcher_stuff']
+        effective_break = _number(ratings_source.get('effective_break'), float(stuff_cfg['center']))
+        pitcher_stuff_factor = float(stuff_cfg['ball']) * _z_score(effective_break, stuff_cfg)
+
+    return {
+        'pitch_type': pitch_type_factor,
+        'velocity': velocity_factor,
+        'movement': movement_factor,
+        'pitcher_stuff': pitcher_stuff_factor,
+    }
+
+
+def _sequence_factor(
+    sequence: Sequence[Dict[str, Any]],
+    category: str,
+    zone_name: str,
+    zone_class: str,
+    strike: bool,
+    config: Dict[str, Any],
+) -> float:
+    sequence_cfg = config['sequence']
+    if not sequence:
+        return 0.0
+
+    factor = 0.0
+    last = sequence[-1] or {}
+    last_category = str(last.get('pitch_category') or last.get('pitchCategory') or 'Fastball')
+    if last_category == category:
+        factor += _directional(sequence_cfg['same_type'], strike)
+
+    prior_breaking = sum(
+        1
+        for pitch in sequence
+        if str(pitch.get('pitch_category') or pitch.get('pitchCategory')) == 'Breaking'
+    )
+    if category in ('Breaking', 'OffSpeed') and prior_breaking:
+        entry = sequence_cfg['prior_breaking']
+        factor += min(prior_breaking, int(entry['max_count'])) * _directional(entry, strike)
+
+    consecutive = 0
+    for pitch in reversed(sequence):
+        pitch_category = str(pitch.get('pitch_category') or pitch.get('pitchCategory') or 'Fastball')
+        if pitch_category != category:
+            break
+        consecutive += 1
+    if consecutive >= 2:
+        factor += _directional(sequence_cfg['consecutive_same_type'], strike)
+
+    cs_cfg = sequence_cfg.get('consecutive_strikes')
+    if cs_cfg:
+        strike_streak = 0
+        for pitch in reversed(sequence):
+            if pitch.get('is_strike') is True:
+                strike_streak += 1
+            else:
+                break
+        min_count = int(cs_cfg['min_count'])
+        if strike_streak >= min_count:
+            steps = min(strike_streak, int(cs_cfg['max_count'])) - min_count + 1
+            factor += steps * _directional(cs_cfg, strike)
+            if zone_class == 'heart' and strike:
+                factor += steps * float(cs_cfg['heart_bonus'])
+
+    sl_cfg = sequence_cfg.get('same_location')
+    if sl_cfg and zone_name:
+        normalized_zone = str(zone_name).strip().lower()
+        same_loc_streak = 0
+        for pitch in reversed(sequence):
+            prior_zone = pitch.get('zone_name') or pitch.get('target_zone')
+            if prior_zone and str(prior_zone).strip().lower() == normalized_zone:
+                same_loc_streak += 1
+            else:
+                break
+        if same_loc_streak >= 1:
+            loc_boost = _directional(sl_cfg, strike)
+            if zone_class == 'heart' and strike:
+                loc_boost += float(sl_cfg['heart_bonus'])
+            if same_loc_streak >= 2:
+                loc_boost *= float(sl_cfg['repeat_multiplier'])
+            factor += loc_boost
+
+    last_result = str(last.get('result') or '').upper()
+    result_entry = sequence_cfg['last_result'].get(last_result)
+    if result_entry:
+        factor += _directional(result_entry, strike)
+
+    return _clamp(factor, -float(sequence_cfg['max_abs']), float(sequence_cfg['max_abs']))
+
+
+def _situation_factor(
+    runners: Sequence[bool],
+    outs: int,
+    score_diff: int,
+    inning: int,
+    strike: bool,
+    config: Dict[str, Any],
+) -> float:
+    situation_cfg = config['situation']
+    factor = 0.0
+    runner_list = list(runners or ())
+    runner_on_third = bool(runner_list[2]) if len(runner_list) > 2 else False
+    if runner_on_third and outs < 2:
+        factor += _directional(situation_cfg['runner_on_third_lt2'], strike)
+    if int(outs) == 2:
+        factor += _directional(situation_cfg['two_outs'], strike)
+    diff = abs(int(score_diff or 0))
+    if diff <= 2 and int(inning) >= 7:
+        factor += _directional(situation_cfg['close_late'], strike)
+    if diff >= 5:
+        factor += _directional(situation_cfg['blowout'], strike)
+    return _clamp(factor, -float(situation_cfg['max_abs']), float(situation_cfg['max_abs']))
+
+
+def _approach_factor(
+    approach_mode: str,
+    manager_override: Optional[Any],
+    zone_class: str,
+    strike: bool,
+    config: Dict[str, Any],
+) -> float:
+    approach_cfg = config['approach']
+    effective_approach = _extract_override_approach(manager_override) or approach_mode
+    mode = str(effective_approach or 'AUTO').upper()
+    entry = approach_cfg.get(mode, approach_cfg['AUTO'])
+    factor = float(entry['overall']) + _directional(entry, strike)
+    if zone_class == 'waste':
+        factor += float(entry['waste'])
+    return _clamp(factor, -float(approach_cfg['max_abs']), float(approach_cfg['max_abs']))
 
 
 @dataclass(frozen=True)
@@ -147,6 +372,7 @@ class BatterStrategy:
 
     @staticmethod
     def _zone_class(zone_category: str, is_strike: bool) -> str:
+        # strings are shared data in 5 other places
         category = str(zone_category or 'SHADOW').upper()
         if category == 'HEART':
             return 'heart'
@@ -231,197 +457,25 @@ class BatterStrategy:
 
         config = MODEL_CONFIG
         base_logit = float(config['zone_logit'][zone_class])
-        factors: Dict[str, float] = {}
-
-        if count_key == '3-0':
-            count_factor = float(
-                config['three_ball_no_strike'][zone_class]
-            ) - base_logit
-        elif strikes == 2:
-            count_factor = float(config['two_strike']['general'])
-        else:
-            count_factor = float(config['count_logit'].get(count_key, 0.0))
-        factors['count'] = count_factor
-
-        two_strike_factor = 0.0
-        if strikes == 2:
-            if zone_class in ('heart', 'shadow_strike'):
-                two_strike_factor = float(config['two_strike']['in_zone'])
-            elif zone_class == 'shadow_ball':
-                two_strike_factor = float(config['two_strike']['shadow_ball'])
-            elif zone_class == 'chase':
-                two_strike_factor = float(config['two_strike']['chase'])
-            else:
-                two_strike_factor = float(config['two_strike']['waste'])
-        factors['two_strike'] = two_strike_factor
-
-        discipline_cfg = config['discipline']
-        discipline_z = _clamp(
-            (_number(getattr(self.ratings, 'vision', 60.0), 60.0)
-             - float(discipline_cfg['center'])) / float(discipline_cfg['scale']),
-            -float(discipline_cfg['clamp']),
-            float(discipline_cfg['clamp']),
+        count_factor, two_strike_factor = _count_and_two_strike_factors(
+            count_key, strikes, zone_class, base_logit, config
         )
-        factors['discipline'] = (
-            float(discipline_cfg['strike']) if strike else float(discipline_cfg['ball'])
-        ) * discipline_z
+        factors: Dict[str, float] = {
+            'count': count_factor,
+            'two_strike': two_strike_factor,
+            'discipline': _discipline_factor(getattr(self.ratings, 'vision', config['discipline']['center']), strike, config),
+            'hot_cold': _hot_cold_factor(self.ratings.hot_zones, info['zone_name'], strike, config),
+            **_pitch_factors(info, strikes, pitcher_ratings, config),
+            'sequence': _sequence_factor(
+                sequence, info['pitch_category'], info['zone_name'], zone_class, strike, config
+            ),
+            'situation': _situation_factor(runners, outs, score_diff, inning, strike, config),
+            'approach': _approach_factor(approach_mode, manager_override, zone_class, strike, config),
+        }
 
-        hot_cold_cfg = config['hot_cold']
-        slugging = _number(
-            self.ratings.hot_zones.get(info['zone_name'], hot_cold_cfg['center']),
-            float(hot_cold_cfg['center']),
+        team_flow = _compute_team_flow_logit(
+            team_strategy, flow_state, score_diff, zone_class=zone_class, config=config
         )
-        hot_cold_z = _clamp(
-            (slugging - float(hot_cold_cfg['center'])) / float(hot_cold_cfg['scale']),
-            -float(hot_cold_cfg['clamp']),
-            float(hot_cold_cfg['clamp']),
-        )
-        factors['hot_cold'] = (
-            float(hot_cold_cfg['strike']) if strike else float(hot_cold_cfg['ball'])
-        ) * hot_cold_z
-
-        category = info['pitch_category']
-        pitch_type_cfg = config['pitch_type'].get(
-            category, config['pitch_type']['Fastball']
-        )
-        factors['pitch_type'] = (
-            float(pitch_type_cfg['strike']) if strike else float(pitch_type_cfg['ball'])
-        )
-        if strikes == 2 and not strike:
-            factors['pitch_type'] += float(pitch_type_cfg['two_strike_ball'])
-
-        velocity_cfg = config['velocity']
-        velocity_z = _clamp(
-            (info['velocity'] - float(velocity_cfg['center']))
-            / float(velocity_cfg['scale']),
-            -float(velocity_cfg['clamp']),
-            float(velocity_cfg['clamp']),
-        )
-        factors['velocity'] = (
-            float(velocity_cfg['strike']) if strike else float(velocity_cfg['ball'])
-        ) * velocity_z
-
-        movement_cfg = config['movement']
-        movement = info['horizontal_break'] + info['vertical_break']
-        movement_z = _clamp(
-            (movement - float(movement_cfg['center'])) / float(movement_cfg['scale']),
-            -float(movement_cfg['clamp']),
-            float(movement_cfg['clamp']),
-        )
-        factors['movement'] = (
-            float(movement_cfg['strike']) if strike else float(movement_cfg['ball'])
-        ) * movement_z
-
-        pitcher_stuff_factor = 0.0
-        if not strike and category in ('Breaking', 'OffSpeed'):
-            ratings_source = pitcher_ratings or info['pitcher_ratings'] or {}
-            effective_break = _number(
-                ratings_source.get('effective_break'),
-                float(config['pitcher_stuff']['center']),
-            )
-            stuff_cfg = config['pitcher_stuff']
-            stuff_z = _clamp(
-                (effective_break - float(stuff_cfg['center']))
-                / float(stuff_cfg['scale']),
-                -float(stuff_cfg['clamp']),
-                float(stuff_cfg['clamp']),
-            )
-            pitcher_stuff_factor = float(stuff_cfg['ball']) * stuff_z
-        factors['pitcher_stuff'] = pitcher_stuff_factor
-
-        sequence_cfg = config['sequence']
-        sequence_factor = 0.0
-        if sequence:
-            last = sequence[-1] or {}
-            last_category = str(
-                last.get('pitch_category')
-                or last.get('pitchCategory')
-                or 'Fastball'
-            )
-            if last_category == category:
-                entry = sequence_cfg['same_type']
-                sequence_factor += float(entry['strike'] if strike else entry['ball'])
-
-            prior_breaking = sum(
-                1
-                for pitch in sequence
-                if str(pitch.get('pitch_category') or pitch.get('pitchCategory'))
-                == 'Breaking'
-            )
-            if category in ('Breaking', 'OffSpeed') and prior_breaking:
-                entry = sequence_cfg['prior_breaking']
-                capped = min(prior_breaking, int(entry['max_count']))
-                sequence_factor += capped * float(
-                    entry['strike'] if strike else entry['ball']
-                )
-
-            consecutive = 0
-            for pitch in reversed(sequence):
-                pitch_category = str(
-                    pitch.get('pitch_category')
-                    or pitch.get('pitchCategory')
-                    or 'Fastball'
-                )
-                if pitch_category != category:
-                    break
-                consecutive += 1
-            if consecutive >= 2:
-                entry = sequence_cfg['consecutive_same_type']
-                sequence_factor += float(
-                    entry['strike'] if strike else entry['ball']
-                )
-
-            last_result = str(last.get('result') or '').upper()
-            result_entry = sequence_cfg['last_result'].get(last_result)
-            if result_entry:
-                sequence_factor += float(
-                    result_entry['strike'] if strike else result_entry['ball']
-                )
-        factors['sequence'] = _clamp(
-            sequence_factor,
-            -float(sequence_cfg['max_abs']),
-            float(sequence_cfg['max_abs']),
-        )
-
-        situation_cfg = config['situation']
-        situation_factor = 0.0
-        runner_list = list(runners or ())
-        runner_on_third = bool(runner_list[2]) if len(runner_list) > 2 else False
-        if runner_on_third and outs < 2:
-            entry = situation_cfg['runner_on_third_lt2']
-            situation_factor += float(entry['strike'] if strike else entry['ball'])
-        if int(outs) == 2:
-            entry = situation_cfg['two_outs']
-            situation_factor += float(entry['strike'] if strike else entry['ball'])
-        diff = abs(int(score_diff or 0))
-        if diff <= 2 and int(inning) >= 7:
-            entry = situation_cfg['close_late']
-            situation_factor += float(entry['strike'] if strike else entry['ball'])
-        if diff >= 5:
-            entry = situation_cfg['blowout']
-            situation_factor += float(entry['strike'] if strike else entry['ball'])
-        factors['situation'] = _clamp(
-            situation_factor,
-            -float(situation_cfg['max_abs']),
-            float(situation_cfg['max_abs']),
-        )
-
-        approach_cfg = config['approach']
-        effective_approach = _extract_override_approach(manager_override) or approach_mode
-        mode = str(effective_approach or 'AUTO').upper()
-        entry = approach_cfg.get(mode, approach_cfg['AUTO'])
-        approach_factor = float(entry['overall']) + float(
-            entry['strike'] if strike else entry['ball']
-        )
-        if zone_class == 'waste':
-            approach_factor += float(entry['waste'])
-        factors['approach'] = _clamp(
-            approach_factor,
-            -float(approach_cfg['max_abs']),
-            float(approach_cfg['max_abs']),
-        )
-
-        team_flow = _compute_team_flow_logit(team_strategy, flow_state, score_diff)
         if team_flow is not None:
             factors['team_flow'] = team_flow
 
