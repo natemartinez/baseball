@@ -76,6 +76,8 @@ RAW_OPTIONAL_COLUMNS: Sequence[str] = (
     "hc_y",
     "hit_distance_sc",
     "delta_run_exp",
+    "estimated_woba_using_speedangle",
+    "woba_value",
     "sz_top",
     "sz_bot",
 )
@@ -139,6 +141,7 @@ CANONICAL_COLUMNS: Sequence[str] = (
     "hc_y",
     "hit_distance_sc",
     "delta_run_exp",
+    "xwoba",
 )
 
 # Hard physical bounds used to reject corrupt rows / sanitize optional fields.
@@ -162,6 +165,7 @@ RAW_BOUNDS: Dict[str, tuple] = {
     "hc_y": (-100.0, 400.0),
     "hit_distance_sc": (0.0, 600.0),
     "delta_run_exp": (-10.0, 10.0),
+    "xwoba": (0.0, 2.0),
 }
 
 

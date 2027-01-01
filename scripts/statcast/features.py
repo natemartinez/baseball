@@ -20,6 +20,7 @@ ZONE_Z_BOT = 1.50
 ZONE_Z_TOP = 3.50
 
 LEAGUE_AVG_SLG = 0.400
+LEAGUE_AVG_XWOBA = 0.315
 
 ZONE_NAMES = (
     "upper-in",
@@ -647,11 +648,13 @@ def zone_names_for_rows(df: pd.DataFrame, default_bats: str = "R") -> pd.Series:
     return pd.Series(names, index=df.index, dtype=object)
 
 
-def _zone_label(slg: float, multiplier: float) -> str:
-    if multiplier >= 1.15:
-        return "Hot"
-    if multiplier <= 0.85:
-        return "Cold"
+def _zone_label(xwoba: float, league_avg_xwoba: float = LEAGUE_AVG_XWOBA) -> str:
+    if league_avg_xwoba > 0:
+        ratio = xwoba / league_avg_xwoba
+        if ratio >= 1.15:
+            return "Hot"
+        if ratio <= 0.85:
+            return "Cold"
     return "Neutral"
 
 
@@ -663,73 +666,88 @@ def _zone_color(label: str) -> str:
     return "#6B7280"
 
 
+def _extract_xwoba_series(df: pd.DataFrame) -> pd.Series:
+    if "xwoba" in df.columns:
+        return pd.to_numeric(df["xwoba"], errors="coerce")
+    est = _numeric_col(df, "estimated_woba_using_speedangle")
+    woba_val = _numeric_col(df, "woba_value")
+    return est.where(est.notna(), woba_val)
+
+
 def batter_zone_stats(
     df: pd.DataFrame,
     bats: str = "R",
     *,
     min_zone_bip: int = 20,
     shrink_k: int = 25,
-    league_avg_slg: float = LEAGUE_AVG_SLG,
+    league_avg_xwoba: float = LEAGUE_AVG_XWOBA,
 ) -> List[Dict[str, Any]]:
     """
-    Computes 13-zone hot/cold slugging entries with empirical-Bayes shrinkage.
+    Computes 13-zone xwOBA entries with empirical-Bayes shrinkage.
 
-    Zones with fewer than ``min_zone_bip`` balls in play return the league
-    baseline and are flagged ``source: fallback`` with a proportional confidence.
+    Zones with fewer than ``min_zone_bip`` valid xwOBA samples return the
+    league baseline and are flagged ``source: fallback`` with a proportional
+    confidence. Explicit 0.0 values are preserved.
     """
     if df is None or len(df) == 0:
-        rows = pd.DataFrame(columns=["zone_name", "events"])
+        rows = pd.DataFrame(columns=["zone_name", "xwoba"])
     else:
         zone_names = zone_names_for_rows(df, default_bats=bats)
+        xwoba_vals = _extract_xwoba_series(df)
         rows = pd.DataFrame(
-            {"zone_name": zone_names.to_numpy(), "events": _event_series(df).to_numpy()},
+            {"zone_name": zone_names.to_numpy(), "xwoba": xwoba_vals.to_numpy()},
             index=df.index,
         )
 
-    ev = rows["events"].astype("string").str.lower() if len(rows) else pd.Series(dtype="string")
-    pa_mask = is_pa_event_series(ev) if len(rows) else pd.Series(dtype=bool)
-    non_ab = ev.isin(NON_AB_EVENTS) if len(rows) else pd.Series(dtype=bool)
-    k_mask = ev.str.startswith("strikeout", na=False) if len(rows) else pd.Series(dtype=bool)
-    in_play_mask = pa_mask & ~non_ab & ~k_mask
-    ab_mask = pa_mask & ~non_ab
+    xwoba_series = (
+        pd.to_numeric(rows["xwoba"], errors="coerce")
+        if len(rows)
+        else pd.Series(dtype=float)
+    )
+    valid_mask = (
+        xwoba_series.notna() & np.isfinite(xwoba_series)
+        if len(rows)
+        else pd.Series(dtype=bool)
+    )
 
     entries: List[Dict[str, Any]] = []
     for zone in ZONE_NAMES:
-        z_rows = rows["zone_name"] == zone if len(rows) else pd.Series(dtype=bool)
-        bip_count = int((in_play_mask & z_rows).sum()) if len(rows) else 0
-        ab_count = int((ab_mask & z_rows).sum()) if len(rows) else 0
-        bases = 0.0
         if len(rows):
-            z_events = ev[z_rows & ab_mask]
-            for event, base in HIT_EVENT_BASES.items():
-                bases += base * float((z_events == event).sum())
-        observed_slg = (bases / ab_count) if ab_count > 0 else 0.0
-        observed_slg = max(0.0, min(4.0, observed_slg))
+            z_mask = (rows["zone_name"] == zone) & valid_mask
+            z_values = xwoba_series[z_mask]
+        else:
+            z_values = pd.Series(dtype=float)
+
+        sample_count = int(len(z_values))
+        observed_xwoba = float(z_values.mean()) if sample_count > 0 else 0.0
+        observed_xwoba = max(0.0, min(2.0, observed_xwoba))
 
         confidence = (
-            min(1.0, bip_count / float(min_zone_bip)) if min_zone_bip > 0 else 1.0
+            min(1.0, sample_count / float(min_zone_bip)) if min_zone_bip > 0 else 1.0
         )
-        if bip_count >= min_zone_bip and ab_count > 0:
+        if sample_count >= min_zone_bip and sample_count > 0:
+            denom = float(sample_count + shrink_k)
             shrunk = (
-                bip_count * observed_slg + shrink_k * league_avg_slg
-            ) / float(bip_count + shrink_k)
+                (sample_count * observed_xwoba + shrink_k * league_avg_xwoba) / denom
+                if denom > 0
+                else observed_xwoba
+            )
             source = "statcast"
         else:
-            shrunk = float(league_avg_slg)
+            shrunk = float(league_avg_xwoba)
             source = "fallback"
-        shrunk = round(max(0.050, min(1.500, shrunk)), 3)
-        multiplier = round(shrunk / league_avg_slg, 3) if league_avg_slg > 0 else 1.0
-        label = _zone_label(shrunk, multiplier)
+
+        shrunk = round(max(0.0, min(2.0, shrunk)), 3)
+        label = _zone_label(shrunk, league_avg_xwoba)
         entries.append(
             {
                 "zone": zone,
                 "name": zone,
-                "slugging": shrunk,
-                "slg_multiplier": multiplier,
+                "xwoba": shrunk,
                 "label": label,
                 "color": _zone_color(label),
-                "sample_size": bip_count,
-                "observed_slugging": round(observed_slg, 3),
+                "sample_size": sample_count,
+                "observed_xwoba": round(observed_xwoba, 3),
                 "confidence": round(confidence, 3),
                 "source": source,
             }

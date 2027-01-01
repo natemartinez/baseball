@@ -3,7 +3,7 @@ Player profile construction from canonical Statcast data.
 
 ``build_profiles`` turns pitch-level features into the same player schema used
 by ``backend/database/seed_data.json`` (ratings, arsenal, motion_bio, 13-zone
-hot/cold slugging, season stats) plus provenance and sample-size metadata.
+xwOBA, season stats) plus provenance and sample-size metadata.
 Low-sample players/fields are flagged as fallbacks rather than emitted as
 overconfident ratings.
 """
@@ -20,7 +20,6 @@ import numpy as np
 import pandas as pd
 
 from .features import (
-    LEAGUE_AVG_SLG,
     ZONE_NAMES,
     batter_zone_stats,
     circular_mean_deg,
@@ -555,7 +554,7 @@ def _fallback_profile(
             }
             record["arsenal"] = []
         else:
-            record["hot_zones"] = batter_zone_stats(pd.DataFrame(), bats=record["bats"])
+            record["zone_xwoba"] = batter_zone_stats(pd.DataFrame(), bats=record["bats"])
 
     record["id"] = base.get("id") if base is not None else target.get("id") or target.get("mlb_id")
     record["mlb_id"] = target.get("mlb_id")
@@ -902,17 +901,17 @@ def build_batter_profile(
     }
 
     bats = target.get("bats") or (base or {}).get("bats") or "R"
-    hot_zones = batter_zone_stats(
+    zone_xwoba = batter_zone_stats(
         pitches,
         bats=bats,
         min_zone_bip=int(thresholds["min_zone_bip"]),
         shrink_k=int(thresholds["zone_shrink_k"]),
     )
-    statcast_zones = sum(1 for z in hot_zones if z["source"] == "statcast")
+    statcast_zones = sum(1 for z in zone_xwoba if z["source"] == "statcast")
     if statcast_zones == 0:
-        fallback_fields.append("hot_zones")
+        fallback_fields.append("zone_xwoba")
     elif statcast_zones < len(ZONE_NAMES):
-        fallback_fields.append("hot_zones_partial")
+        fallback_fields.append("zone_xwoba_partial")
 
     platoon_min = int(thresholds.get("platoon_min_pa", 25))
     platoon: Dict[str, Any] = {}
@@ -947,7 +946,7 @@ def build_batter_profile(
         "throws": target.get("throws") or (base or {}).get("throws") or "R",
         "bats": bats,
         "ratings": ratings,
-        "hot_zones": hot_zones,
+        "zone_xwoba": zone_xwoba,
         "traits": copy.deepcopy((base or {}).get("traits") or []),
         "season_stats": season_stats,
         "live_game_stats": copy.deepcopy((base or {}).get("live_game_stats") or {}),
