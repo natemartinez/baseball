@@ -97,8 +97,9 @@ def test_merge_preserves_seed_identity_and_fallback_paths(
 
 
 def test_load_players_seed_default_unchanged_and_explicit_profiles(
-    tmp_path, savant_raw, test_roster, low_thresholds, seed_players
+    tmp_path, monkeypatch, savant_raw, test_roster, low_thresholds, seed_players
 ):
+    monkeypatch.setattr(seed, "STATCAST_PROFILES_PATH", tmp_path / "absent-profiles.json")
     seed_path = Path(seed.SEED_DATA_PATH)
     seed_bytes = seed_path.read_bytes()
     default_players = seed.load_players_seed()
@@ -164,22 +165,22 @@ def test_seed_profiles_into_temp_sqlite_and_hydrate_payloads(
 
         batter = roster_store.get_player(900101, season=2026)
         assert batter is not None and not batter.is_pitcher
-        assert len(batter.zones) == 13
-        assert "lower-in" in batter.zones
+        assert len(batter.zone_xwoba) == 13
+        assert "lower-in" in batter.zone_xwoba
         assert batter.get_rating("Fielding") == 65.0
 
         yankees_roster = db.get_team_roster("New York Yankees", season=2026)
         ids = {p["id"] for p in yankees_roster}
         assert {201, 900001, 900101}.issubset(ids)
 
-        # State payload built from hydrated temp-DB rosters exposes generated arsenal/hot zones.
+        # State payload built from hydrated temp-DB rosters exposes generated arsenal/zone_xwoba.
         home = roster_store.get_roster("New York Yankees", season=2026, clone=True)
         away = roster_store.get_roster("New York Mets", season=2026, clone=True)
         engine = GameEngine(home, away, home["team_name"], away["team_name"], seed=42)
         state = build_state_payload(engine)
         assert state["current_pitcher"]["arsenal"]
         assert all("statcast" in item for item in state["current_pitcher"]["arsenal"])
-        assert len(state["current_batter"]["hot_zones"]) == 13
+        assert len(state["current_batter"]["zone_xwoba"]) == 13
 
         # Player.from_dict contract on a generated profile record.
         player = Player.from_dict(

@@ -168,6 +168,7 @@ def test_hot_zone_shrinkage_and_fallback():
                 "plate_z": 1.7,
                 "stand": "R",
                 "events": "single",
+                "estimated_woba_using_speedangle": 0.9,
                 "zone": 7,
             }
         )
@@ -177,19 +178,17 @@ def test_hot_zone_shrinkage_and_fallback():
     lower_in = next(z for z in zones if z["zone"] == "lower-in")
     assert lower_in["source"] == "statcast"
     assert lower_in["sample_size"] == 21
-    assert lower_in["observed_slugging"] == 1.0
-    expected = round((21 * 1.0 + 25 * 0.4) / 46.0, 3)
-    assert lower_in["slugging"] == expected
-    assert lower_in["slugging"] < 1.0  # shrunk toward league average
-    assert lower_in["slg_multiplier"] == round(expected / 0.4, 3)
+    assert lower_in["observed_xwoba"] == 0.9
+    expected = round((21 * 0.9 + 25 * 0.315) / 46.0, 3)
+    assert lower_in["xwoba"] == expected
+    assert lower_in["xwoba"] < 0.9  # shrunk toward league average
     assert lower_in["label"] == "Hot"
     assert lower_in["confidence"] == 1.0
 
     heart = next(z for z in zones if z["zone"] == "heart")
     assert heart["source"] == "fallback"
     assert heart["sample_size"] == 0
-    assert heart["slugging"] == 0.4
-    assert heart["slg_multiplier"] == 1.0
+    assert heart["xwoba"] == 0.315
     assert heart["confidence"] == 0.0
     assert heart["label"] == "Neutral"
 
@@ -203,7 +202,14 @@ def test_hot_zone_shrinkage_and_fallback():
 
 def test_zone_below_threshold_is_fallback_with_partial_confidence():
     rows = [
-        {"plate_x": -0.6, "plate_z": 1.7, "stand": "R", "events": "single", "zone": 7}
+        {
+            "plate_x": -0.6,
+            "plate_z": 1.7,
+            "stand": "R",
+            "events": "single",
+            "estimated_woba_using_speedangle": 0.9,
+            "zone": 7,
+        }
         for _ in range(5)
     ]
     zones = batter_zone_stats(pd.DataFrame(rows), bats="R", min_zone_bip=20, shrink_k=25)
@@ -211,7 +217,7 @@ def test_zone_below_threshold_is_fallback_with_partial_confidence():
     assert lower_in["source"] == "fallback"
     assert lower_in["sample_size"] == 5
     assert lower_in["confidence"] == pytest.approx(5 / 20.0, abs=1e-3)
-    assert lower_in["slugging"] == 0.4
+    assert lower_in["xwoba"] == 0.315
 
 
 def test_league_baselines_structure(canonical):

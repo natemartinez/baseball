@@ -134,7 +134,17 @@ def test_lhp_profile_mirrors_break_and_release_side(savant_raw, test_roster, low
 
 
 def test_batter_profile_ratings_platoons_and_hot_zones(savant_raw, test_roster, low_thresholds):
-    artifact = _build(savant_raw, test_roster, low_thresholds)
+    df = savant_raw.copy()
+    df["estimated_woba_using_speedangle"] = df["events"].map(
+        {
+            "home_run": 1.85,
+            "single": 0.90,
+            "field_out": 0.0,
+            "strikeout": 0.0,
+            "walk": 0.69,
+        }
+    )
+    artifact = _build(df, test_roster, low_thresholds)
     batter = _profile(artifact, "Batter, Right")
     assert batter["source"] == "statcast"
     assert batter["mlb_id"] == 900101
@@ -144,12 +154,12 @@ def test_batter_profile_ratings_platoons_and_hot_zones(savant_raw, test_roster, 
         assert 0 <= batter["ratings"][key] <= 100
     assert "fielding" in batter["fallback_fields"]  # no Statcast fielding feed
 
-    zones = batter["hot_zones"]
+    zones = batter["zone_xwoba"]
     assert len(zones) == 13
     assert [z["zone"] for z in zones] == list(ZONE_NAMES)
     for zone in zones:
         assert zone["source"] in ("statcast", "fallback")
-        assert 0.0 < zone["slg_multiplier"] <= 5.0
+        assert 0.0 <= zone["xwoba"] <= 2.0
         assert "confidence" in zone and "sample_size" in zone
     statcast_zones = [z for z in zones if z["source"] == "statcast"]
     assert len(statcast_zones) >= 1
@@ -183,7 +193,7 @@ def test_profile_records_hydrate_via_player_from_dict(savant_raw, test_roster, l
         else:
             assert not player.is_pitcher
             assert player.get_rating("Power") == profile["ratings"]["power"]
-            assert set(player.zones.keys()) == set(ZONE_NAMES)
+            assert set(player.zone_xwoba.keys()) == set(ZONE_NAMES)
 
 
 def test_sample_threshold_fallbacks_and_seed_preservation(savant_raw, test_roster, seed_players):
