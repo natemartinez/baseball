@@ -89,6 +89,8 @@ const NOOP = () => { };
 
 export function FieldScene({
   onPlateProjected,
+  szBot,
+  szTop,
   activePitch,
   onPitchComplete,
   activeBattedBall,
@@ -108,6 +110,8 @@ export function FieldScene({
   fieldingUniform,
 }: {
   onPlateProjected?: (p: ProjectedPlatePosition) => void;
+  szBot?: number;
+  szTop?: number;
   activePitch?: ActivePitchData | null;
   onPitchComplete?: () => void;
   activeBattedBall?: ActiveBattedBallData | null;
@@ -452,7 +456,7 @@ export function FieldScene({
       )}
 
       {cameraMode === 'PITCH' && (
-        <PlateProjector onProject={onPlateProjected} />
+        <PlateProjector onProject={onPlateProjected} szBot={szBot} szTop={szTop} />
       )}
     </>
   );

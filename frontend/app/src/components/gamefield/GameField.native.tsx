@@ -16,6 +16,8 @@ export type { GameFieldProps } from './types';
  */
 export const GameField = React.memo(function GameField({
   onPlateProjected,
+  szBot,
+  szTop,
   activePitch,
   onPitchComplete,
   activeBattedBall,
@@ -50,6 +52,8 @@ export const GameField = React.memo(function GameField({
       >
         <FieldScene
           onPlateProjected={onPlateProjected}
+          szBot={szBot}
+          szTop={szTop}
           activePitch={activePitch}
           onPitchComplete={onPitchComplete}
           activeBattedBall={activeBattedBall}
