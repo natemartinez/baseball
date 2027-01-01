@@ -89,9 +89,8 @@ def test_load_players_seed_auto_merges_when_profiles_exist_and_errors_when_reque
     auto_merged = seed.load_players_seed()
     assert len(auto_merged) == 1
     judge = auto_merged[0]
-    assert judge["profile_source"] == "statcast"
-    assert judge["ratings"]["power"] == 97
-    # Curated vitals must never be overwritten.
+    # Auto-merge only overlays zone_xwoba; curated ratings and vitals stay intact.
+    assert judge["ratings"]["power"] == 99
     assert judge["vitals"] == {
         "height": "6' 7\"",
         "strike_zone_top": 3.523,
@@ -101,6 +100,12 @@ def test_load_players_seed_auto_merges_when_profiles_exist_and_errors_when_reque
         {"zone": "heart", "name": "heart", "xwoba": 0.485},
         {"zone": "chase-away", "name": "chase-away", "xwoba": 0.0},
     ]
+
+    # Explicit full-profile opt-in still merges ratings and provenance.
+    full_merged = seed.load_players_seed(use_statcast_profiles=True)
+    assert full_merged[0]["profile_source"] == "statcast"
+    assert full_merged[0]["ratings"]["power"] == 97
+    assert full_merged[0]["vitals"]["strike_zone_top"] == 3.523
 
 
 def test_run_seed_ignores_legacy_slg_and_preserves_zero_xwoba_and_vitals(

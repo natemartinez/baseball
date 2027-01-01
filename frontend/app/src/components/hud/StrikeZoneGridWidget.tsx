@@ -283,7 +283,17 @@ export function StrikeZoneGridWidget({
           </Animated.View>
 
           {/* One visible rectangle: the rulebook strike zone, edge inclusive. */}
-          <View style={styles.strikeZoneRect} />
+          <View
+            style={[
+              styles.strikeZoneRect,
+              {
+                borderTopWidth: 2 / Math.max(coordinateScaleY, 0.01),
+                borderBottomWidth: 2 / Math.max(coordinateScaleY, 0.01),
+                borderLeftWidth: 2 / Math.max(coordinateScaleX, 0.01),
+                borderRightWidth: 2 / Math.max(coordinateScaleX, 0.01),
+              },
+            ]}
+          />
 
           <View style={styles.fieldGloveLayer}>
             <GloveCloudOverlay

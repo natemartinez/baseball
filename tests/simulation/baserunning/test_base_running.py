@@ -82,7 +82,7 @@ def test_deep_flyout_strong_estimated_arm_holds_runner_at_third():
     # Act: ~288 ft outfield flyout
     res = game.resolve_pitch(
         batter_decision='SWING',
-        swing_input={'aim_x': rx, 'aim_y': rz - 0.08, 'timing_offset_ms': 45.0, 'charge': 0.25},
+        swing_input={'aim_x': rx, 'aim_y': rz - 0.12, 'timing_offset_ms': 45.0, 'charge': 0.25},
     )
 
     # Assert

@@ -186,10 +186,10 @@ export function PitchVisualizer({
       >
         <group ref={ballRef} position={releaseVec}>
           <BaseballMesh
-            radius={0.12}
+            radius={0.22}
             fallback={
               <mesh>
-                <sphereGeometry args={[0.12, 16, 16]} />
+                <sphereGeometry args={[0.22, 16, 16]} />
                 <meshStandardMaterial color="#ffffff" roughness={0.4} />
               </mesh>
             }

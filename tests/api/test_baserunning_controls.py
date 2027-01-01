@@ -33,7 +33,7 @@ def _resolve_flyout(game):
         batter_decision='SWING',
         swing_input={
             'aim_x': rx,
-            'aim_y': rz - 0.08,
+            'aim_y': rz - 0.12,
             'timing_offset_ms': 45.0,
             'charge': 0.25,
         },
@@ -50,7 +50,7 @@ def test_manual_mode_defers_resolution_without_mutating_state():
         batter_decision='SWING',
         swing_input={
             'aim_x': rx,
-            'aim_y': rz - 0.08,
+            'aim_y': rz - 0.12,
             'timing_offset_ms': 45.0,
             'charge': 0.25,
         },

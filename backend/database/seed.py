@@ -103,7 +103,12 @@ def load_profiles(profiles_path=None) -> list:
     return []
 
 
-def merge_players_seed(base_players: list, profile_players: list) -> list:
+def merge_players_seed(
+    base_players: list,
+    profile_players: list,
+    *,
+    zones_only: bool = False,
+) -> list:
     """
     Merges generated Statcast profiles into base seed player records.
 
@@ -111,6 +116,8 @@ def merge_players_seed(base_players: list, profile_players: list) -> list:
     Base identity fields (id, team, jersey, position/role, handedness) are
     preserved for existing seed players; performance fields from statcast
     profiles override them, while fallback profiles only fill missing fields.
+    When ``zones_only=True``, only ``zone_xwoba`` is overlaid onto matching
+    curated players so ratings, arsenals, motion_bio, and vitals stay intact.
     """
     merged = [copy.deepcopy(p) for p in (base_players or [])]
     by_name = {}
@@ -136,6 +143,14 @@ def merge_players_seed(base_players: list, profile_players: list) -> list:
 
         if match_idx is not None:
             base = merged[match_idx]
+            if zones_only:
+                if not is_fallback:
+                    zone_xwoba = profile.get('zone_xwoba')
+                    if isinstance(zone_xwoba, (list, dict)) and zone_xwoba:
+                        base['zone_xwoba'] = zone_xwoba
+                if profile.get('mlb_id') is not None and base.get('mlb_id') is None:
+                    base['mlb_id'] = profile.get('mlb_id')
+                continue
             if is_fallback:
                 # Fallback profiles never overwrite curated data; only fill gaps.
                 for key, value in profile.items():
@@ -180,6 +195,8 @@ def merge_players_seed(base_players: list, profile_players: list) -> list:
             continue
 
         # New player not present in the base seed fixture.
+        if zones_only:
+            continue
         record = profile
         record.pop('profile_source', None)
         record.pop('profile_confidence', None)
@@ -230,9 +247,15 @@ def load_players_seed(profiles_path=None, use_statcast_profiles: bool = False) -
                 )
         else:
             profile_players = load_profiles(resolved_profiles)
-            base_players = merge_players_seed(base_players, profile_players)
+            zones_only = not require_profiles
+            base_players = merge_players_seed(
+                base_players,
+                profile_players,
+                zones_only=zones_only,
+            )
+            mode = 'zone_xwoba' if zones_only else 'full profile'
             print(
-                f'Loaded {len(profile_players)} Statcast profile record(s) from {resolved_profiles}'
+                f'Loaded {len(profile_players)} Statcast profile record(s) ({mode}) from {resolved_profiles}'
             )
 
     return base_players

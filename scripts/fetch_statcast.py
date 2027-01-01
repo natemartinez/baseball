@@ -278,32 +278,51 @@ def _default_fetch(
     try:
         import requests  # type: ignore
 
-        params = {
-            "all": "true",
-            "type": "details",
-            "player_type": "pitcher",
-            "game_date_gt": start_date,
-            "game_date_lt": end_date,
-            "hfGT": "R|",
-            "min_pitches": "0",
-            "min_results": "0",
-            "group_by": "name",
-            "sort_col": "pitches",
-            "player_event_sort": "h_launch_speed",
-            "sort_order": "desc",
-            "min_pas": "0",
-        }
-        resp = requests.get(
-            SAVANT_CSV_URL,
-            params=params,
-            timeout=timeout,
-            headers={"User-Agent": "MLB-Baseball-Simulation/1.0"},
-        )
-        resp.raise_for_status()
-        text = resp.text.lstrip("\ufeff")
-        if not text.strip():
-            raise FetchError("Savant CSV response was empty")
-        return pd.read_csv(io.StringIO(text))
+        teams = _normalize_team_filters(team_ids)
+        player_types = ("pitcher", "batter") if teams else ("pitcher",)
+        frames: List[pd.DataFrame] = []
+        for player_type in player_types:
+            params = {
+                "all": "true",
+                "type": "details",
+                "player_type": player_type,
+                "game_date_gt": start_date,
+                "game_date_lt": end_date,
+                "hfGT": "R|",
+                "min_pitches": "0",
+                "min_results": "0",
+                "group_by": "name",
+                "sort_col": "pitches",
+                "player_event_sort": "h_launch_speed",
+                "sort_order": "desc",
+                "min_pas": "0",
+            }
+            if teams:
+                params["hfTeam"] = "|".join(teams) + "|"
+            resp = requests.get(
+                SAVANT_CSV_URL,
+                params=params,
+                timeout=timeout,
+                headers={"User-Agent": "MLB-Baseball-Simulation/1.0"},
+            )
+            resp.raise_for_status()
+            text = resp.text.lstrip("\ufeff")
+            if not text.strip():
+                raise FetchError("Savant CSV response was empty")
+            df = pd.read_csv(io.StringIO(text))
+            if len(df) >= 25000:
+                print(
+                    f"WARNING: Savant CSV returned {len(df)} rows for "
+                    f"{start_date}..{end_date} (player_type={player_type}); "
+                    f"response may be truncated at the 25,000-row cap. Use a smaller --chunk-days.",
+                    file=sys.stderr,
+                )
+            frames.append(df)
+        combined = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+        dedup_cols = [c for c in ("game_pk", "at_bat_number", "pitch_number") if c in combined.columns]
+        if len(dedup_cols) == 3 and len(combined):
+            combined = combined.drop_duplicates(subset=dedup_cols).reset_index(drop=True)
+        return combined
     except ImportError as exc:
         detail = f" (pybaseball error: {pybaseball_error})" if pybaseball_error else ""
         raise FetchError(
@@ -403,6 +422,11 @@ def fetch_statcast(
                 f"(cache_dir={cache_path})"
             )
 
+        fetch_kwargs = (
+            {"team_ids": team_ids, "player_ids": player_ids}
+            if fetch_fn is None
+            else {}
+        )
         frame = _call_fetch_with_retries(
             fetch_impl,
             start.isoformat(),
@@ -410,7 +434,7 @@ def fetch_statcast(
             max_retries=max_retries,
             backoff_seconds=backoff_seconds,
             sleep_fn=sleep_fn,
-            fetch_kwargs={},
+            fetch_kwargs=fetch_kwargs,
         )
         frame = filter_frame(frame, team_ids=team_ids, player_ids=player_ids)
         file_path, fmt = _write_cached_frame(frame, cache_path, season, month, start, end)
