@@ -80,7 +80,10 @@ def _pitcher_hand(strategy: PitchStrategy) -> str:
 
 
 def _batter_side(strategy: PitchStrategy, pitcher_hand: str) -> str:
-    raw = _value_from_player(getattr(strategy, 'batter', None), 'handedness', 'bats')
+    batter = getattr(strategy, 'batter', None)
+    raw = _value_from_player(batter, 'bats')
+    if raw is None:
+        raw = _value_from_player(batter, 'handedness')
     if raw is None:
         matchup_plan = getattr(strategy, 'matchup_plan', None)
         plan_side = getattr(matchup_plan, 'batter_side', None)

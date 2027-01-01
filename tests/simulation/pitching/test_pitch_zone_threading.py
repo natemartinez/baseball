@@ -27,6 +27,7 @@ from backend.engine.pitching_engine.pitch_selection.matchup import (
     evaluate_platoon_and_arsenal,
 )
 from backend.engine.pitching_engine.pitch_selection.selection import select_pitch
+from backend.engine.pitching_engine.pitch_selection.strategy import PitchStrategy
 from backend.engine.pitching_engine.pitcher_info.pitch_objects import PitchArsenal
 
 
@@ -336,6 +337,32 @@ class TestSelectionAndEngineThreading:
         )
         assert tall_deliv["is_strike"] is True
         assert short_deliv["is_strike"] is False
+
+    def test_select_pitch_uses_bats_over_handedness_for_two_way_or_pitcher_batter(self):
+        pitcher = _make_pitcher("R")
+        arsenal = PitchArsenal.extract_from_pitcher(pitcher)
+        lhb_rhp = Player(
+            id=203,
+            name="Two-Way Player",
+            throws="R",
+            bats="L",
+            sz_bot=TALL_BOUNDS[0],
+            sz_top=TALL_BOUNDS[1],
+        )
+        assert lhb_rhp.handedness == "R"
+        assert lhb_rhp.bats == "L"
+
+        strategy = PitchStrategy(pitcher, lhb_rhp, rng=random.Random(10), arsenal=arsenal)
+        selection = select_pitch(
+            strategy,
+            arsenal,
+            balls=0,
+            strikes=0,
+            target_zone="upper-away",
+            rng=random.Random(10),
+        )
+        # LHB upper-away is mirrored to negative X (despite throws/handedness == 'R')
+        assert selection.target_intent.target_x < 0.0
 
 
 class TestPracticeModeZoneThreading:
