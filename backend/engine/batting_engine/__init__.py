@@ -8,10 +8,10 @@ batted-ball contact resolution.
 from .batter_info import (
     BatterInstanceManager,
     InGameBatterRatings,
-    DEFAULT_BATTER_ZONES,
+    DEFAULT_BATTER_ZONE_XWOBA,
     DEFAULT_BATTER_RATINGS,
-    LEAGUE_AVG_SLG,
-    normalize_hot_zones,
+    LEAGUE_AVG_XWOBA,
+    normalize_zone_xwoba,
     normalize_traits,
 )
 from .bat import Bat, BatContactResult, BatSpec, SwingInput, sanitize_delivery_for_bat
@@ -27,9 +27,9 @@ __all__ = [
     'sanitize_delivery_for_bat',
     'BatterInstanceManager',
     'InGameBatterRatings',
-    'DEFAULT_BATTER_ZONES',
+    'DEFAULT_BATTER_ZONE_XWOBA',
     'DEFAULT_BATTER_RATINGS',
-    'LEAGUE_AVG_SLG',
-    'normalize_hot_zones',
+    'LEAGUE_AVG_XWOBA',
+    'normalize_zone_xwoba',
     'normalize_traits',
 ]

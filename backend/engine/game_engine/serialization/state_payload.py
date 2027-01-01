@@ -278,7 +278,9 @@ def build_state_payload(engine: Any) -> Dict[str, Any]:
             'contact': int(round(batter_ratings.contact)),
             'vision': int(round(batter_ratings.vision)),
             'traits': normalize_traits(cur_b),
-            'hot_zones': {k: round(v, 3) for k, v in batter_ratings.hot_zones.items()},
+            'sz_bot': round(float(batter_ratings.sz_bot), 3),
+            'sz_top': round(float(batter_ratings.sz_top), 3),
+            'zone_xwoba': {k: round(v, 3) for k, v in batter_ratings.zone_xwoba.items()},
             'stats': batter_line,
         },
         'current_pitcher': {

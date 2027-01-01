@@ -1,33 +1,41 @@
 """
 In-Game Batter State & Rating Normalization.
 
-Hydrates batter ratings, handedness, and hot/cold zone slugging from the
-authoritative Player model without mutating persistent records. All missing
-values fall back to neutral league defaults rather than a specific player's
-profile.
+Hydrates batter ratings, handedness, per-batter strike zone bounds, and
+13-zone xwOBA from the authoritative Player model without mutating persistent
+records. All missing values fall back to neutral league defaults rather than
+a specific player's profile.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
-LEAGUE_AVG_SLG = 0.400
+from backend.engine.models.player import (
+    DEFAULT_SZ_BOT,
+    DEFAULT_SZ_TOP,
+    Player,
+    _resolve_zone_key,
+    _to_finite_float,
+)
 
-# Neutral 13-zone slugging profile. These are intentionally generic; a
-# batter's stored zones override them when present.
-DEFAULT_BATTER_ZONES: Dict[str, float] = {
-    'upper-in': 0.400,
-    'upper-middle': 0.410,
-    'upper-away': 0.380,
-    'middle-in': 0.430,
-    'heart': 0.470,
-    'middle-away': 0.380,
-    'lower-in': 0.400,
-    'lower-middle': 0.390,
-    'lower-away': 0.350,
-    'chase-high': 0.280,
-    'chase-low': 0.260,
-    'chase-in': 0.290,
-    'chase-away': 0.270,
+LEAGUE_AVG_XWOBA = 0.315
+
+# Neutral 13-zone xwOBA profile centered at league average (0.315).
+# A batter's stored zone_xwoba overrides these when present.
+DEFAULT_BATTER_ZONE_XWOBA: Dict[str, float] = {
+    'upper-in': LEAGUE_AVG_XWOBA,
+    'upper-middle': LEAGUE_AVG_XWOBA,
+    'upper-away': LEAGUE_AVG_XWOBA,
+    'middle-in': LEAGUE_AVG_XWOBA,
+    'heart': LEAGUE_AVG_XWOBA,
+    'middle-away': LEAGUE_AVG_XWOBA,
+    'lower-in': LEAGUE_AVG_XWOBA,
+    'lower-middle': LEAGUE_AVG_XWOBA,
+    'lower-away': LEAGUE_AVG_XWOBA,
+    'chase-high': LEAGUE_AVG_XWOBA,
+    'chase-low': LEAGUE_AVG_XWOBA,
+    'chase-in': LEAGUE_AVG_XWOBA,
+    'chase-away': LEAGUE_AVG_XWOBA,
 }
 
 DEFAULT_BATTER_RATINGS: Dict[str, float] = {
@@ -121,61 +129,104 @@ def get_effective_batter_side(batter: Any, pitcher_hand: str = 'R') -> str:
     return 'R'
 
 
-def normalize_hot_zones(raw_zones: Any) -> Dict[str, float]:
+def normalize_zone_xwoba(raw_zones: Any) -> Dict[str, float]:
     """
-    Normalizes a batter's zone data into a complete 13-zone slugging map.
+    Normalizes a batter's zone xwOBA data into a complete 13-zone map.
 
     Accepts:
-      - a {zone_name: slugging} dict
-      - a list of {zone|name, slugging|slg|slg_multiplier|multiplier} dicts
+      - a {canonical_zone_name: xwoba} dict
+      - a list of {zone|name, xwoba} dicts (legacy SLG-only entries ignored)
     """
-    zones = dict(DEFAULT_BATTER_ZONES)
-    if not raw_zones:
+    zones = dict(DEFAULT_BATTER_ZONE_XWOBA)
+    if raw_zones is None:
         return zones
 
     if isinstance(raw_zones, dict):
         for zone_name, raw_value in raw_zones.items():
-            name = str(zone_name).lower().strip()
-            if name not in DEFAULT_BATTER_ZONES:
+            if not isinstance(zone_name, str):
                 continue
-            try:
-                value = float(raw_value)
-            except (TypeError, ValueError):
+            name = zone_name.lower().strip()
+            if name not in DEFAULT_BATTER_ZONE_XWOBA:
                 continue
-            # A stored slugging value is normally < 1.0; larger values are
-            # treated as multipliers for compatibility with legacy payloads.
-            if value > 1.0:
-                value = LEAGUE_AVG_SLG * value
-            zones[name] = round(_clamp(value, 0.050, 1.200), 3)
+            value = _to_finite_float(raw_value)
+            if value is None:
+                continue
+            zones[name] = round(_clamp(value, 0.000, 1.000), 3)
         return zones
 
     if isinstance(raw_zones, list):
         for item in raw_zones:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or 'xwoba' not in item:
                 continue
-            raw_name = item.get('zone')
-            if not isinstance(raw_name, str):
-                raw_name = item.get('name')
-            name = str(raw_name or '').lower().strip()
-            if name not in DEFAULT_BATTER_ZONES:
-                continue
-
-            value = item.get('slugging', item.get('slg'))
-            if value is None:
-                multiplier = item.get('slg_multiplier', item.get('multiplier'))
-                if multiplier is not None:
-                    try:
-                        value = LEAGUE_AVG_SLG * float(multiplier)
-                    except (TypeError, ValueError):
-                        value = None
+            value = _to_finite_float(item.get('xwoba'))
             if value is None:
                 continue
-            try:
-                zones[name] = round(_clamp(float(value), 0.050, 1.200), 3)
-            except (TypeError, ValueError):
+            raw_name = item.get('name')
+            if raw_name is None or (isinstance(raw_name, str) and not raw_name.strip()):
+                raw_name = item.get('zone')
+            resolved = _resolve_zone_key(raw_name)
+            if resolved is None:
                 continue
+            name = resolved.lower().strip()
+            if name not in DEFAULT_BATTER_ZONE_XWOBA:
+                continue
+            zones[name] = round(_clamp(value, 0.000, 1.000), 3)
 
     return zones
+
+
+def _resolve_strike_zone_bounds(batter: Any) -> Tuple[float, float]:
+    """Resolves per-batter (sz_bot, sz_top) in feet via Player or 4-tier fallback."""
+    if batter is None:
+        return (DEFAULT_SZ_BOT, DEFAULT_SZ_TOP)
+
+    bounds_fn = getattr(batter, 'get_strike_zone_bounds', None)
+    if callable(bounds_fn):
+        sz_bot, sz_top = bounds_fn()
+        return (float(sz_bot), float(sz_top))
+
+    if isinstance(batter, dict):
+        sz_bot = batter.get('sz_bot')
+        sz_top = batter.get('sz_top')
+        vitals = batter.get('vitals')
+    else:
+        sz_bot = getattr(batter, 'sz_bot', None)
+        sz_top = getattr(batter, 'sz_top', None)
+        vitals = getattr(batter, 'vitals', None)
+
+    return Player(
+        name='Batter',
+        sz_bot=sz_bot,
+        sz_top=sz_top,
+        vitals=vitals if isinstance(vitals, dict) else None,
+    ).get_strike_zone_bounds()
+
+
+def _extract_raw_zone_xwoba(batter: Any) -> Any:
+    """Extracts explicit zone_xwoba or xwOBA-bearing lists without reading SLG dicts."""
+    if batter is None:
+        return None
+
+    raw_xwoba = (
+        batter.get('zone_xwoba')
+        if isinstance(batter, dict)
+        else getattr(batter, 'zone_xwoba', None)
+    )
+    if raw_xwoba is not None:
+        return raw_xwoba
+
+    for key in ('hot_zones', 'zones'):
+        candidate = (
+            batter.get(key)
+            if isinstance(batter, dict)
+            else getattr(batter, key, None)
+        )
+        if isinstance(candidate, list) and any(
+            isinstance(item, dict) and 'xwoba' in item for item in candidate
+        ):
+            return candidate
+
+    return None
 
 
 def normalize_traits(batter: Any) -> List[str]:
@@ -213,7 +264,9 @@ class InGameBatterRatings:
     speed: float
     effective_contact: float
     effective_discipline: float
-    hot_zones: Dict[str, float]
+    zone_xwoba: Dict[str, float]
+    sz_bot: float = DEFAULT_SZ_BOT
+    sz_top: float = DEFAULT_SZ_TOP
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -227,7 +280,9 @@ class InGameBatterRatings:
             'speed': round(self.speed, 1),
             'effective_contact': round(self.effective_contact, 1),
             'effective_discipline': round(self.effective_discipline, 1),
-            'hot_zones': dict(self.hot_zones),
+            'sz_bot': round(float(self.sz_bot), 3),
+            'sz_top': round(float(self.sz_top), 3),
+            'zone_xwoba': dict(self.zone_xwoba),
         }
 
 
@@ -267,11 +322,8 @@ class BatterInstanceManager:
         # model, so discipline is the batter's raw vision here.
         effective_discipline = vision
 
-        raw_zones = None
-        if isinstance(batter, dict):
-            raw_zones = batter.get('zones') or batter.get('hot_zones')
-        else:
-            raw_zones = getattr(batter, 'zones', None) or getattr(batter, 'hot_zones', None)
+        sz_bot, sz_top = _resolve_strike_zone_bounds(batter)
+        raw_zone_xwoba = _extract_raw_zone_xwoba(batter)
 
         return InGameBatterRatings(
             batter_id=batter_id,
@@ -284,6 +336,8 @@ class BatterInstanceManager:
             speed=max(20.0, min(105.0, speed)),
             effective_contact=effective_contact,
             effective_discipline=effective_discipline,
-            hot_zones=normalize_hot_zones(raw_zones),
+            zone_xwoba=normalize_zone_xwoba(raw_zone_xwoba),
+            sz_bot=sz_bot,
+            sz_top=sz_top,
         )
 
