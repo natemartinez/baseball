@@ -38,6 +38,7 @@ import {
   movementForPitch,
   type PitcherHand,
 } from './pitchTrajectory';
+import { resolveBatterSide } from '../components/gamefield/battingMath';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import type { IGameService } from './IGameService';
@@ -432,10 +433,21 @@ export class HttpGameService implements IGameService {
     if (!res.pitch_details.gameday_packet) {
       const p = res.pitch_details;
       const g = res.game_state;
-      const nominal = getZoneNominalTarget(p.intended_zone || 'heart');
+      const szBot = g.current_batter?.sz_bot;
+      const szTop = g.current_batter?.sz_top;
+      const pitcherHand: PitcherHand = g.current_pitcher?.throws === 'L' ? 'L' : 'R';
+      const batterSide = resolveBatterSide(g.current_batter?.handedness, pitcherHand);
+      const nominal = getZoneNominalTarget(
+        p.intended_zone || 'heart',
+        szBot,
+        szTop,
+        batterSide,
+      );
       const targetX = customTarget?.x ?? nominal.x;
       const targetZ = customTarget?.z ?? nominal.z;
-      const intendedCategory = customTarget ? classifyGamedayZone(targetX, targetZ) : nominal.category;
+      const intendedCategory = customTarget
+        ? classifyGamedayZone(targetX, targetZ, szBot, szTop)
+        : nominal.category;
 
       const raw = p as any;
       const realizedX = typeof raw.location_x === 'number' ? raw.location_x : nominal.x;
@@ -443,9 +455,8 @@ export class HttpGameService implements IGameService {
       const deltaXFeet = realizedX - targetX;
       const deltaZFeet = realizedZ - targetZ;
       const radialMissInches = +(Math.sqrt(deltaXFeet * deltaXFeet + deltaZFeet * deltaZFeet) * 12).toFixed(1);
-      const realizedCategory = classifyGamedayZone(realizedX, realizedZ);
+      const realizedCategory = classifyGamedayZone(realizedX, realizedZ, szBot, szTop);
 
-      const pitcherHand: PitcherHand = g.current_pitcher?.throws === 'L' ? 'L' : 'R';
       const release = g.current_pitcher?.release ?? defaultRelease(pitcherHand);
       const movement = movementForPitch(p.pitch_name);
       const commandRating = g.current_pitcher?.control ?? 82;
@@ -530,7 +541,7 @@ export class HttpGameService implements IGameService {
                   : p.pitch_result === 'FOUL'
                     ? 'FOUL'
                     : 'IN_PLAY',
-          isStrike: isRulebookStrike(realizedX, realizedZ),
+          isStrike: isRulebookStrike(realizedX, realizedZ, szBot, szTop),
           exitVelocityMph: p.exit_velocity_mph,
           launchAngleDeg: p.launch_angle_deg,
           description: p.description,
