@@ -21,11 +21,17 @@ import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
 const ZONE_NAMES = Object.values(STRIKE_ZONES);
 const INTERVALS = [2000, 2500, 3500, 4500];
 
-function nearestZone(x: number, z: number): string {
+function nearestZone(
+  x: number,
+  z: number,
+  szBot?: number,
+  szTop?: number,
+  batterSide: 'L' | 'R' = 'R',
+): string {
   let best: string = STRIKE_ZONES.HEART;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const zone of ZONE_NAMES) {
-    const nominal = getZoneNominalTarget(zone);
+    const nominal = getZoneNominalTarget(zone, szBot, szTop, batterSide);
     const distance = (nominal.x - x) ** 2 + (nominal.z - z) ** 2;
     if (distance < bestDistance) {
       bestDistance = distance;
@@ -71,6 +77,13 @@ export function BattingDrillModal() {
   } = useGameStore();
 
   const arsenal = gameState?.current_pitcher?.arsenal ?? [];
+  const currentBatter = gameState?.current_batter;
+  const batterSide = resolveBatterSide(
+    currentBatter?.handedness,
+    gameState?.current_pitcher?.throws,
+  );
+  const szBot = currentBatter?.sz_bot;
+  const szTop = currentBatter?.sz_top;
   const active = Boolean(battingDrill?.active);
   const canStart = !isPitching && pitchPhase === 'IDLE';
   const [entries, setEntries] = useState<BattingDrillEntry[]>([]);
@@ -83,6 +96,12 @@ export function BattingDrillModal() {
   useEffect(() => {
     if (!isBattingDrillOpen) return;
 
+    const heartTarget = getZoneNominalTarget(
+      STRIKE_ZONES.HEART,
+      szBot,
+      szTop,
+      batterSide,
+    );
     const activeEntries =
       battingDrill?.entries?.length
         ? battingDrill.entries.map((entry) => ({ ...entry }))
@@ -94,8 +113,8 @@ export function BattingDrillModal() {
           ? [
               newEntry(
                 arsenal[0].name,
-                0,
-                2.5,
+                heartTarget.x,
+                heartTarget.z,
                 STRIKE_ZONES.HEART,
                 0,
               ),
@@ -106,7 +125,9 @@ export function BattingDrillModal() {
     setEntries(nextEntries);
     setDraftPitch(first?.pitchName ?? arsenal[0]?.name ?? '');
     setDraftTarget(
-      first ? { x: first.targetX, z: first.targetZ } : { x: 0, z: 2.5 },
+      first
+        ? { x: first.targetX, z: first.targetZ }
+        : { x: heartTarget.x, z: heartTarget.z },
     );
     setDraftZone(first?.targetZone ?? STRIKE_ZONES.HEART);
     setLoop(battingDrill?.loop ?? true);
@@ -206,21 +227,20 @@ export function BattingDrillModal() {
               {draftZone.toUpperCase()} · {draftTarget.x.toFixed(2)} ft /{' '}
               {draftTarget.z.toFixed(2)} ft
             </Text>
-            {gameState?.current_batter ? (
+            {currentBatter ? (
               <View style={styles.gridWrap}>
                 <StrikeZoneGridWidget
                   variant="field"
                   selectedZone={draftZone}
                   onSelectZone={(zone) => {
-                    const nominal = getZoneNominalTarget(zone);
+                    const nominal = getZoneNominalTarget(zone, szBot, szTop, batterSide);
                     setDraftZone(zone);
                     setDraftTarget({ x: nominal.x, z: nominal.z });
                   }}
-                  currentBatter={gameState.current_batter}
-                  batterSide={resolveBatterSide(
-                    gameState.current_batter.handedness,
-                    gameState.current_pitcher?.throws,
-                  )}
+                  currentBatter={currentBatter}
+                  batterSide={batterSide}
+                  szBot={szBot}
+                  szTop={szTop}
                   latestPitch={null}
                   atBatPitches={[]}
                   selectedPitchAnimation={resolvePitchAnimation(
@@ -229,12 +249,12 @@ export function BattingDrillModal() {
                   gloveTarget={draftTarget}
                   commandRating={
                     arsenal.find((p) => p.name === draftPitch)?.control_rating ??
-                    gameState.current_pitcher?.control ??
+                    gameState?.current_pitcher?.control ??
                     70
                   }
                   onSetGloveTarget={(x, z) => {
                     setDraftTarget({ x, z });
-                    setDraftZone(nearestZone(x, z));
+                    setDraftZone(nearestZone(x, z, szBot, szTop, batterSide));
                   }}
                   showZoneLabels={false}
                   showPitchSummary={false}

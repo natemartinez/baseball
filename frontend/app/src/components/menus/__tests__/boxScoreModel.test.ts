@@ -25,7 +25,7 @@ function makeGameState(overrides: Record<string, unknown> = {}): GameState {
       power: 99,
       contact: 72,
       vision: 74,
-      hot_zones: {},
+      zone_xwoba: {},
       stats: { at_bats: 2, hits: 1, rbis: 1, home_runs: 0, runs: 1, grounded_into_double_play: 0 },
     },
     current_pitcher: {

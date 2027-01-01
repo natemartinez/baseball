@@ -806,8 +806,19 @@ export function BaseballSimScreen() {
     );
   }
 
+  const resolvedBatterSide = resolveBatterSide(
+    currentBatter?.handedness,
+    currentPitcher?.throws,
+  );
+  const batterSzBot = currentBatter?.sz_bot;
+  const batterSzTop = currentBatter?.sz_top;
   const commandRating = selectedPitchItem?.command ?? selectedPitchItem?.control_rating ?? currentPitcher?.control ?? 75;
-  const defaultGlove = getZoneNominalTarget(selectedTargetZone || 'heart');
+  const defaultGlove = getZoneNominalTarget(
+    selectedTargetZone || 'heart',
+    batterSzBot,
+    batterSzTop,
+    resolvedBatterSide,
+  );
   const packetAim = pendingThrow?.pitch_details.gameday_packet?.intent ?? latestPitch?.gameday_packet?.intent;
   const resolvedAim =
     (pitchPhase !== 'IDLE' || Boolean(activePitch)) &&
@@ -861,10 +872,6 @@ export function BaseballSimScreen() {
   // enough room; otherwise keep the bottom footer as the narrow-screen fallback.
   const strikeZoneLeft = screenWidth / 2 - scaledStrikeZoneWidth / 2;
   const strikeZoneRight = screenWidth / 2 + scaledStrikeZoneWidth / 2;
-  const resolvedBatterSide = resolveBatterSide(
-    currentBatter?.handedness,
-    currentPitcher?.throws,
-  );
   const isGameOver = Boolean(gameState?.game_over);
 
   const previewPitcherHand: PitcherHand = currentPitcher?.throws === 'L' ? 'L' : 'R';
@@ -906,6 +913,8 @@ export function BaseballSimScreen() {
       ? resolveRecommendedTarget(
           gameState?.strategy_intent?.recommended_zone,
           resolvedBatterSide,
+          batterSzBot,
+          batterSzTop,
         )
       : null;
   const sidePitchSelectorLayout = resolveSidePitchSelectorLayout({
@@ -964,6 +973,8 @@ export function BaseballSimScreen() {
         batter={currentBatter}
         pitcher={currentPitcher}
         onPlateProjected={handlePlateProjected}
+        szBot={batterSzBot}
+        szTop={batterSzTop}
         activePitch={activePitch}
         onPitchComplete={handlePitchComplete}
         activeBattedBall={activeBattedBall}
@@ -1105,6 +1116,8 @@ export function BaseballSimScreen() {
                 onSelectZone={isGameOver ? () => {} : setSelectedTargetZone}
                 currentBatter={currentBatter}
                 batterSide={resolvedBatterSide}
+                szBot={batterSzBot}
+                szTop={batterSzTop}
                 latestPitch={resultVisible ? latestPitch ?? pitchFeed[0] : null}
                 atBatPitches={currentAtBatPitches}
                 gloveTarget={battingMode || !selectedPitchItem ? null : gloveTarget}

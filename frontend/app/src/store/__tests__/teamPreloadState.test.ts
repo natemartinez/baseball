@@ -93,7 +93,7 @@ describe('indexTeamsAndStrategies', () => {
         contact: 75,
         vision: 75,
         traits: [],
-        hot_zones: {},
+        zone_xwoba: {},
         stats: { at_bats: 0, hits: 0, rbis: 0, home_runs: 0 },
       },
       current_pitcher: {

@@ -38,7 +38,7 @@ function batter(id: number, name: string, speed?: number) {
     contact: 70,
     vision: 70,
     traits: [],
-    hot_zones: {},
+    zone_xwoba: {},
     stats: { at_bats: 0, hits: 0, rbis: 0, home_runs: 0, runs: 0, grounded_into_double_play: 0 },
   };
 }
