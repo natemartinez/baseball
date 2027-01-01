@@ -680,7 +680,7 @@ def _profile_player_flags(profiles_data: Dict[str, Any]) -> Dict[str, Any]:
             )
             if is_pitcher:
                 return bool(profile.get("arsenal")) and bool(profile.get("motion_bio"))
-            return bool(profile.get("hot_zones"))
+            return bool(profile.get("zone_xwoba"))
         return True
 
     for profile in players:

@@ -228,6 +228,8 @@ def calculate_pitch_delivery(
     composure: float = 75.0,
     consistency: float = 75.0,
     is_leverage: bool = False,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Computes pitch delivery execution factoring ability tier, release timing, and directional dispersion.
@@ -242,8 +244,8 @@ def calculate_pitch_delivery(
     if precomputed_max_radius_in == 0.0 or precomputed_sigma == 0.0:
         timing_tier_str = (timing_tier.value if hasattr(timing_tier, "value") else str(timing_tier)) if timing_tier else "PERFECT"
         label_str = timing_label or "PERFECT!"
-        realized_zone_cat = classify_gameday_zone(target_x, target_z)
-        strike_check = is_rulebook_strike(target_x, target_z)
+        realized_zone_cat = classify_gameday_zone(target_x, target_z, sz_bot=sz_bot, sz_top=sz_top)
+        strike_check = is_rulebook_strike(target_x, target_z, sz_bot=sz_bot, sz_top=sz_top)
         return {
             'sigma': 0.0,
             'max_radius_inches': 0.0,
@@ -313,8 +315,8 @@ def calculate_pitch_delivery(
         realized_z = target_z + (delta_z_in / 12.0)
 
     # 6. Strike/ball is read directly from where the ball lands; never forced.
-    realized_zone_cat = classify_gameday_zone(realized_x, realized_z)
-    strike_check = is_rulebook_strike(realized_x, realized_z)
+    realized_zone_cat = classify_gameday_zone(realized_x, realized_z, sz_bot=sz_bot, sz_top=sz_top)
+    strike_check = is_rulebook_strike(realized_x, realized_z, sz_bot=sz_bot, sz_top=sz_top)
 
     is_heart_leak = (intended_zone_cat != 'HEART') and (realized_zone_cat == 'HEART')
     hit_shadow_target = (intended_zone_cat == 'SHADOW') and (realized_zone_cat == 'SHADOW')

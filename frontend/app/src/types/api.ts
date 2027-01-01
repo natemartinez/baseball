@@ -192,7 +192,9 @@ export interface BatterInfo {
   contact: number;
   vision: number;
   traits: string[];
-  hot_zones: Record<string, number>;
+  sz_bot?: number;
+  sz_top?: number;
+  zone_xwoba: Record<string, number>;
   stats: BatterGameStats;
 }
 

@@ -25,7 +25,7 @@ def _ratings(power=60.0, contact=60.0, vision=60.0, hand="R", zones=None, pitche
             "name": "Test Batter",
             "handedness": hand,
             "ratings": {"power": power, "contact": contact, "vision": vision, "speed": 60.0},
-            "zones": zones or {},
+            "zone_xwoba": zones or {},
         },
         pitcher_hand=pitcher_hand,
     )
@@ -75,8 +75,8 @@ def test_squared_up_swing_contacts_and_miss_whiffs():
 def test_power_and_hot_zones_increase_exit_velocity_on_identical_swing():
     delivery = _delivery(x=0.0, z=2.5)
     swing = SwingInput(aim_x=0.0, aim_y=2.5, timing_offset_ms=0.0, charge=0.6)
-    low_power = Bat.from_ratings(_ratings(power=30.0, zones={"heart": 0.250}))
-    high_power = Bat.from_ratings(_ratings(power=98.0, zones={"heart": 0.700}))
+    low_power = Bat.from_ratings(_ratings(power=30.0, zones={"heart": 0.230}))
+    high_power = Bat.from_ratings(_ratings(power=98.0, zones={"heart": 0.480}))
     res_low = low_power.resolve_swing(delivery, swing, actual_zone_name="heart")
     res_high = high_power.resolve_swing(delivery, swing, actual_zone_name="heart")
     assert res_low.contacted and res_high.contacted

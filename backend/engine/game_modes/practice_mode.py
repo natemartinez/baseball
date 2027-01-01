@@ -8,9 +8,11 @@ Encapsulates all practice drill functionality:
 """
 
 from typing import Any, Dict, Optional
+from backend.engine.batting_engine.batter_info.batters import BatterInstanceManager
 from backend.engine.game_engine.geometry.gameday_math import (
     classify_gameday_zone,
     is_rulebook_strike,
+    resolve_zone_bounds,
 )
 from backend.engine.game_engine.orchestration import PitchFlowError
 from backend.engine.pitching_engine.pitcher_info.pitch_objects import movement_for
@@ -27,6 +29,10 @@ class PracticeDeliveryBuilder:
         custom_target: Dict[str, float],
         target_zone: Optional[str] = None,
         situation: Optional[str] = None,
+        batter: Any = None,
+        batter_ratings: Optional[Any] = None,
+        sz_bot: Optional[float] = None,
+        sz_top: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Synthesizes a delivery payload forcing exact coordinates without error dispersion."""
         selected_pitch_name = pitch_name
@@ -50,10 +56,28 @@ class PracticeDeliveryBuilder:
             induced_vertical_break_in = float(movement['ivb'])
             pitch_category = 'Fastball'
 
+        if sz_bot is not None or sz_top is not None:
+            eff_sz_bot, eff_sz_top = resolve_zone_bounds(sz_bot, sz_top)
+        elif batter_ratings is not None:
+            eff_sz_bot, eff_sz_top = resolve_zone_bounds(
+                getattr(batter_ratings, 'sz_bot', None),
+                getattr(batter_ratings, 'sz_top', None),
+            )
+        elif batter is not None:
+            resolved_ratings = BatterInstanceManager.get_adjusted_ratings(batter)
+            eff_sz_bot, eff_sz_top = resolve_zone_bounds(
+                resolved_ratings.sz_bot,
+                resolved_ratings.sz_top,
+            )
+        else:
+            eff_sz_bot, eff_sz_top = resolve_zone_bounds(None, None)
+
         target_x = float(custom_target['x'])
         target_z = float(custom_target['z'])
         nominal_zone = target_zone or 'heart'
-        intended_zone_cat = classify_gameday_zone(target_x, target_z)
+        intended_zone_cat = classify_gameday_zone(
+            target_x, target_z, sz_bot=eff_sz_bot, sz_top=eff_sz_top
+        )
 
         from backend.engine.pitching_engine.pitcher_info.adjusted_ratings import PitcherInstanceManager
 
@@ -65,7 +89,9 @@ class PracticeDeliveryBuilder:
             strikes=0,
         )
 
-        is_strike = is_rulebook_strike(target_x, target_z)
+        is_strike = is_rulebook_strike(
+            target_x, target_z, sz_bot=eff_sz_bot, sz_top=eff_sz_top
+        )
 
         delivery_math = {
             'sigma': 0.0,
@@ -300,6 +326,12 @@ class PracticeModeController:
             }
         self.pitch_count += 1
         pitcher = self.game.current_pitcher_obj()
+        batter = self.game.current_batter_obj() if hasattr(self.game, 'current_batter_obj') else None
+        batter_ratings = (
+            BatterInstanceManager.get_adjusted_ratings(batter)
+            if batter is not None
+            else None
+        )
         arsenal = self.game.get_pitcher_arsenal(pitcher) if hasattr(self.game, 'get_pitcher_arsenal') else []
         delivery = PracticeDeliveryBuilder.build(
             pitcher=pitcher,
@@ -308,6 +340,8 @@ class PracticeModeController:
             custom_target=custom_target,
             target_zone=target_zone,
             situation='EMPTY_NEUTRAL',
+            batter=batter,
+            batter_ratings=batter_ratings,
         )
         return self.game.throw_pitch(
             pitch_name=selected_pitch_name,

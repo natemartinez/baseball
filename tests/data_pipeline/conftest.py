@@ -1,15 +1,18 @@
+from __future__ import annotations
+
 from pathlib import Path
 import json
 import sys
+from typing import TYPE_CHECKING
 
-import pandas as pd
 import pytest
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
-
-from scripts.statcast.normalize import normalize_statcast  # noqa: E402
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "savant_sample.csv"
 
@@ -20,12 +23,16 @@ def savant_fixture_path() -> Path:
 
 
 @pytest.fixture
-def savant_raw() -> pd.DataFrame:
+def savant_raw() -> "pd.DataFrame":
+    pd = pytest.importorskip("pandas")
     return pd.read_csv(FIXTURE_PATH)
 
 
 @pytest.fixture
-def canonical(savant_raw) -> pd.DataFrame:
+def canonical(savant_raw) -> "pd.DataFrame":
+    pytest.importorskip("pandas")
+    from scripts.statcast.normalize import normalize_statcast
+
     return normalize_statcast(savant_raw)
 
 

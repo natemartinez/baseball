@@ -208,14 +208,80 @@ EMPIRICAL_BASELINES = {
 }
 
 
-def is_rulebook_strike(x: float, z: float) -> bool:
+def resolve_zone_bounds(
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+) -> Tuple[float, float]:
+    """
+    Validates a per-batter (sz_bot, sz_top) pair in Statcast feet.
+    Falls back as a pair to (ZONE_Z_BOT, ZONE_Z_TOP) if either bound is missing,
+    non-numeric, boolean, non-finite, or outside 0.5 < bot < top < 5.5.
+    """
+    if sz_bot is None or sz_top is None:
+        return ZONE_Z_BOT, ZONE_Z_TOP
+    if isinstance(sz_bot, bool) or isinstance(sz_top, bool):
+        return ZONE_Z_BOT, ZONE_Z_TOP
+    try:
+        bot = float(sz_bot)
+        top = float(sz_top)
+    except (TypeError, ValueError):
+        return ZONE_Z_BOT, ZONE_Z_TOP
+    if not (math.isfinite(bot) and math.isfinite(top)):
+        return ZONE_Z_BOT, ZONE_Z_TOP
+    if not (0.5 < bot < top < 5.5):
+        return ZONE_Z_BOT, ZONE_Z_TOP
+    return bot, top
+
+
+def _is_left_batter(batter_side: Optional[str]) -> bool:
+    """True when batter_side indicates a left-handed batter (starts with 'L')."""
+    if batter_side is None or isinstance(batter_side, bool):
+        return False
+    return str(batter_side).strip().upper().startswith('L')
+
+
+def _scale_zone_center(
+    zone_name: str,
+    bot: float,
+    top: float,
+    is_left: bool,
+) -> Tuple[float, float]:
+    """Scales a nominal 13-zone center to (bot, top) and mirrors X for LHB."""
+    cx, cz = ZONE_CENTERS.get(zone_name, ZONE_CENTERS['heart'])
+    x = -cx if is_left else cx
+    if x == 0.0:
+        x = 0.0
+    if bot == ZONE_Z_BOT and top == ZONE_Z_TOP:
+        return x, cz
+    if zone_name == 'chase-high':
+        z = top + (cz - ZONE_Z_TOP)
+    elif zone_name == 'chase-low':
+        z = bot + (cz - ZONE_Z_BOT)
+    else:
+        frac = (cz - ZONE_Z_BOT) / (ZONE_Z_TOP - ZONE_Z_BOT)
+        z = bot + frac * (top - bot)
+    return x, z
+
+
+def is_rulebook_strike(
+    x: float,
+    z: float,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+) -> bool:
     """True when the ball at (x, z) touches the rulebook strike zone boundary or interior."""
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
     dx = max(ZONE_X_MIN - x, 0.0, x - ZONE_X_MAX)
-    dz = max(ZONE_Z_BOT - z, 0.0, z - ZONE_Z_TOP)
+    dz = max(bot - z, 0.0, z - top)
     return dx * dx + dz * dz <= BALL_RADIUS_FT * BALL_RADIUS_FT
 
 
-def classify_gameday_zone(x: float, z: float) -> str:
+def classify_gameday_zone(
+    x: float,
+    z: float,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+) -> str:
     """
     Categorizes Statcast (X, Z) into MLB Statcast Gameday zone categories:
     HEART: Inner 50% sweet spot
@@ -223,21 +289,26 @@ def classify_gameday_zone(x: float, z: float) -> str:
     CHASE: 1 to 2 ball-widths outside zone
     WASTE: > 2 ball-widths outside
     """
-    if (HEART_X_MIN <= x <= HEART_X_MAX) and (HEART_Z_BOT <= z <= HEART_Z_TOP):
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
+    h = top - bot
+    heart_bot = bot + 0.25 * h
+    heart_top = bot + 0.75 * h
+
+    if (HEART_X_MIN <= x <= HEART_X_MAX) and (heart_bot <= z <= heart_top):
         return 'HEART'
 
     shadow_x_min = ZONE_X_MIN - SHADOW_BORDER_FT
     shadow_x_max = ZONE_X_MAX + SHADOW_BORDER_FT
-    shadow_z_bot = ZONE_Z_BOT - SHADOW_BORDER_FT
-    shadow_z_top = ZONE_Z_TOP + SHADOW_BORDER_FT
+    shadow_z_bot = bot - SHADOW_BORDER_FT
+    shadow_z_top = top + SHADOW_BORDER_FT
 
     if (shadow_x_min <= x <= shadow_x_max) and (shadow_z_bot <= z <= shadow_z_top):
         return 'SHADOW'
 
     chase_x_min = ZONE_X_MIN - CHASE_BORDER_FT
     chase_x_max = ZONE_X_MAX + CHASE_BORDER_FT
-    chase_z_bot = ZONE_Z_BOT - CHASE_BORDER_FT
-    chase_z_top = ZONE_Z_TOP + CHASE_BORDER_FT
+    chase_z_bot = bot - CHASE_BORDER_FT
+    chase_z_top = top + CHASE_BORDER_FT
 
     if (chase_x_min <= x <= chase_x_max) and (chase_z_bot <= z <= chase_z_top):
         return 'CHASE'
@@ -245,13 +316,22 @@ def classify_gameday_zone(x: float, z: float) -> str:
     return 'WASTE'
 
 
-def nearest_zone_name(is_strike: bool, x: float, z: float) -> str:
+def nearest_zone_name(
+    is_strike: bool,
+    x: float,
+    z: float,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: str = 'R',
+) -> str:
     """
     Returns the closest 13-zone label constrained to the realized side of the
     plate. A strike can only be labeled with an inner zone and a ball can only
     be labeled with a chase zone, so a pitch just off the corner never inherits
     an inner-corner strike label.
     """
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
+    is_left = _is_left_batter(batter_side)
     candidates = [
         name
         for name in ZONE_CENTERS
@@ -263,7 +343,7 @@ def nearest_zone_name(is_strike: bool, x: float, z: float) -> str:
     best = candidates[0]
     min_dist = float('inf')
     for name in candidates:
-        zx, zz = ZONE_CENTERS[name]
+        zx, zz = _scale_zone_center(name, bot, top, is_left)
         dist = (zx - x) ** 2 + (zz - z) ** 2
         if dist < min_dist:
             min_dist = dist
@@ -271,31 +351,79 @@ def nearest_zone_name(is_strike: bool, x: float, z: float) -> str:
     return best
 
 
-def get_zone_nominal_target(zone_name: str) -> Tuple[float, float, str]:
+def get_zone_nominal_target(
+    zone_name: str,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: str = 'R',
+) -> Tuple[float, float, str]:
     """Returns nominal (x, z) coordinates and category for a discrete zone name."""
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
+    is_left = _is_left_batter(batter_side)
     clean_name = (zone_name or 'heart').lower().strip()
-    coords = ZONE_CENTERS.get(clean_name, (0.0, 2.50))
-    cat = classify_gameday_zone(coords[0], coords[1])
-    return coords[0], coords[1], cat
+    if clean_name not in ZONE_CENTERS:
+        clean_name = 'heart'
+    x, z = _scale_zone_center(clean_name, bot, top, is_left)
+    cat = classify_gameday_zone(x, z, sz_bot=bot, sz_top=top)
+    return x, z, cat
 
 
-def get_zone_target_bounds(zone_name: str) -> Tuple[float, float, float, float]:
+def get_zone_target_bounds(
+    zone_name: str,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: str = 'R',
+) -> Tuple[float, float, float, float]:
     """Returns the closed aim region (x_min, x_max, z_min, z_max) for a zone."""
     clean_name = (zone_name or 'heart').lower().strip()
-    return ZONE_TARGET_BOUNDS.get(clean_name, ZONE_TARGET_BOUNDS['heart'])
+    if clean_name not in ZONE_TARGET_BOUNDS:
+        clean_name = 'heart'
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
+    x_min, x_max, z_min, z_max = ZONE_TARGET_BOUNDS[clean_name]
+
+    if bot != ZONE_Z_BOT or top != ZONE_Z_TOP:
+        row_height = (top - bot) / 3.0
+        if clean_name.startswith('upper-'):
+            z_min, z_max = top - row_height, top
+        elif clean_name.startswith('middle-') or clean_name == 'heart':
+            z_min, z_max = bot + row_height, top - row_height
+        elif clean_name.startswith('lower-'):
+            z_min, z_max = bot, bot + row_height
+        elif clean_name == 'chase-high':
+            z_min = top + SHADOW_BORDER_FT + _CHASE_INNER_INSET_FT
+            z_max = top + CHASE_BORDER_FT
+        elif clean_name == 'chase-low':
+            z_min = bot - CHASE_BORDER_FT
+            z_max = bot - SHADOW_BORDER_FT - _CHASE_INNER_INSET_FT
+        else:
+            z_min, z_max = bot, top
+
+    if _is_left_batter(batter_side):
+        x_min, x_max = -x_max, -x_min
+
+    return x_min, x_max, z_min, z_max
 
 
-def sample_zone_target(zone_name: str, rng=None) -> Tuple[float, float, str]:
+def sample_zone_target(
+    zone_name: str,
+    rng=None,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: str = 'R',
+) -> Tuple[float, float, str]:
     """
     Samples a uniform aim point inside a zone's closed rectangle and returns
     (x, z, category). The inner 9 zones cover the full rulebook rectangle, so
     an aim on any edge is a strike; chase aims are balls.
     """
-    rand = rng or random.random
-    x_min, x_max, z_min, z_max = get_zone_target_bounds(zone_name)
+    rand = _extract_rand_source(rng)
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
+    x_min, x_max, z_min, z_max = get_zone_target_bounds(
+        zone_name, sz_bot=bot, sz_top=top, batter_side=batter_side
+    )
     x = x_min + (x_max - x_min) * rand()
     z = z_min + (z_max - z_min) * rand()
-    return x, z, classify_gameday_zone(x, z)
+    return x, z, classify_gameday_zone(x, z, sz_bot=bot, sz_top=top)
 
 
 def get_max_error_radius_inches(command_rating: float) -> float:

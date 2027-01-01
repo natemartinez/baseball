@@ -403,6 +403,8 @@ export function buildSprayCloud(
   commandRating: number,
   sampleCount: number = 150,
   seed?: number,
+  szBot?: number | null,
+  szTop?: number | null,
 ): SprayCloud {
   const sigma = calculateExecutionSigma(commandRating);
   const radiusInches = getMaxErrorRadiusInches(commandRating);
@@ -417,7 +419,7 @@ export function buildSprayCloud(
     points.push({
       x: sample.x,
       z: sample.z,
-      zone: classifyGamedayZone(sample.x, sample.z),
+      zone: classifyGamedayZone(sample.x, sample.z, szBot, szTop),
     });
   }
 
@@ -430,25 +432,110 @@ export function buildSprayCloud(
 
 // ─── Zone Classification ──────────────────────────────────────────────────────
 
+export const ZONE_CENTERS: Record<string, [number, number]> = {
+  'upper-in': [-0.55, 3.15],
+  'upper-middle': [0.0, 3.15],
+  'upper-away': [0.55, 3.15],
+  'middle-in': [-0.55, 2.50],
+  heart: [0.0, 2.50],
+  'middle-away': [0.55, 2.50],
+  'lower-in': [-0.55, 1.70],
+  'lower-middle': [0.0, 1.70],
+  'lower-away': [0.55, 1.70],
+  'chase-high': [0.0, 3.85],
+  'chase-low': [0.0, 1.05],
+  'chase-in': [-1.05, 2.50],
+  'chase-away': [1.05, 2.50],
+};
+
+/**
+ * Validates a per-batter (szBot, szTop) pair in Statcast feet.
+ * Falls back as a pair to [ZONE_Z_BOT, ZONE_Z_TOP] if either bound is missing,
+ * non-numeric, non-finite, or outside 0.5 < bot < top < 5.5.
+ */
+export function resolveZoneBounds(
+  szBot?: number | null,
+  szTop?: number | null,
+): [number, number] {
+  if (szBot == null || szTop == null) {
+    return [ZONE_Z_BOT, ZONE_Z_TOP];
+  }
+  if (typeof szBot !== 'number' || typeof szTop !== 'number') {
+    return [ZONE_Z_BOT, ZONE_Z_TOP];
+  }
+  if (!Number.isFinite(szBot) || !Number.isFinite(szTop)) {
+    return [ZONE_Z_BOT, ZONE_Z_TOP];
+  }
+  if (!(0.5 < szBot && szBot < szTop && szTop < 5.5)) {
+    return [ZONE_Z_BOT, ZONE_Z_TOP];
+  }
+  return [szBot, szTop];
+}
+
+function isLeftBatter(batterSide?: string | null): boolean {
+  if (batterSide == null) return false;
+  return String(batterSide).trim().toUpperCase().startsWith('L');
+}
+
+function scaleZoneCenter(
+  zoneName: string,
+  bot: number,
+  top: number,
+  isLeft: boolean,
+): [number, number] {
+  const [cx, cz] = ZONE_CENTERS[zoneName] ?? ZONE_CENTERS.heart;
+  let x = isLeft ? -cx : cx;
+  if (x === 0) x = 0;
+  if (bot === ZONE_Z_BOT && top === ZONE_Z_TOP) {
+    return [x, cz];
+  }
+  let z: number;
+  if (zoneName === 'chase-high') {
+    z = top + (cz - ZONE_Z_TOP);
+  } else if (zoneName === 'chase-low') {
+    z = bot + (cz - ZONE_Z_BOT);
+  } else {
+    const frac = (cz - ZONE_Z_BOT) / (ZONE_Z_TOP - ZONE_Z_BOT);
+    z = bot + frac * (top - bot);
+  }
+  return [x, z];
+}
+
 /**
  * Returns whether a point (X, Z) is inside the rulebook strike zone.
  */
-export function isRulebookStrike(x: number, z: number): boolean {
+export function isRulebookStrike(
+  x: number,
+  z: number,
+  szBot?: number | null,
+  szTop?: number | null,
+): boolean {
+  const [bot, top] = resolveZoneBounds(szBot, szTop);
   const dx = Math.max(ZONE_X_MIN - x, 0, x - ZONE_X_MAX);
-  const dz = Math.max(ZONE_Z_BOT - z, 0, z - ZONE_Z_TOP);
+  const dz = Math.max(bot - z, 0, z - top);
   return dx * dx + dz * dz <= BALL_RADIUS_FT * BALL_RADIUS_FT;
 }
 
 /**
  * Categorizes a 2D coordinate into HEART, SHADOW, CHASE, or WASTE.
  */
-export function classifyGamedayZone(x: number, z: number): GamedayZoneCategory {
+export function classifyGamedayZone(
+  x: number,
+  z: number,
+  szBot?: number | null,
+  szTop?: number | null,
+): GamedayZoneCategory {
+  const [bot, top] = resolveZoneBounds(szBot, szTop);
+  const h = top - bot;
+  const heartBot = bot + 0.25 * h;
+  const heartTop = bot + 0.75 * h;
+
   // 1. Heart: Inner 50% box
   if (
     x >= HEART_X_MIN &&
     x <= HEART_X_MAX &&
-    z >= HEART_Z_BOT &&
-    z <= HEART_Z_TOP
+    z >= heartBot &&
+    z <= heartTop
   ) {
     return 'HEART';
   }
@@ -459,8 +546,8 @@ export function classifyGamedayZone(x: number, z: number): GamedayZoneCategory {
   if (
     x >= ZONE_X_MIN - SHADOW_BORDER_FT &&
     x <= ZONE_X_MAX + SHADOW_BORDER_FT &&
-    z >= ZONE_Z_BOT - SHADOW_BORDER_FT &&
-    z <= ZONE_Z_TOP + SHADOW_BORDER_FT
+    z >= bot - SHADOW_BORDER_FT &&
+    z <= top + SHADOW_BORDER_FT
   ) {
     return 'SHADOW';
   }
@@ -468,8 +555,8 @@ export function classifyGamedayZone(x: number, z: number): GamedayZoneCategory {
   if (
     x >= ZONE_X_MIN - CHASE_BORDER_FT &&
     x <= ZONE_X_MAX + CHASE_BORDER_FT &&
-    z >= ZONE_Z_BOT - CHASE_BORDER_FT &&
-    z <= ZONE_Z_TOP + CHASE_BORDER_FT
+    z >= bot - CHASE_BORDER_FT &&
+    z <= top + CHASE_BORDER_FT
   ) {
     return 'CHASE';
   }
@@ -480,37 +567,19 @@ export function classifyGamedayZone(x: number, z: number): GamedayZoneCategory {
 /**
  * Maps standard 13 strike zone names into nominal Statcast (X, Z) target coordinates in feet.
  */
-export function getZoneNominalTarget(zoneName: string): { x: number; z: number; category: GamedayZoneCategory } {
-  switch (zoneName.toLowerCase()) {
-    case 'upper-in':
-      return { x: -0.55, z: 3.15, category: 'SHADOW' };
-    case 'upper-middle':
-      return { x: 0.00, z: 3.15, category: 'SHADOW' };
-    case 'upper-away':
-      return { x: 0.55, z: 3.15, category: 'SHADOW' };
-    case 'middle-in':
-      return { x: -0.55, z: 2.50, category: 'SHADOW' };
-    case 'heart':
-      return { x: 0.00, z: 2.50, category: 'HEART' };
-    case 'middle-away':
-      return { x: 0.55, z: 2.50, category: 'SHADOW' };
-    case 'lower-in':
-      return { x: -0.55, z: 1.70, category: 'SHADOW' };
-    case 'lower-middle':
-      return { x: 0.00, z: 1.70, category: 'SHADOW' };
-    case 'lower-away':
-      return { x: 0.55, z: 1.70, category: 'SHADOW' };
-    case 'chase-high':
-      return { x: 0.00, z: 3.85, category: 'CHASE' };
-    case 'chase-low':
-      return { x: 0.00, z: 1.05, category: 'CHASE' };
-    case 'chase-in':
-      return { x: -1.05, z: 2.50, category: 'CHASE' };
-    case 'chase-away':
-      return { x: 1.05, z: 2.50, category: 'CHASE' };
-    default:
-      return { x: 0.00, z: 2.50, category: 'HEART' };
-  }
+export function getZoneNominalTarget(
+  zoneName: string,
+  szBot?: number | null,
+  szTop?: number | null,
+  batterSide: 'L' | 'R' = 'R',
+): { x: number; z: number; category: GamedayZoneCategory } {
+  const [bot, top] = resolveZoneBounds(szBot, szTop);
+  const isLeft = isLeftBatter(batterSide);
+  const rawName = (zoneName || 'heart').toLowerCase().trim();
+  const cleanName = rawName in ZONE_CENTERS ? rawName : 'heart';
+  const [x, z] = scaleZoneCenter(cleanName, bot, top, isLeft);
+  const category = classifyGamedayZone(x, z, bot, top);
+  return { x, z, category };
 }
 
 // ─── Zone Aim Regions ─────────────────────────────────────────────────────────
@@ -606,8 +675,48 @@ export const ZONE_TARGET_BOUNDS: Record<string, [number, number, number, number]
   ],
 };
 
-export function getZoneTargetBounds(zoneName: string): [number, number, number, number] {
-  return ZONE_TARGET_BOUNDS[(zoneName || 'heart').toLowerCase().trim()] ?? ZONE_TARGET_BOUNDS.heart;
+export function getZoneTargetBounds(
+  zoneName: string,
+  szBot?: number | null,
+  szTop?: number | null,
+  batterSide: 'L' | 'R' = 'R',
+): [number, number, number, number] {
+  const rawName = (zoneName || 'heart').toLowerCase().trim();
+  const cleanName = rawName in ZONE_TARGET_BOUNDS ? rawName : 'heart';
+  const [bot, top] = resolveZoneBounds(szBot, szTop);
+  let [xMin, xMax, zMin, zMax] = ZONE_TARGET_BOUNDS[cleanName];
+
+  if (bot !== ZONE_Z_BOT || top !== ZONE_Z_TOP) {
+    const rowHeight = (top - bot) / 3;
+    if (cleanName.startsWith('upper-')) {
+      zMin = top - rowHeight;
+      zMax = top;
+    } else if (cleanName.startsWith('middle-') || cleanName === 'heart') {
+      zMin = bot + rowHeight;
+      zMax = top - rowHeight;
+    } else if (cleanName.startsWith('lower-')) {
+      zMin = bot;
+      zMax = bot + rowHeight;
+    } else if (cleanName === 'chase-high') {
+      zMin = top + SHADOW_BORDER_FT + CHASE_INNER_INSET_FT;
+      zMax = top + CHASE_BORDER_FT;
+    } else if (cleanName === 'chase-low') {
+      zMin = bot - CHASE_BORDER_FT;
+      zMax = bot - SHADOW_BORDER_FT - CHASE_INNER_INSET_FT;
+    } else {
+      zMin = bot;
+      zMax = top;
+    }
+  }
+
+  if (isLeftBatter(batterSide)) {
+    const nextMin = -xMax;
+    const nextMax = -xMin;
+    xMin = nextMin;
+    xMax = nextMax;
+  }
+
+  return [xMin, xMax, zMin, zMax];
 }
 
 /**
@@ -617,11 +726,15 @@ export function getZoneTargetBounds(zoneName: string): [number, number, number, 
 export function sampleZoneTarget(
   zoneName: string,
   rng: () => number = Math.random,
+  szBot?: number | null,
+  szTop?: number | null,
+  batterSide: 'L' | 'R' = 'R',
 ): { x: number; z: number; category: GamedayZoneCategory } {
-  const [xMin, xMax, zMin, zMax] = getZoneTargetBounds(zoneName);
+  const [bot, top] = resolveZoneBounds(szBot, szTop);
+  const [xMin, xMax, zMin, zMax] = getZoneTargetBounds(zoneName, bot, top, batterSide);
   const x = xMin + (xMax - xMin) * rng();
   const z = zMin + (zMax - zMin) * rng();
-  return { x, z, category: classifyGamedayZone(x, z) };
+  return { x, z, category: classifyGamedayZone(x, z, bot, top) };
 }
 
 // ─── SVG Coordinate Normalization ─────────────────────────────────────────────

@@ -161,12 +161,13 @@ describe('PitchTrailPreview scene composition', () => {
 });
 
 describe('PitchTrailPreview native-safety and input stability', () => {
-  it('renders the final BaseballMesh, disposes resources, and avoids useFrame', () => {
+  it('renders only mirage trail objects without a duplicate BaseballMesh, disposes resources, and avoids useFrame', () => {
     const source = readComponent('PitchTrailPreview.tsx');
     assert.match(source, /disposables\.forEach\([\s\S]*?dispose/);
     assert.match(source, /preview\?\.pitch\?\.name/);
-    assert.match(source, /<BaseballMesh[\s\S]*?radius=\{0\.12\}/);
-    assert.match(source, /trailScene\.finalPoint\.x/);
+    assert.doesNotMatch(source, /<BaseballMesh/);
+    assert.doesNotMatch(source, /import\s+\{\s*BaseballMesh\s*\}/);
+    assert.doesNotMatch(source, /sphereGeometry/);
     assert.doesNotMatch(source, /useFrame\(/);
     assert.doesNotMatch(source, /pulseMaterials/);
     assert.doesNotMatch(source, /trail-tapered/);

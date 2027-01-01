@@ -33,18 +33,47 @@ class StrikeZone:
     def __getitem__(self, item):
         return self.grid.get(item, self.grid['INNER'])
 
-    def get_target_coords(self, zone_name: str) -> Tuple[float, float]:
+    def get_target_coords(
+        self,
+        zone_name: str,
+        sz_bot: Optional[float] = None,
+        sz_top: Optional[float] = None,
+        batter_side: str = 'R',
+    ) -> Tuple[float, float]:
         """Returns nominal (x, z) feet for a zone label."""
-        return ZONE_CENTERS.get((zone_name or 'heart').lower(), (0.0, 2.50))
+        x, z, _ = get_zone_nominal_target(
+            zone_name, sz_bot=sz_bot, sz_top=sz_top, batter_side=batter_side
+        )
+        return x, z
 
-    def is_strike(self, x: float, z: float) -> bool:
+    def is_strike(
+        self,
+        x: float,
+        z: float,
+        sz_bot: Optional[float] = None,
+        sz_top: Optional[float] = None,
+    ) -> bool:
         """Determines if (x, z) coordinate lands in the rulebook strike zone."""
-        return is_rulebook_strike(x, z)
+        return is_rulebook_strike(x, z, sz_bot=sz_bot, sz_top=sz_top)
 
-    def classify_zone(self, x: float, z: float) -> str:
+    def classify_zone(
+        self,
+        x: float,
+        z: float,
+        sz_bot: Optional[float] = None,
+        sz_top: Optional[float] = None,
+    ) -> str:
         """Classifies coordinate into HEART, SHADOW, CHASE, or WASTE."""
-        return classify_gameday_zone(x, z)
+        return classify_gameday_zone(x, z, sz_bot=sz_bot, sz_top=sz_top)
 
-    def get_zone_nominal_target(self, zone_name: str) -> Tuple[float, float, str]:
+    def get_zone_nominal_target(
+        self,
+        zone_name: str,
+        sz_bot: Optional[float] = None,
+        sz_top: Optional[float] = None,
+        batter_side: str = 'R',
+    ) -> Tuple[float, float, str]:
         """Returns nominal (x, z) and zone category for a discrete target name."""
-        return get_zone_nominal_target(zone_name)
+        return get_zone_nominal_target(
+            zone_name, sz_bot=sz_bot, sz_top=sz_top, batter_side=batter_side
+        )

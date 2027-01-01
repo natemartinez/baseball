@@ -406,14 +406,14 @@ def _classify_contact_tier(ev_mph: float, la_deg: float) -> str:
 class Bat:
     """Unified bat instance that resolves swings against an analytical pitch path."""
 
-    def __init__(self, spec: BatSpec, hot_zones: Dict[str, float]) -> None:
+    def __init__(self, spec: BatSpec, zone_xwoba: Dict[str, float]) -> None:
         self.spec = spec
-        self.hot_zones = dict(hot_zones or {})
+        self.zone_xwoba = dict(zone_xwoba or {})
 
     @classmethod
     def from_ratings(cls, ratings: InGameBatterRatings) -> "Bat":
         """Creates a `Bat` from a batter's `InGameBatterRatings`."""
-        return cls(spec=BatSpec.from_ratings(ratings), hot_zones=ratings.hot_zones)
+        return cls(spec=BatSpec.from_ratings(ratings), zone_xwoba=ratings.zone_xwoba)
 
     def resolve_swing(
         self,
@@ -550,8 +550,9 @@ class Bat:
             horiz_fps = math.sqrt(exit_x * exit_x + exit_z * exit_z)
             bat_speed_fps = math.sqrt(bat_vel[0] * bat_vel[0] + bat_vel[2] * bat_vel[2])
 
-            slg = self.hot_zones.get(actual_zone_name, 0.400)
-            zone_mult = 1.0 + (slg - 0.400) * 0.25
+            raw_xwoba = self.zone_xwoba.get(actual_zone_name)
+            xwoba = 0.315 if raw_xwoba is None else float(raw_xwoba)
+            zone_mult = 1.0 + (xwoba - 0.315) * 0.45
             raw_ev_mph = (speed_fps / MPH_TO_FPS) * zone_mult
             raw_eff = delivery.get("pitch_effectiveness")
             eff = 80.0 if raw_eff is None else float(raw_eff)

@@ -164,14 +164,16 @@ def _discipline_factor(vision: Any, strike: bool, config: Dict[str, Any]) -> flo
 
 
 def _hot_cold_factor(
-    hot_zones: Dict[str, float],
+    zone_xwoba: Dict[str, float],
     zone_name: str,
     strike: bool,
     config: Dict[str, Any],
 ) -> float:
     hot_cold_cfg = config['hot_cold']
-    slugging = _number(hot_zones.get(zone_name, hot_cold_cfg['center']), float(hot_cold_cfg['center']))
-    return _directional(hot_cold_cfg, strike) * _z_score(slugging, hot_cold_cfg)
+    center = float(hot_cold_cfg['center'])
+    raw_xwoba = None if zone_xwoba is None else zone_xwoba.get(zone_name)
+    xwoba = center if raw_xwoba is None else _number(raw_xwoba, center)
+    return _directional(hot_cold_cfg, strike) * _z_score(xwoba, hot_cold_cfg)
 
 
 def _pitch_factors(
@@ -464,7 +466,7 @@ class BatterStrategy:
             'count': count_factor,
             'two_strike': two_strike_factor,
             'discipline': _discipline_factor(getattr(self.ratings, 'vision', config['discipline']['center']), strike, config),
-            'hot_cold': _hot_cold_factor(self.ratings.hot_zones, info['zone_name'], strike, config),
+            'hot_cold': _hot_cold_factor(self.ratings.zone_xwoba, info['zone_name'], strike, config),
             **_pitch_factors(info, strikes, pitcher_ratings, config),
             'sequence': _sequence_factor(
                 sequence, info['pitch_category'], info['zone_name'], zone_class, strike, config

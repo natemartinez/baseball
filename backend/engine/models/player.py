@@ -1,4 +1,24 @@
+import math
 from typing import Any, Dict, List, Optional, Tuple
+
+DEFAULT_SZ_BOT = 1.50
+DEFAULT_SZ_TOP = 3.50
+SZ_MIN_FT = 0.5
+SZ_MAX_FT = 5.5
+SZ_BOT_HEIGHT_RATIO = 0.270
+SZ_TOP_HEIGHT_RATIO = 0.535
+
+_NUMERIC_ZONE_MAP: Dict[int, str] = {
+    1: "upper-in",
+    2: "upper-middle",
+    3: "upper-away",
+    4: "middle-in",
+    5: "heart",
+    6: "middle-away",
+    7: "lower-in",
+    8: "lower-middle",
+    9: "lower-away",
+}
 
 DEFENSIVE_RATING_KEYS: Tuple[str, ...] = (
     "reaction",
@@ -116,6 +136,71 @@ def _clamp_unit(rating: float) -> float:
     return max(0.0, min(100.0, float(rating))) / 100.0
 
 
+def _to_finite_float(val: Any) -> Optional[float]:
+    """Converts a non-bool value to a finite float, returning None if invalid."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _valid_zone_pair(bot: Any, top: Any) -> Optional[Tuple[float, float]]:
+    """Validates an all-or-nothing (sz_bot, sz_top) pair within (0.5, 5.5) ft."""
+    bot_f = _to_finite_float(bot)
+    top_f = _to_finite_float(top)
+    if bot_f is None or top_f is None:
+        return None
+    if not (SZ_MIN_FT < bot_f < top_f < SZ_MAX_FT):
+        return None
+    return (bot_f, top_f)
+
+
+def _resolve_zone_key(raw_name: Any) -> Optional[str]:
+    """Maps numeric 1-9 or string zone identifiers to canonical zone names."""
+    if raw_name is None or isinstance(raw_name, bool):
+        return None
+    if isinstance(raw_name, int) and raw_name in _NUMERIC_ZONE_MAP:
+        return _NUMERIC_ZONE_MAP[raw_name]
+    text = str(raw_name).strip()
+    if not text:
+        return None
+    if text.isdigit() and int(text) in _NUMERIC_ZONE_MAP:
+        return _NUMERIC_ZONE_MAP[int(text)]
+    return text
+
+
+def _parse_zone_xwoba(raw_zones: Any) -> Dict[str, float]:
+    """Parses explicit zone_xwoba dicts or xwOBA-bearing list entries, preserving 0.0."""
+    parsed: Dict[str, float] = {}
+    if isinstance(raw_zones, dict):
+        for raw_key, raw_val in raw_zones.items():
+            val = _to_finite_float(raw_val)
+            if val is None:
+                continue
+            zone_key = _resolve_zone_key(raw_key)
+            if zone_key is not None:
+                parsed[zone_key] = val
+    elif isinstance(raw_zones, list):
+        for item in raw_zones:
+            if not isinstance(item, dict) or "xwoba" not in item:
+                continue
+            val = _to_finite_float(item.get("xwoba"))
+            if val is None:
+                continue
+            raw_name = item.get("name")
+            if raw_name is None or (isinstance(raw_name, str) and not raw_name.strip()):
+                raw_name = item.get("zone")
+            zone_key = _resolve_zone_key(raw_name)
+            if zone_key is not None:
+                parsed[zone_key] = val
+    return parsed
+
+
 def hydrate_fielder_ratings(raw: Dict[str, Any], position: str = "DH") -> Dict[str, float]:
     """
     Hydrates defensive sub-ratings and kinematic envelopes from raw player ratings,
@@ -210,6 +295,9 @@ class Player:
         jersey_number: Optional[Any] = None,
         season_stats: Optional[Dict[str, Any]] = None,
         live_game_stats: Optional[Dict[str, Any]] = None,
+        sz_bot: Optional[float] = None,
+        sz_top: Optional[float] = None,
+        zone_xwoba: Optional[Dict[str, float]] = None,
     ):
         self.id = id
         self.name = name
@@ -234,6 +322,9 @@ class Player:
         # Normalized game engine attributes
         self.ratings: Dict[str, float] = ratings or {}
         self.zones: Dict[str, float] = zones or {}
+        self.zone_xwoba: Dict[str, float] = _parse_zone_xwoba(zone_xwoba)
+        self.sz_bot: Optional[float] = _to_finite_float(sz_bot)
+        self.sz_top: Optional[float] = _to_finite_float(sz_top)
         self.traits: List[Dict[str, Any]] = traits or []
         self.vitals: Dict[str, Any] = dict(vitals or {})
         if "throws" not in self.vitals and self.throws:
@@ -388,23 +479,13 @@ class Player:
             ratings_map = {k: float(v) for k, v in ratings_raw.items()}
 
         # 2. Normalize zones: list of dicts or direct map -> Dict[str, float]
-        NUMERIC_ZONE_MAP = {
-            1: "upper-in",    2: "upper-middle", 3: "upper-away",
-            4: "middle-in",   5: "heart",        6: "middle-away",
-            7: "lower-in",    8: "lower-middle", 9: "lower-away",
-        }
         zones_raw = raw.get("zones") or raw.get("hot_zones") or {}
         zones_map: Dict[str, float] = {}
         if isinstance(zones_raw, list):
             for z in zones_raw:
                 if isinstance(z, dict):
                     raw_name = z.get("name") or z.get("zone")
-                    if isinstance(raw_name, int) and raw_name in NUMERIC_ZONE_MAP:
-                        zone_key = NUMERIC_ZONE_MAP[raw_name]
-                    elif str(raw_name).isdigit() and int(raw_name) in NUMERIC_ZONE_MAP:
-                        zone_key = NUMERIC_ZONE_MAP[int(raw_name)]
-                    else:
-                        zone_key = str(raw_name or "heart")
+                    zone_key = _resolve_zone_key(raw_name) or "heart"
 
                     slugging = z.get("slugging", z.get("slg"))
                     if slugging is None:
@@ -419,6 +500,19 @@ class Player:
                     zones_map[zone_key] = round(float(slugging), 3)
         elif isinstance(zones_raw, dict):
             zones_map = {k: float(v) for k, v in zones_raw.items()}
+
+        zone_xwoba_raw = raw.get("zone_xwoba")
+        if zone_xwoba_raw is not None:
+            zone_xwoba_map = _parse_zone_xwoba(zone_xwoba_raw)
+        else:
+            zone_xwoba_map = {}
+            for candidate_key in ("hot_zones", "zones"):
+                candidate = raw.get(candidate_key)
+                if isinstance(candidate, list):
+                    parsed = _parse_zone_xwoba(candidate)
+                    if parsed:
+                        zone_xwoba_map = parsed
+                        break
 
         # 3. Resolve fielding rating
         field_rating = int(raw.get("field_rating") or ratings_map.get("Fielding", 50))
@@ -510,6 +604,9 @@ class Player:
             jersey_number=raw.get("jersey_number"),
             season_stats=raw.get("season_stats"),
             live_game_stats=raw.get("live_game_stats"),
+            sz_bot=raw.get("sz_bot"),
+            sz_top=raw.get("sz_top"),
+            zone_xwoba=zone_xwoba_map,
         )
 
     @classmethod
@@ -545,6 +642,9 @@ class Player:
             "release_point_ft": dict(self.release_point_ft),
             "ratings": dict(self.ratings),
             "zones": dict(self.zones),
+            "zone_xwoba": dict(self.zone_xwoba),
+            "sz_bot": self.sz_bot,
+            "sz_top": self.sz_top,
             "traits": list(self.traits),
             "vitals": dict(self.vitals),
             "stats": list(self.stats),
@@ -668,6 +768,36 @@ class Player:
             inches = int(match.group(2))
             return feet * 12 + inches
         return None
+
+    def get_strike_zone_bounds(self) -> Tuple[float, float]:
+        """
+        Resolves per-batter (sz_bot, sz_top) in feet using all-or-nothing pairs:
+        (1) explicit (sz_bot, sz_top) -> (2) vitals strike_zone_bottom/top ->
+        (3) height_in * (0.270, 0.535) in ft -> (4) (1.50, 3.50) ft.
+        """
+        explicit_pair = _valid_zone_pair(self.sz_bot, self.sz_top)
+        if explicit_pair is not None:
+            return explicit_pair
+
+        if self.vitals:
+            vitals_pair = _valid_zone_pair(
+                self.vitals.get("strike_zone_bottom"),
+                self.vitals.get("strike_zone_top"),
+            )
+            if vitals_pair is not None:
+                return vitals_pair
+
+        height_in = self.get_height_inches()
+        if height_in is not None and height_in > 0:
+            height_ft = height_in / 12.0
+            height_pair = _valid_zone_pair(
+                round(height_ft * SZ_BOT_HEIGHT_RATIO, 3),
+                round(height_ft * SZ_TOP_HEIGHT_RATIO, 3),
+            )
+            if height_pair is not None:
+                return height_pair
+
+        return (DEFAULT_SZ_BOT, DEFAULT_SZ_TOP)
 
     def check_position_gates(self, position: str) -> Tuple[bool, float, List[str]]:
         """

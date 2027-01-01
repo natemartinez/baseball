@@ -418,7 +418,7 @@ def _ratings() -> InGameBatterRatings:
         speed=50.0,
         effective_contact=60.0,
         effective_discipline=60.0,
-        hot_zones={},
+        zone_xwoba={},
     )
 
 

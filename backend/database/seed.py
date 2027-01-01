@@ -8,6 +8,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -102,7 +103,12 @@ def load_profiles(profiles_path=None) -> list:
     return []
 
 
-def merge_players_seed(base_players: list, profile_players: list) -> list:
+def merge_players_seed(
+    base_players: list,
+    profile_players: list,
+    *,
+    zones_only: bool = False,
+) -> list:
     """
     Merges generated Statcast profiles into base seed player records.
 
@@ -110,6 +116,8 @@ def merge_players_seed(base_players: list, profile_players: list) -> list:
     Base identity fields (id, team, jersey, position/role, handedness) are
     preserved for existing seed players; performance fields from statcast
     profiles override them, while fallback profiles only fill missing fields.
+    When ``zones_only=True``, only ``zone_xwoba`` is overlaid onto matching
+    curated players so ratings, arsenals, motion_bio, and vitals stay intact.
     """
     merged = [copy.deepcopy(p) for p in (base_players or [])]
     by_name = {}
@@ -135,6 +143,14 @@ def merge_players_seed(base_players: list, profile_players: list) -> list:
 
         if match_idx is not None:
             base = merged[match_idx]
+            if zones_only:
+                if not is_fallback:
+                    zone_xwoba = profile.get('zone_xwoba')
+                    if isinstance(zone_xwoba, (list, dict)) and zone_xwoba:
+                        base['zone_xwoba'] = zone_xwoba
+                if profile.get('mlb_id') is not None and base.get('mlb_id') is None:
+                    base['mlb_id'] = profile.get('mlb_id')
+                continue
             if is_fallback:
                 # Fallback profiles never overwrite curated data; only fill gaps.
                 for key, value in profile.items():
@@ -154,7 +170,12 @@ def merge_players_seed(base_players: list, profile_players: list) -> list:
                         if isinstance(value, dict):
                             merged_map.update(value)
                         base[key] = merged_map
+                    elif key == 'vitals':
+                        if not base.get('vitals') and isinstance(value, dict):
+                            base['vitals'] = dict(value)
                     elif key == 'arsenal' and isinstance(value, list) and value:
+                        base[key] = value
+                    elif key == 'zone_xwoba' and isinstance(value, (list, dict)) and value:
                         base[key] = value
                     elif key == 'hot_zones' and isinstance(value, list) and value:
                         base[key] = value
@@ -174,6 +195,8 @@ def merge_players_seed(base_players: list, profile_players: list) -> list:
             continue
 
         # New player not present in the base seed fixture.
+        if zones_only:
+            continue
         record = profile
         record.pop('profile_source', None)
         record.pop('profile_confidence', None)
@@ -205,24 +228,103 @@ def load_players_seed(profiles_path=None, use_statcast_profiles: bool = False) -
             print(f'Warning: Failed to load from {SEED_DATA_PATH}: {e}')
 
     resolved_profiles = None
+    require_profiles = False
     if profiles_path:
         resolved_profiles = Path(profiles_path)
+        require_profiles = True
     elif use_statcast_profiles:
-        resolved_profiles = STATCAST_PROFILES_PATH
+        resolved_profiles = Path(STATCAST_PROFILES_PATH)
+        require_profiles = True
+    elif Path(STATCAST_PROFILES_PATH).exists():
+        resolved_profiles = Path(STATCAST_PROFILES_PATH)
 
     if resolved_profiles is not None:
         if not resolved_profiles.exists():
-            raise FileNotFoundError(
-                f'Statcast profiles file not found: {resolved_profiles}. '
-                'Run scripts/build_player_profiles.py first.'
+            if require_profiles:
+                raise FileNotFoundError(
+                    f'Statcast profiles file not found: {resolved_profiles}. '
+                    'Run scripts/build_player_profiles.py first.'
+                )
+        else:
+            profile_players = load_profiles(resolved_profiles)
+            zones_only = not require_profiles
+            base_players = merge_players_seed(
+                base_players,
+                profile_players,
+                zones_only=zones_only,
             )
-        profile_players = load_profiles(resolved_profiles)
-        base_players = merge_players_seed(base_players, profile_players)
-        print(
-            f'Loaded {len(profile_players)} Statcast profile record(s) from {resolved_profiles}'
-        )
+            mode = 'zone_xwoba' if zones_only else 'full profile'
+            print(
+                f'Loaded {len(profile_players)} Statcast profile record(s) ({mode}) from {resolved_profiles}'
+            )
 
     return base_players
+
+
+_NUMERIC_ZONE_MAP = {
+    1: 'upper-in',    2: 'upper-middle', 3: 'upper-away',
+    4: 'middle-in',   5: 'heart',        6: 'middle-away',
+    7: 'lower-in',    8: 'lower-middle', 9: 'lower-away',
+}
+
+
+def _parse_finite_xwoba(raw_xwoba):
+    """Returns rounded finite float for an xwOBA value (preserving 0.0), or None."""
+    if raw_xwoba is None or isinstance(raw_xwoba, bool):
+        return None
+    try:
+        val = float(raw_xwoba)
+    except (TypeError, ValueError):
+        return None
+    return round(val, 3) if math.isfinite(val) else None
+
+
+def _resolve_zone_name(raw_name):
+    """Normalizes numeric 1-9 or string zone identifiers to canonical zone names."""
+    if raw_name is None or isinstance(raw_name, bool):
+        return None
+    if isinstance(raw_name, int) and raw_name in _NUMERIC_ZONE_MAP:
+        return _NUMERIC_ZONE_MAP[raw_name]
+    text = str(raw_name).strip()
+    if not text:
+        return None
+    if text.isdigit() and int(text) in _NUMERIC_ZONE_MAP:
+        return _NUMERIC_ZONE_MAP[int(text)]
+    return text
+
+
+def _extract_zone_xwoba_entries(player: dict) -> list:
+    """Extracts xwOBA-bearing zone dicts for add_player(), ignoring SLG-only entries."""
+    raw_zone_xwoba = player.get('zone_xwoba')
+    raw_zones = raw_zone_xwoba if raw_zone_xwoba else (player.get('hot_zones') or player.get('zones') or [])
+    entries = []
+
+    if isinstance(raw_zones, list):
+        for item in raw_zones:
+            if not isinstance(item, dict) or 'xwoba' not in item:
+                continue
+            xwoba_val = _parse_finite_xwoba(item.get('xwoba'))
+            if xwoba_val is None:
+                continue
+            raw_name = item.get('name')
+            if raw_name is None or (isinstance(raw_name, str) and not raw_name.strip()):
+                raw_name = item.get('zone')
+            zone_name = _resolve_zone_name(raw_name)
+            if zone_name is None:
+                continue
+            entry = dict(item)
+            entry['zone'] = zone_name
+            entry['xwoba'] = xwoba_val
+            entries.append(entry)
+    elif isinstance(raw_zones, dict) and isinstance(raw_zone_xwoba, dict) and raw_zone_xwoba:
+        for raw_name, raw_xwoba in raw_zones.items():
+            xwoba_val = _parse_finite_xwoba(raw_xwoba)
+            zone_name = _resolve_zone_name(raw_name)
+            if xwoba_val is None or zone_name is None:
+                continue
+            entries.append({'zone': zone_name, 'xwoba': xwoba_val})
+
+    return entries
 
 
 def reset_database() -> None:
@@ -266,12 +368,6 @@ def run_seed(
         'New York Mets': 'New York Mets'
     }
 
-    NUMERIC_ZONE_MAP = {
-        1: 'upper-in',    2: 'upper-middle', 3: 'upper-away',
-        4: 'middle-in',   5: 'heart',        6: 'middle-away',
-        7: 'lower-in',    8: 'lower-middle', 9: 'lower-away',
-    }
-
     batting_order_counts = {}
 
     for p in raw_players:
@@ -300,42 +396,8 @@ def run_seed(
         throws = p.get('throws', 'R')
         bats = p.get('bats', 'R')
 
-        # Convert hot_zones / zones for batters
-        zones_list = []
-        raw_zones = p.get('hot_zones') or p.get('zones') or []
-        if isinstance(raw_zones, list):
-            for item in raw_zones:
-                if not isinstance(item, dict):
-                    continue
-                raw_name = item.get('name') or item.get('zone')
-                if isinstance(raw_name, int) and raw_name in NUMERIC_ZONE_MAP:
-                    zone_name = NUMERIC_ZONE_MAP[raw_name]
-                elif str(raw_name).isdigit() and int(raw_name) in NUMERIC_ZONE_MAP:
-                    zone_name = NUMERIC_ZONE_MAP[int(raw_name)]
-                else:
-                    zone_name = str(raw_name or 'heart')
-
-                slugging = item.get('slugging', item.get('slg'))
-                if slugging is None:
-                    multiplier = item.get('slg_multiplier', item.get('multiplier'))
-                    if multiplier is not None:
-                        try:
-                            slugging = LEAGUE_AVG_SLG * float(multiplier)
-                        except (TypeError, ValueError):
-                            slugging = None
-                if slugging is None:
-                    slugging = LEAGUE_AVG_SLG
-
-                zone_entry = dict(item)
-                zone_entry['zone'] = zone_name
-                zone_entry['slugging'] = round(float(slugging), 3)
-                zones_list.append(zone_entry)
-        elif isinstance(raw_zones, dict):
-            for z, slg in raw_zones.items():
-                value = float(slg)
-                if value > 1.0:
-                    value = LEAGUE_AVG_SLG * value
-                zones_list.append({'zone': z, 'slugging': round(value, 3)})
+        # Extract xwOBA-bearing zones for batters (legacy SLG-only entries ignored)
+        zones_list = _extract_zone_xwoba_entries(p)
 
         traits_list = p.get('traits', [])
 
@@ -370,7 +432,11 @@ def run_seed(
 
     _record_seed_metadata(
         season=season,
-        profiles_applied=bool(profiles_path or use_statcast_profiles),
+        profiles_applied=bool(
+            profiles_path
+            or use_statcast_profiles
+            or Path(STATCAST_PROFILES_PATH).exists()
+        ),
     )
     print('Database seeding completed successfully.')
 

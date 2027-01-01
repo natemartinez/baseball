@@ -507,7 +507,7 @@ describe('PitchSelectorWidget State Manager Logic', () => {
     assert.match(screenSource, /left: sidePitchSelectorLayout\.left/);
     assert.match(
       screenSource,
-      /const sidePitchSelectorMaxHeight = Math\.max\(\s*0,\s*Math\.floor\(zoneBottomPx - zoneTopPx\)/,
+      /const sidePitchSelectorMaxHeight = Math\.max\(\s*0,\s*Math\.floor\(sideSelectorAvailableHeight \/ hudScale\)/,
     );
     assert.match(screenSource, /maxHeight: sidePitchSelectorMaxHeight/);
     assert.match(screenSource, /maxHeight=\{sidePitchSelectorMaxHeight\}/);

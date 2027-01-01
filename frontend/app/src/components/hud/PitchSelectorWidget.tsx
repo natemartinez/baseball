@@ -921,13 +921,13 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   pitchInfoTitle: {
-    fontSize: 8,
+    fontSize: 9.5,
     fontWeight: '800',
     letterSpacing: 0.8,
     color: Colors.textSecondary,
   },
   pitchInfoRow: {
-    gap: 1,
+    gap: 2,
   },
   pitchInfoRowHeader: {
     flexDirection: 'row',
@@ -945,22 +945,22 @@ const styles = StyleSheet.create({
   },
   pitchInfoName: {
     flex: 1,
-    fontSize: 10,
+    fontSize: 11.5,
     fontWeight: '800',
     color: Colors.textPrimary,
   },
   pitchInfoTier: {
-    fontSize: 7.5,
+    fontSize: 9,
     fontWeight: '900',
     letterSpacing: 0.4,
     borderWidth: 1,
     borderRadius: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 0.5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
     backgroundColor: 'transparent',
   },
   pitchInfoMeta: {
-    fontSize: 8.5,
+    fontSize: 10,
     fontWeight: '600',
     color: Colors.textSecondary,
     fontVariant: ['tabular-nums'],
@@ -989,7 +989,7 @@ const styles = StyleSheet.create({
   },
   metersPitcherName: {
     color: '#FFFFFF',
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
     letterSpacing: 0.4,
     paddingRight: 66,
@@ -1014,7 +1014,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   meterTitle: {
-    fontSize: 9,
+    fontSize: 10.5,
     fontWeight: '700',
     color: Colors.textSecondary,
     letterSpacing: 0.6,
@@ -1023,12 +1023,12 @@ const styles = StyleSheet.create({
     marginRight: 6,
   },
   meterValue: {
-    fontSize: 10,
+    fontSize: 11.5,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
   meterTrack: {
-    height: 6,
+    height: 7,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderRadius: 3,
     overflow: 'hidden',
@@ -1102,7 +1102,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   arsenalColumn: {
-    gap: 10,
+    gap: 8,
   },
   verticalFitFrame: {
     width: '100%',
@@ -1123,11 +1123,11 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   arsenalChipVertical: {
-    width: '58%',
-    alignSelf: 'center',
+    width: '100%',
+    alignSelf: 'stretch',
     minWidth: 0,
-    paddingHorizontal: 2,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
   },
   arsenalChipDisabled: { opacity: 0.45 },
   chipHoldFill: {

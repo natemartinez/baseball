@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 
-import { BaseballMesh } from './BaseballMesh';
 import type { PitchPathPoint } from './pitchPath';
 import {
   buildPitchTrailProfile,
@@ -194,23 +193,6 @@ export function PitchTrailPreview({
       {trailScene.objects.map((object) => (
         <primitive key={object.uuid} object={object} />
       ))}
-      <group
-        position={[
-          trailScene.finalPoint.x,
-          trailScene.finalPoint.y,
-          trailScene.finalPoint.z,
-        ]}
-      >
-        <BaseballMesh
-          radius={0.12}
-          fallback={
-            <mesh>
-              <sphereGeometry args={[0.12, 16, 16]} />
-              <meshBasicMaterial color="#ffffff" />
-            </mesh>
-          }
-        />
-      </group>
     </>
   );
 }

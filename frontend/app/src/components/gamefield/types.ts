@@ -78,6 +78,8 @@ export interface BattingLayerProps {
 export interface GameFieldProps {
   batter?: PlayerSummary | null;
   pitcher?: PlayerSummary | null;
+  szBot?: number;
+  szTop?: number;
   onPlateProjected?: (position: ProjectedPlatePosition) => void;
   activePitch?: ActivePitchData | null;
   onPitchComplete?: () => void;

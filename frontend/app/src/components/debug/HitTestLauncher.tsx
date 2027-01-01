@@ -50,6 +50,7 @@ export interface HitTestLauncherProps {
   onSetCameraMode?: (mode: GameCameraMode | null) => void;
   onSetCameraHold?: (hold: boolean) => void;
   onReset: () => void;
+  hudScale?: number;
 }
 
 const CONTACT_DELAY_MS = 160;
@@ -79,6 +80,7 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
   onSetCameraMode,
   onSetCameraHold,
   onReset,
+  hudScale = 1,
 }: HitTestLauncherProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
@@ -259,8 +261,21 @@ export const HitTestLauncher = React.memo(function HitTestLauncher({
     toggleBattedBallPaused,
   ]);
 
+  const safeHudScale = Number.isFinite(hudScale) && hudScale > 1 ? hudScale : 1;
+
   return (
-    <View pointerEvents="box-none" style={styles.container}>
+    <View
+      pointerEvents="box-none"
+      style={[
+        styles.container,
+        safeHudScale > 1 && {
+          top: Math.round(60 * safeHudScale),
+          right: Math.round(12 * safeHudScale),
+          transform: [{ scale: safeHudScale }],
+          transformOrigin: 'top right',
+        },
+      ]}
+    >
       {/* Floating Trigger Row */}
       {!isOpen && (
         <View style={styles.floatingRow}>

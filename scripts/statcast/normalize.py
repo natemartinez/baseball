@@ -89,6 +89,8 @@ NUMERIC_COLUMNS = (
     "hc_y",
     "hit_distance_sc",
     "delta_run_exp",
+    "estimated_woba_using_speedangle",
+    "woba_value",
 )
 
 INTEGER_COLUMNS = (
@@ -273,6 +275,10 @@ def normalize_statcast_with_report(
     # Numeric coercion.
     for col in NUMERIC_COLUMNS:
         df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    est_xwoba = df["estimated_woba_using_speedangle"]
+    woba_val = df["woba_value"]
+    df["xwoba"] = est_xwoba.where(est_xwoba.notna(), woba_val).astype(float)
 
     # Validate critical values.
     before = len(df)

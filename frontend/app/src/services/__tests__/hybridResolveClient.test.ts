@@ -22,7 +22,7 @@ function gameState(revision: number): GameState {
       power: 70,
       contact: 70,
       vision: 70,
-      hot_zones: {},
+      zone_xwoba: {},
       stats: {
         at_bats: 0,
         hits: 0,

@@ -31,6 +31,7 @@ import {
   getZoneNominalTarget,
   isRulebookStrike,
 } from '../services/gamedayMath';
+import { resolveBatterSide } from '../components/gamefield/battingMath';
 import { calculateStrategyAndIntent } from '../services/strategyEngine';
 import {
   calculateConfidenceDelta,
@@ -1419,11 +1420,19 @@ export const useGameStore = create<GameUiState & GameActions>((set, get) => ({
     // Keep the zone label in the same category as the target. A glove just
     // outside a corner is a ball; it should not inherit the nearest inner
     // corner's strike label.
-    const candidates = isRulebookStrike(x, z) ? INNER_ZONES : CHASE_ZONES;
+    const game = get().gameState;
+    const batter = game?.current_batter;
+    const szBot = batter?.sz_bot;
+    const szTop = batter?.sz_top;
+    const batterSide = resolveBatterSide(
+      batter?.handedness,
+      game?.current_pitcher?.throws,
+    );
+    const candidates = isRulebookStrike(x, z, szBot, szTop) ? INNER_ZONES : CHASE_ZONES;
     let best: string = candidates[0];
     let bestDist = Number.POSITIVE_INFINITY;
     for (const name of candidates) {
-      const center = getZoneNominalTarget(name);
+      const center = getZoneNominalTarget(name, szBot, szTop, batterSide);
       const dx = x - center.x;
       const dz = z - center.z;
       const dist = dx * dx + dz * dz;

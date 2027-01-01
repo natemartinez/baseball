@@ -5,6 +5,7 @@ import { StrategyDeciderWidget } from '../hud/StrategyDeciderWidget';
 import { StrikeZoneGridWidget } from '../hud/StrikeZoneGridWidget';
 import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
 import { getZoneNominalTarget } from '../../services/gamedayMath';
+import { resolveBatterSide } from '../gamefield/battingMath';
 import { Colors } from '../../theme/colors';
 
 interface StrategyPanelProps {
@@ -44,8 +45,19 @@ export function StrategyPanel({ embedded = false, onClose }: StrategyPanelProps)
     () => resolvePitchAnimation(selectedPitchItem),
     [selectedPitchItem],
   );
+  const resolvedBatterSide = resolveBatterSide(
+    currentBatter?.handedness,
+    currentPitcher?.throws,
+  );
+  const szBot = currentBatter?.sz_bot;
+  const szTop = currentBatter?.sz_top;
   const commandRating = selectedPitchItem?.control_rating ?? currentPitcher?.control ?? 82;
-  const defaultGlove = getZoneNominalTarget(selectedTargetZone || 'heart');
+  const defaultGlove = getZoneNominalTarget(
+    selectedTargetZone || 'heart',
+    szBot,
+    szTop,
+    resolvedBatterSide,
+  );
   const gloveTarget = customTargetCoords ?? { x: defaultGlove.x, z: defaultGlove.z };
 
   return (
@@ -80,6 +92,9 @@ export function StrategyPanel({ embedded = false, onClose }: StrategyPanelProps)
             selectedZone={selectedTargetZone ?? ''}
             onSelectZone={setSelectedTargetZone}
             currentBatter={currentBatter}
+            batterSide={resolvedBatterSide}
+            szBot={szBot}
+            szTop={szTop}
             latestPitch={latestPitch ?? pitchFeed[0]}
             atBatPitches={currentAtBatPitches}
             gloveTarget={gloveTarget}

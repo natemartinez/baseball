@@ -2,9 +2,19 @@ export type ZoneHeatVariant = 'selector' | 'field';
 export type BatterHeatSide = 'L' | 'R';
 export type CornerQuadrantId = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
-export const DEFAULT_ZONE_SLG = 0.35;
+export const DEFAULT_ZONE_XWOBA = 0.315;
 
-const INNER_ZONE_ROWS = [
+const XWOBA_NEUTRAL_LOW = 0.310;
+const XWOBA_NEUTRAL_HIGH = 0.320;
+const XWOBA_COLD_CLAMP = 0.200;
+const XWOBA_HOT_CLAMP = 0.480;
+
+const MAX_HEAT_ALPHA: Record<ZoneHeatVariant, number> = {
+  field: 0.55,
+  selector: 0.65,
+};
+
+export const INNER_ZONE_ROWS = [
   ['upper-in', 'upper-middle', 'upper-away'],
   ['middle-in', 'heart', 'middle-away'],
   ['lower-in', 'lower-middle', 'lower-away'],
@@ -23,12 +33,12 @@ const CORNER_QUADRANT_DEFS: ReadonlyArray<{
 
 export interface InnerZoneHeatCell {
   zoneId: string;
-  slg: number;
+  xwoba: number;
 }
 
 export interface CornerQuadrantHeat {
   id: CornerQuadrantId;
-  slg: number;
+  xwoba: number;
   zones: [string, string];
 }
 
@@ -86,41 +96,56 @@ export function buildOuterLZonePolygons(
   };
 }
 
-export function getZoneSlg(
-  hotZones: Record<string, number> | null | undefined,
+export function getZoneXwoba(
+  zoneXwoba: Record<string, number> | null | undefined,
   zoneId: string,
 ): number {
-  const value = hotZones?.[zoneId];
-  return typeof value === 'number' && Number.isFinite(value) ? value : DEFAULT_ZONE_SLG;
+  const value = zoneXwoba?.[zoneId];
+  return typeof value === 'number' && Number.isFinite(value) ? value : DEFAULT_ZONE_XWOBA;
 }
 
+/**
+ * Diverging MLB xwOBA heatmap color scale centered on the league-average
+ * neutral band [0.310, 0.320]. Cold zones ramp blue down to 0.200; hot zones
+ * ramp red up to 0.480.
+ */
 export function resolveZoneHeatColor(
-  slg: number,
+  xwoba: number,
   variant: ZoneHeatVariant = 'selector',
 ): string {
-  const value = Number.isFinite(slg) ? slg : DEFAULT_ZONE_SLG;
-  if (variant === 'field') {
-    if (value >= 0.8) return 'rgba(220, 38, 38, 0.42)';
-    if (value >= 0.6) return 'rgba(249, 115, 22, 0.36)';
-    if (value >= 0.45) return 'rgba(245, 158, 11, 0.24)';
-    if (value >= 0.3) return 'rgba(56, 189, 248, 0.22)';
-    return 'rgba(37, 99, 235, 0.34)';
+  if (typeof xwoba !== 'number' || !Number.isFinite(xwoba)) {
+    return 'transparent';
   }
-  if (value >= 0.8) return 'rgba(183, 28, 28, 0.65)';
-  if (value >= 0.6) return 'rgba(191, 54, 12, 0.62)';
-  if (value >= 0.45) return 'rgba(255, 143, 0, 0.5)';
-  if (value >= 0.3) return 'rgba(56, 189, 248, 0.3)';
-  return 'rgba(37, 99, 235, 0.42)';
+  if (xwoba >= XWOBA_NEUTRAL_LOW && xwoba <= XWOBA_NEUTRAL_HIGH) {
+    return 'transparent';
+  }
+
+  const maxAlpha = MAX_HEAT_ALPHA[variant];
+  if (xwoba < XWOBA_NEUTRAL_LOW) {
+    const t = Math.min(
+      1,
+      Math.max(0, (XWOBA_NEUTRAL_LOW - xwoba) / (XWOBA_NEUTRAL_LOW - XWOBA_COLD_CLAMP)),
+    );
+    const alpha = Number((t * maxAlpha).toFixed(3));
+    return `rgba(37, 99, 235, ${alpha})`;
+  }
+
+  const t = Math.min(
+    1,
+    Math.max(0, (xwoba - XWOBA_NEUTRAL_HIGH) / (XWOBA_HOT_CLAMP - XWOBA_NEUTRAL_HIGH)),
+  );
+  const alpha = Number((t * maxAlpha).toFixed(3));
+  return `rgba(220, 38, 38, ${alpha})`;
 }
 
-function mirrorZoneIdForSide(zoneId: string, batterSide: BatterHeatSide): string {
+export function mirrorZoneIdForSide(zoneId: string, batterSide: BatterHeatSide): string {
   if (batterSide !== 'L') return zoneId;
   if (zoneId.endsWith('-in')) return `${zoneId.slice(0, -2)}away`;
   if (zoneId.endsWith('-away')) return `${zoneId.slice(0, -4)}in`;
   return zoneId;
 }
 
-function mirrorChaseHorizontalForSide(
+export function mirrorChaseHorizontalForSide(
   horizontal: 'chase-in' | 'chase-away',
   batterSide: BatterHeatSide,
 ): 'chase-in' | 'chase-away' {
@@ -134,34 +159,34 @@ function mirrorChaseHorizontalForSide(
  * batter mirrors the in/away columns horizontally.
  */
 export function resolveInnerZoneHeat(
-  hotZones: Record<string, number> | null | undefined,
+  zoneXwoba: Record<string, number> | null | undefined,
   batterSide: BatterHeatSide = 'R',
 ): InnerZoneHeatCell[][] {
   return INNER_ZONE_ROWS.map((row) =>
     row.map((visualZoneId) => {
       const zoneId = mirrorZoneIdForSide(visualZoneId, batterSide);
-      return { zoneId, slg: getZoneSlg(hotZones, zoneId) };
+      return { zoneId, xwoba: getZoneXwoba(zoneXwoba, zoneId) };
     }),
   );
 }
 
 /**
  * Resolves the four surrounding corner quadrants. Each quadrant blends the
- * vertical and horizontal chase-zone SLG values adjacent to it, mirroring the
+ * vertical and horizontal chase-zone xwOBA values adjacent to it, mirroring the
  * horizontal chase side for left-handed batters.
  */
 export function resolveCornerQuadrantHeat(
-  hotZones: Record<string, number> | null | undefined,
+  zoneXwoba: Record<string, number> | null | undefined,
   batterSide: BatterHeatSide = 'R',
 ): CornerQuadrantHeat[] {
   return CORNER_QUADRANT_DEFS.map(({ id, vertical, horizontal }) => {
     const mirroredHorizontal = mirrorChaseHorizontalForSide(horizontal, batterSide);
-    const slg = Math.round(
-      ((getZoneSlg(hotZones, vertical) + getZoneSlg(hotZones, mirroredHorizontal)) / 2) * 1000,
+    const xwoba = Math.round(
+      ((getZoneXwoba(zoneXwoba, vertical) + getZoneXwoba(zoneXwoba, mirroredHorizontal)) / 2) * 1000,
     ) / 1000;
     return {
       id,
-      slg,
+      xwoba,
       zones: [vertical, mirroredHorizontal],
     };
   });

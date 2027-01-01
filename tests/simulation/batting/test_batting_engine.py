@@ -22,10 +22,11 @@ from backend.engine.batting_engine import (
     BattingEngine,
     BatterActivity,
     BatterInstanceManager,
-    DEFAULT_BATTER_ZONES,
+    DEFAULT_BATTER_ZONE_XWOBA,
     InGameBatterRatings,
+    LEAGUE_AVG_XWOBA,
     SwingInput,
-    normalize_hot_zones,
+    normalize_zone_xwoba,
 )
 from backend.engine.game_engine import GameEngine
 from backend.engine.models.player import Player
@@ -51,6 +52,7 @@ def _ratings(
             'speed': speed,
         },
         'zones': zones or {},
+        'zone_xwoba': zones or {},
     }
     return BatterInstanceManager.get_adjusted_ratings(
         batter, pitcher_hand=pitcher_hand
@@ -97,16 +99,16 @@ def _game(seed=42, batter_id=4):
     return GameEngine(home, away, 'Home', 'Away', seed=seed)
 
 
-def test_normalize_hot_zones_uses_multiplier_and_neutral_defaults():
-    neutral = normalize_hot_zones(None)
-    assert neutral == DEFAULT_BATTER_ZONES
-    assert neutral['heart'] == 0.470
+def test_normalize_zone_xwoba_uses_xwoba_and_neutral_defaults():
+    neutral = normalize_zone_xwoba(None)
+    assert neutral == DEFAULT_BATTER_ZONE_XWOBA
+    assert neutral['heart'] == LEAGUE_AVG_XWOBA
 
-    zones = normalize_hot_zones([{'name': 'heart', 'slg_multiplier': 1.5}])
-    assert abs(zones['heart'] - 0.600) < 1e-9
-    assert zones['chase-away'] == DEFAULT_BATTER_ZONES['chase-away']
+    zones = normalize_zone_xwoba([{'name': 'heart', 'xwoba': 0.450}])
+    assert abs(zones['heart'] - 0.450) < 1e-9
+    assert zones['chase-away'] == DEFAULT_BATTER_ZONE_XWOBA['chase-away']
 
-    direct = normalize_hot_zones({'heart': 0.555})
+    direct = normalize_zone_xwoba({'heart': 0.555})
     assert direct['heart'] == 0.555
 
 
@@ -118,12 +120,12 @@ def test_batter_ratings_come_from_the_actual_player():
     assert ratings.contact == 72
     assert ratings.vision == 74
     assert ratings.speed == 50
-    assert ratings.hot_zones['heart'] == DEFAULT_BATTER_ZONES['heart']
+    assert ratings.zone_xwoba['heart'] == DEFAULT_BATTER_ZONE_XWOBA['heart']
 
     judge = get_player(2)
     judge_ratings = BatterInstanceManager.get_adjusted_ratings(judge, pitcher_hand='R')
     assert judge_ratings.power == 99
-    assert judge_ratings.hot_zones['heart'] != DEFAULT_BATTER_ZONES['heart']
+    assert set(judge_ratings.zone_xwoba) == set(DEFAULT_BATTER_ZONE_XWOBA)
 
 
 def test_vision_and_count_change_swing_probability():
@@ -275,7 +277,8 @@ def test_game_state_reports_real_batter_telemetry_and_live_stats():
     assert payload['power'] == 99
     assert payload['contact'] == 72
     assert payload['vision'] == 74
-    assert payload['hot_zones']['heart'] == DEFAULT_BATTER_ZONES['heart']
+    assert payload['zone_xwoba']['heart'] == DEFAULT_BATTER_ZONE_XWOBA['heart']
+    assert 'hot_zones' not in payload
     assert payload['stats'] == {
         'at_bats': 0,
         'hits': 0,
@@ -288,7 +291,8 @@ def test_game_state_reports_real_batter_telemetry_and_live_stats():
     judge_game = _game(seed=3, batter_id=2)
     judge_payload = judge_game.get_game_state_payload()['current_batter']
     assert judge_payload['power'] == 99
-    assert judge_payload['hot_zones']['heart'] != DEFAULT_BATTER_ZONES['heart']
+    assert set(judge_payload['zone_xwoba']) == set(DEFAULT_BATTER_ZONE_XWOBA)
+    assert 'hot_zones' not in judge_payload
     assert 'DEAD_RED_PULL' in judge_payload['traits']
 
     batter_game.sim_at_bat()

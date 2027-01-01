@@ -250,17 +250,15 @@ export function resolvePitchMenuBadge(item: {
 export function resolveRecommendedTarget(
   zone: string | null | undefined,
   batterSide: 'R' | 'L' = 'R',
+  szBot?: number | null,
+  szTop?: number | null,
 ): { x: number; z: number } | null {
   if (!zone) return null;
   const normalized = String(zone).trim().toLowerCase().replace(/_/g, '-');
-  const nominal = getZoneNominalTarget(normalized);
+  const nominal = getZoneNominalTarget(normalized, szBot, szTop, batterSide);
   if (!Number.isFinite(nominal.x) || !Number.isFinite(nominal.z)) return null;
   return {
-    x: nominal.x === 0
-      ? 0
-      : batterSide === 'L'
-        ? -nominal.x
-        : nominal.x,
+    x: nominal.x,
     z: nominal.z,
   };
 }

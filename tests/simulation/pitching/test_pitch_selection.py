@@ -17,6 +17,7 @@ import pytest
 from backend.api.app import create_app
 from backend.database.db import get_player
 from backend.engine.game_engine import GameEngine
+from backend.engine.batting_engine.batter_info.batters import get_effective_batter_side
 from backend.engine.game_engine.geometry.gameday_math import (
     CHASE_BORDER_FT,
     ZONE_X_MAX,
@@ -181,6 +182,7 @@ def test_pitch_intent_never_changes_the_selected_pitch():
 
 def test_strike_intent_suppresses_the_ball_intent_mix():
     engine = _engine()
+    sz_bot, sz_top = engine.batter.get_strike_zone_bounds()
     with patch(
         'backend.engine.pitching_engine.pitch_selection.intent.mix_ball_intent'
     ) as mixer:
@@ -189,40 +191,43 @@ def test_strike_intent_suppresses_the_ball_intent_mix():
     mixer.assert_not_called()
     target = selection.target_intent
     assert target.nominal_zone == 'lower-away'
-    assert is_rulebook_strike(target.target_x, target.target_z)
+    assert is_rulebook_strike(target.target_x, target.target_z, sz_bot, sz_top)
 
 
 def test_strike_intent_falls_back_to_heart_for_chase_recommendations():
     engine = _engine()
+    sz_bot, sz_top = engine.batter.get_strike_zone_bounds()
     # Two strikes recommends chase-away; STRIKE must fall back into the zone.
     selection = _select(engine, balls=0, strikes=2, pitch_intent='STRIKE')
     target = selection.target_intent
     assert target.nominal_zone == 'heart'
-    assert is_rulebook_strike(target.target_x, target.target_z)
+    assert is_rulebook_strike(target.target_x, target.target_z, sz_bot, sz_top)
 
 
 def test_chase_intent_forces_a_chase_target():
     for seed in range(10):
         engine = _engine(seed=seed)
+        sz_bot, sz_top = engine.batter.get_strike_zone_bounds()
         selection = _select(engine, pitch_intent='CHASE')
         target = selection.target_intent
         assert target.nominal_zone in ('chase-low', 'chase-away')
         assert target.intended_zone_cat == 'CHASE'
-        assert not is_rulebook_strike(target.target_x, target.target_z)
+        assert not is_rulebook_strike(target.target_x, target.target_z, sz_bot, sz_top)
 
 
 def test_waste_intent_forces_a_target_beyond_the_chase_band():
     for seed in range(10):
         engine = _engine(seed=seed)
+        sz_bot, sz_top = engine.batter.get_strike_zone_bounds()
         selection = _select(engine, pitch_intent='WASTE')
         target = selection.target_intent
         assert target.intended_zone_cat == 'WASTE'
-        assert classify_gameday_zone(target.target_x, target.target_z) == 'WASTE'
+        assert classify_gameday_zone(target.target_x, target.target_z, sz_bot, sz_top) == 'WASTE'
         outside_chase = (
             target.target_x < ZONE_X_MIN - CHASE_BORDER_FT
             or target.target_x > ZONE_X_MAX + CHASE_BORDER_FT
-            or target.target_z < ZONE_Z_BOT - CHASE_BORDER_FT
-            or target.target_z > ZONE_Z_TOP + CHASE_BORDER_FT
+            or target.target_z < sz_bot - CHASE_BORDER_FT
+            or target.target_z > sz_top + CHASE_BORDER_FT
         )
         assert outside_chase
 
@@ -927,6 +932,7 @@ import random
 import pytest
 
 from backend.api.app import create_app
+from backend.engine.batting_engine.batter_info.batters import get_effective_batter_side
 from backend.engine.game_engine.geometry.gameday_math import (
     CHASE_BORDER_FT,
     ZONE_TARGET_BOUNDS,
@@ -988,12 +994,23 @@ def test_chase_border_is_two_ball_widths_outside_the_zone():
 
 def test_custom_chase_targets_resolve_from_landed_location_end_to_end():
     client = create_app().test_client()
-    client.post("/api/start_game", json={"home_team_id": 1, "away_team_id": 2})
+    start_resp = client.post("/api/start_game", json={"home_team_id": 1, "away_team_id": 2})
+    assert start_resp.status_code == 200
+    game_state = start_resp.get_json()
 
     saw_ball = False
     for zone in CHASE_ZONES:
-        x, z, _ = get_zone_nominal_target(zone)
         for _ in range(5):
+            current_batter = game_state["current_batter"]
+            current_pitcher = game_state["current_pitcher"]
+            sz_bot = current_batter["sz_bot"]
+            sz_top = current_batter["sz_top"]
+            batter_side = get_effective_batter_side(
+                current_batter, current_pitcher.get("throws", "R")
+            )
+            x, z, _ = get_zone_nominal_target(
+                zone, sz_bot=sz_bot, sz_top=sz_top, batter_side=batter_side
+            )
             response = client.post(
                 "/api/pitch",
                 json={
@@ -1007,7 +1024,10 @@ def test_custom_chase_targets_resolve_from_landed_location_end_to_end():
             packet = payload["pitch_details"]["gameday_packet"]
             execution = packet["execution"]
             expected_strike = is_rulebook_strike(
-                execution["realizedX"], execution["realizedZ"]
+                execution["realizedX"],
+                execution["realizedZ"],
+                sz_bot=sz_bot,
+                sz_top=sz_top,
             )
             assert packet["result"]["isStrike"] is expected_strike, (
                 zone,
@@ -1019,6 +1039,7 @@ def test_custom_chase_targets_resolve_from_landed_location_end_to_end():
                     zone,
                     payload["pitch_details"]["actual_zone"],
                 )
+            game_state = payload["game_state"]
     assert saw_ball
 
 

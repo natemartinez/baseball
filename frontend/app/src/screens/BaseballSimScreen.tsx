@@ -27,6 +27,7 @@ import {
 } from '../components/hud/StrikeZoneGridWidget';
 import { PlateMatchupOverlay } from '../components/hud/PlateMatchupOverlay';
 import { computePlateMatchupTop } from '../components/hud/plateMatchupState';
+import { computeHudScale } from '../components/hud/hudScale';
 import {
   resolveRecommendedTarget,
   resolveSidePitchSelectorLayout,
@@ -80,7 +81,13 @@ import { BattingDrillHud } from '../components/hud/BattingDrillHud';
 import { RunnerDecisionPanel } from '../components/hud/RunnerDecisionPanel';
 import { BattingDrillModal } from '../components/menus/BattingDrillModal';
 import { HitTestLauncher } from '../components/debug/HitTestLauncher';
-import { getZoneNominalTarget, getAbilityTier } from '../services/gamedayMath';
+import {
+  ZONE_Z_BOT,
+  ZONE_Z_TOP,
+  getZoneNominalTarget,
+  getAbilityTier,
+  resolveZoneBounds,
+} from '../services/gamedayMath';
 import { calculateConfidenceEffectiveCommand } from '../services/confidenceModel';
 import { computeBaselineEffectiveness, calculateCombinedEffectiveCommand } from '../services/effectivenessModel';
 import {
@@ -806,8 +813,19 @@ export function BaseballSimScreen() {
     );
   }
 
+  const resolvedBatterSide = resolveBatterSide(
+    currentBatter?.handedness,
+    currentPitcher?.throws,
+  );
+  const batterSzBot = currentBatter?.sz_bot;
+  const batterSzTop = currentBatter?.sz_top;
   const commandRating = selectedPitchItem?.command ?? selectedPitchItem?.control_rating ?? currentPitcher?.control ?? 75;
-  const defaultGlove = getZoneNominalTarget(selectedTargetZone || 'heart');
+  const defaultGlove = getZoneNominalTarget(
+    selectedTargetZone || 'heart',
+    batterSzBot,
+    batterSzTop,
+    resolvedBatterSide,
+  );
   const packetAim = pendingThrow?.pitch_details.gameday_packet?.intent ?? latestPitch?.gameday_packet?.intent;
   const resolvedAim =
     (pitchPhase !== 'IDLE' || Boolean(activePitch)) &&
@@ -861,10 +879,6 @@ export function BaseballSimScreen() {
   // enough room; otherwise keep the bottom footer as the narrow-screen fallback.
   const strikeZoneLeft = screenWidth / 2 - scaledStrikeZoneWidth / 2;
   const strikeZoneRight = screenWidth / 2 + scaledStrikeZoneWidth / 2;
-  const resolvedBatterSide = resolveBatterSide(
-    currentBatter?.handedness,
-    currentPitcher?.throws,
-  );
   const isGameOver = Boolean(gameState?.game_over);
 
   const previewPitcherHand: PitcherHand = currentPitcher?.throws === 'L' ? 'L' : 'R';
@@ -906,37 +920,74 @@ export function BaseballSimScreen() {
       ? resolveRecommendedTarget(
           gameState?.strategy_intent?.recommended_zone,
           resolvedBatterSide,
+          batterSzBot,
+          batterSzTop,
         )
       : null;
+  const hudScale = computeHudScale(screenWidth, screenHeight);
   const sidePitchSelectorLayout = resolveSidePitchSelectorLayout({
     batterSide: resolvedBatterSide,
     strikeZoneLeft,
     strikeZoneRight,
     screenWidth,
-    maxWidth: SIDE_PITCH_SELECTOR_MAX_WIDTH,
-    minWidth: SIDE_PITCH_SELECTOR_MIN_WIDTH,
+    maxWidth: SIDE_PITCH_SELECTOR_MAX_WIDTH * hudScale,
+    minWidth: SIDE_PITCH_SELECTOR_MIN_WIDTH * hudScale,
   });
-  const sidePitchSelectorWidth = sidePitchSelectorLayout.width;
+  const sidePitchSelectorWidth = sidePitchSelectorLayout.width / hudScale;
   const showSidePitchSelector =
     Boolean(currentPitcher) && sidePitchSelectorLayout.show;
-  const sidePitchSelectorTop = Math.max(12, strikeZoneTop - 12);
+  const [activeZoneBot, activeZoneTop] = resolveZoneBounds(batterSzBot, batterSzTop);
+  const activeZoneHeightFt = activeZoneTop - activeZoneBot;
+  const defaultZoneHeightFt = ZONE_Z_TOP - ZONE_Z_BOT;
+  const zoneHeightPx = Math.max(0, zoneBottomPx - zoneTopPx);
+  const referenceZoneHeightPx =
+    activeZoneHeightFt > 0
+      ? zoneHeightPx * (defaultZoneHeightFt / activeZoneHeightFt)
+      : zoneHeightPx;
+  const zoneMidPx = (zoneTopPx + zoneBottomPx) / 2;
+  const playerInfoCollapsedHeight = 112;
+  const sideSelectorBottomLimit = Math.max(
+    12 * hudScale,
+    screenHeight - (42 + playerInfoCollapsedHeight + 12) * hudScale,
+  );
+  const sideSelectorMinTop = Math.max(
+    12 * hudScale,
+    Math.round(screenHeight * 0.14),
+  );
+  const sideSelectorAvailableHeight = Math.max(
+    0,
+    sideSelectorBottomLimit - sideSelectorMinTop,
+  );
   const sidePitchSelectorMaxHeight = Math.max(
     0,
-    Math.floor(zoneBottomPx - zoneTopPx),
+    Math.floor(sideSelectorAvailableHeight / hudScale),
+  );
+  const sideSelectorVisualHeight =
+    Math.min(sidePitchSelectorMaxHeight, 260) * hudScale;
+  const sidePitchSelectorTop = Math.max(
+    sideSelectorMinTop,
+    Math.min(
+      zoneMidPx - sideSelectorVisualHeight / 2,
+      sideSelectorBottomLimit - sideSelectorVisualHeight,
+    ),
   );
 
   // Player info boxes sit in the bottom corners and shrink together on narrow
   // viewports so they stay side by side without overlapping.
   const playerInfoBarWidth = Math.max(
-    120,
-    Math.min(300, Math.floor((screenWidth - 24 - 8) / 2)),
+    140,
+    Math.min(340, Math.floor((screenWidth / hudScale - 24 - 8) / 2)),
   );
   const playerInfoExpandedHeight = Math.min(
-    200,
-    Math.max(140, Math.round(screenHeight * 0.28)),
+    240,
+    Math.max(160, Math.round((screenHeight / hudScale) * 0.30)),
   );
-  const pitchInfoBarHeight = showPitchInfo ? playerInfoExpandedHeight : 100;
-  const batterInfoBarHeight = showBatterInfo ? playerInfoExpandedHeight : 100;
+  const pitchInfoBarHeight = showPitchInfo
+    ? playerInfoExpandedHeight
+    : playerInfoCollapsedHeight;
+  const batterInfoBarHeight = showBatterInfo
+    ? playerInfoExpandedHeight
+    : playerInfoCollapsedHeight;
 
   const batterHandednessProfile = resolveBatterHandednessStateProfile(
     currentBatter?.handedness,
@@ -945,16 +996,20 @@ export function BaseballSimScreen() {
   const pitcherInfoSide = batterHandednessProfile.pitcherSide;
   const batterInfoSide = batterHandednessProfile.batterSide;
   const pitcherInfoPositionStyle =
-    pitcherInfoSide === 'left' ? styles.playerInfoBoxLeft : styles.playerInfoBoxRight;
+    pitcherInfoSide === 'left'
+      ? { left: Math.round(12 * hudScale) }
+      : { right: Math.round(12 * hudScale) };
   const batterInfoPositionStyle =
-    batterInfoSide === 'left' ? styles.playerInfoBoxLeft : styles.playerInfoBoxRight;
+    batterInfoSide === 'left'
+      ? { left: Math.round(12 * hudScale) }
+      : { right: Math.round(12 * hudScale) };
   const pitcherInfoHiddenOffset = resolveInfoBoxHiddenOffset(
     pitcherInfoSide,
-    playerInfoBarWidth,
+    playerInfoBarWidth * hudScale,
   );
   const batterInfoHiddenOffset = resolveInfoBoxHiddenOffset(
     batterInfoSide,
-    playerInfoBarWidth,
+    playerInfoBarWidth * hudScale,
   );
 
   return (
@@ -964,6 +1019,8 @@ export function BaseballSimScreen() {
         batter={currentBatter}
         pitcher={currentPitcher}
         onPlateProjected={handlePlateProjected}
+        szBot={batterSzBot}
+        szTop={batterSzTop}
         activePitch={activePitch}
         onPitchComplete={handlePitchComplete}
         activeBattedBall={activeBattedBall}
@@ -1023,26 +1080,44 @@ export function BaseballSimScreen() {
         )}
 
         <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={styles.scrollContent}
+          style={[styles.scroll, hudScale > 1 && { overflow: 'visible' }]}
+          contentContainerStyle={[
+            styles.scrollContent,
+            hudScale > 1 && { padding: 0, gap: 0 },
+          ]}
           showsVerticalScrollIndicator={false}
+          scrollEnabled={hudScale <= 1}
         >
-          {/* Step 4: Main Controls Container (contains Scorebug as uppermost element) */}
-          <ScoreboardControlsWidget
-            gameState={gameState}
-            lineups={lineups}
-            latestPitch={resultVisible ? latestPitch : null}
-            battedBallTelemetry={battedBallTelemetry}
-            onOpenPlayerCard={() => togglePlayerCardModal(true)}
-            onOpenSettings={() => toggleSettingsMenu(true)}
-            onOpenTeamSelection={() => toggleTeamSelection(true)}
-            onNewGame={() => startNewGame()}
-            activeSeed={activeSeed}
-            controlMode={controlMode}
-            onOpenBattingDrill={() => setBattingDrillOpen(true)}
-            cameraMode={cameraMode}
-            onToggleCameraMode={handleToggleCamera}
-          />
+          <View
+            style={
+              hudScale > 1
+                ? {
+                    width: screenWidth / hudScale,
+                    padding: 12,
+                    gap: 12,
+                    transform: [{ scale: hudScale }],
+                    transformOrigin: 'top left',
+                  }
+                : undefined
+            }
+          >
+            {/* Step 4: Main Controls Container (contains Scorebug as uppermost element) */}
+            <ScoreboardControlsWidget
+              gameState={gameState}
+              lineups={lineups}
+              latestPitch={resultVisible ? latestPitch : null}
+              battedBallTelemetry={battedBallTelemetry}
+              onOpenPlayerCard={() => togglePlayerCardModal(true)}
+              onOpenSettings={() => toggleSettingsMenu(true)}
+              onOpenTeamSelection={() => toggleTeamSelection(true)}
+              onNewGame={() => startNewGame()}
+              activeSeed={activeSeed}
+              controlMode={controlMode}
+              onOpenBattingDrill={() => setBattingDrillOpen(true)}
+              cameraMode={cameraMode}
+              onToggleCameraMode={handleToggleCamera}
+            />
+          </View>
 
           <View style={styles.bottomPad} />
         </ScrollView>
@@ -1105,6 +1180,8 @@ export function BaseballSimScreen() {
                 onSelectZone={isGameOver ? () => {} : setSelectedTargetZone}
                 currentBatter={currentBatter}
                 batterSide={resolvedBatterSide}
+                szBot={batterSzBot}
+                szTop={batterSzTop}
                 latestPitch={resultVisible ? latestPitch ?? pitchFeed[0] : null}
                 atBatPitches={currentAtBatPitches}
                 gloveTarget={battingMode || !selectedPitchItem ? null : gloveTarget}
@@ -1160,10 +1237,17 @@ export function BaseballSimScreen() {
             {
               top: sidePitchSelectorTop,
               left: sidePitchSelectorLayout.left,
+              width: sidePitchSelectorWidth,
               minWidth: sidePitchSelectorWidth,
               maxWidth: sidePitchSelectorWidth,
               maxHeight: sidePitchSelectorMaxHeight,
               opacity: fieldHudAnim,
+              ...(hudScale > 1
+                ? {
+                    transform: [{ scale: hudScale }],
+                    transformOrigin: 'top left' as const,
+                  }
+                : null),
             },
           ]}
           pointerEvents={isPlayerCardModalOpen || isGameOver ? 'none' : 'auto'}
@@ -1195,6 +1279,8 @@ export function BaseballSimScreen() {
             styles.playerInfoBox,
             pitcherInfoPositionStyle,
             {
+              bottom: Math.round(12 * hudScale),
+              marginBottom: Math.round(30 * hudScale),
               width: playerInfoBarWidth,
               height: pitchInfoBarHeight,
               opacity: fieldHudAnim,
@@ -1205,7 +1291,10 @@ export function BaseballSimScreen() {
                     outputRange: [0, pitcherInfoHiddenOffset],
                   }),
                 },
+                ...(hudScale > 1 ? [{ scale: hudScale }] : []),
               ],
+              transformOrigin:
+                pitcherInfoSide === 'left' ? 'bottom left' : 'bottom right',
             },
           ]}
         >
@@ -1279,6 +1368,13 @@ export function BaseballSimScreen() {
             pitcherInfoSide === 'left'
               ? styles.playerInfoTabLeft
               : styles.playerInfoTabRight,
+            hudScale > 1 && {
+              bottom: Math.round(12 * hudScale),
+              marginBottom: Math.round(30 * hudScale),
+              transform: [{ scale: hudScale }],
+              transformOrigin:
+                pitcherInfoSide === 'left' ? 'bottom left' : 'bottom right',
+            },
           ]}
           accessibilityRole="button"
           accessibilityLabel="Expand pitcher info box"
@@ -1301,6 +1397,8 @@ export function BaseballSimScreen() {
             styles.playerInfoBox,
             batterInfoPositionStyle,
             {
+              bottom: Math.round(12 * hudScale),
+              marginBottom: Math.round(30 * hudScale),
               width: playerInfoBarWidth,
               height: batterInfoBarHeight,
               opacity: fieldHudAnim,
@@ -1311,7 +1409,10 @@ export function BaseballSimScreen() {
                     outputRange: [0, batterInfoHiddenOffset],
                   }),
                 },
+                ...(hudScale > 1 ? [{ scale: hudScale }] : []),
               ],
+              transformOrigin:
+                batterInfoSide === 'left' ? 'bottom left' : 'bottom right',
             },
           ]}
         >
@@ -1380,6 +1481,13 @@ export function BaseballSimScreen() {
             batterInfoSide === 'left'
               ? styles.playerInfoTabLeft
               : styles.playerInfoTabRight,
+            hudScale > 1 && {
+              bottom: Math.round(12 * hudScale),
+              marginBottom: Math.round(30 * hudScale),
+              transform: [{ scale: hudScale }],
+              transformOrigin:
+                batterInfoSide === 'left' ? 'bottom left' : 'bottom right',
+            },
           ]}
           accessibilityRole="button"
           accessibilityLabel="Expand batter info box"
@@ -1453,6 +1561,7 @@ export function BaseballSimScreen() {
           onSetCameraMode={handleSetDebugCameraMode}
           onSetCameraHold={handleSetDebugCameraHold}
           onReset={handleResetDebugHit}
+          hudScale={hudScale}
         />
       )}
     </View>
@@ -1536,7 +1645,7 @@ const styles = StyleSheet.create({
   },
   playerInfoName: {
     color: '#FFFFFF',
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
     letterSpacing: 0.4,
     paddingRight: 66,

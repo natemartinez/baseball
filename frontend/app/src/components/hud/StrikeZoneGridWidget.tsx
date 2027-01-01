@@ -22,20 +22,15 @@ import type {
   ResolvedPitchDetails,
   ExecutionTelemetry,
   PitcherAbilityTier,
-  TimingTier,
   PitchAnimation,
 } from '../../types/api';
 import { STRIKE_ZONES } from '../../types/api';
 import {
-  buildSprayCloud,
-  CHASE_BORDER_FT,
-  SHADOW_BORDER_FT,
   getZoneNominalTarget,
   getAbilityTier,
   getAbilityTierColor,
   getTimingTierColor,
-  getExecutedRadiusInches,
-  getMaxErrorRadiusInches,
+  resolveZoneBounds,
 } from '../../services/gamedayMath';
 import { Colors } from '../../theme/colors';
 import { BaseballSpriteSvg } from '../common/BaseballSpriteSvg';
@@ -43,11 +38,62 @@ import { resolvePitchAnimation } from '../common/pitchAnimationResolver';
 import { resolveBatterSide } from '../gamefield/battingMath';
 import {
   buildOuterLZonePolygons,
-  getZoneSlg,
+  getZoneXwoba,
   resolveCornerQuadrantHeat,
   resolveInnerZoneHeat,
   resolveZoneHeatColor,
+  type BatterHeatSide,
 } from './strikeZoneHeatmap';
+import {
+  STRIKE_ZONE_CHASE_H,
+  STRIKE_ZONE_CHASE_V,
+  STRIKE_ZONE_CLOUD_PAD_PX,
+  STRIKE_ZONE_CLOUD_SIZE,
+  STRIKE_ZONE_CONTAINER_PAD,
+  STRIKE_ZONE_CONTENT_BOTTOM,
+  STRIKE_ZONE_CONTENT_LEFT,
+  STRIKE_ZONE_CONTENT_RIGHT,
+  STRIKE_ZONE_CONTENT_TOP,
+  STRIKE_ZONE_GRID_BOTTOM_OFFSET,
+  STRIKE_ZONE_GRID_BOX_GAP,
+  STRIKE_ZONE_GRID_BOX_PAD,
+  STRIKE_ZONE_GRID_CONTENT_SIZE,
+  STRIKE_ZONE_GRID_CONTENT_TOP,
+  STRIKE_ZONE_GRID_HEIGHT,
+  STRIKE_ZONE_GRID_PAD_PX,
+  STRIKE_ZONE_GRID_SIZE,
+  STRIKE_ZONE_GRID_WIDTH,
+  STRIKE_ZONE_INNER_LEFT,
+  STRIKE_ZONE_INNER_TOP,
+  STRIKE_ZONE_SIZE,
+  STRIKE_ZONE_WIDGET_SIZE,
+  STRIKE_ZONE_WIDGET_WIDTH,
+  computeGloveErrorRadiiPx,
+  computePxPerInchY,
+  gridToStatcastX,
+  gridToStatcastZ,
+  resolveSelectorChaseSlot,
+  resolveSelectorChaseZoneId,
+  resolveSelectorGridCells,
+  statcastToGrid,
+} from './strikeZoneGridMath';
+
+export {
+  STRIKE_ZONE_WIDGET_SIZE,
+  STRIKE_ZONE_GRID_SIZE,
+  STRIKE_ZONE_WIDGET_WIDTH,
+  STRIKE_ZONE_GRID_BOTTOM_OFFSET,
+  STRIKE_ZONE_GRID_CONTENT_SIZE,
+  STRIKE_ZONE_GRID_CONTENT_TOP,
+  computePxPerInchY,
+  computeGloveErrorRadiiPx,
+  gridToStatcastX,
+  gridToStatcastZ,
+  statcastToGrid,
+  resolveSelectorGridCells,
+  resolveSelectorChaseZoneId,
+  resolveSelectorChaseSlot,
+};
 
 interface StrikeZoneGridWidgetProps {
   selectedZone: string;
@@ -62,12 +108,16 @@ interface StrikeZoneGridWidgetProps {
   commandRating?: number;
   /** Place the glove at an exact x/z (enables tap/drag targeting). */
   onSetGloveTarget?: (x: number, z: number) => void;
-  /** Show the zone name + SLG labels inside each cell (default true). */
+  /** Show the zone name + xwOBA labels inside each cell (default true). */
   showZoneLabels?: boolean;
   /** Render the surrounding chase elements fully invisible (default false). */
   chaseTransparent?: boolean;
   /** Effective bat side used to orient the batter-relative heatmap (defaults to handedness). */
   batterSide?: 'L' | 'R';
+  /** Per-batter strike zone bottom in Statcast feet (defaults to currentBatter.sz_bot / 1.50). */
+  szBot?: number;
+  /** Per-batter strike zone top in Statcast feet (defaults to currentBatter.sz_top / 3.50). */
+  szTop?: number;
   /** Show the latest-pitch summary below the grid (default true). */
   showPitchSummary?: boolean;
   /** Visual scale applied by the parent overlay; corrects web responder coordinates. */
@@ -99,7 +149,7 @@ interface NumberedPitch {
 
 /**
  * Core UI Component 2: Interactive Strike Zone Grid (3×3 + Chase Border)
- * Displays pitch location, target selection, and batter SLG heatmap.
+ * Displays pitch location, target selection, and batter xwOBA heatmap.
  *
  * Ported from StrikeZoneGridWidget.kt.
  */
@@ -115,6 +165,8 @@ export function StrikeZoneGridWidget({
   showZoneLabels = true,
   chaseTransparent = false,
   batterSide,
+  szBot,
+  szTop,
   showPitchSummary = true,
   coordinateScaleX = 1,
   coordinateScaleY = 1,
@@ -142,23 +194,28 @@ export function StrikeZoneGridWidget({
     pitch,
     number: i + 1,
   }));
-  const resolvedHeatSide = batterSide ?? resolveBatterSide(currentBatter.handedness);
+  const resolvedHeatSide: BatterHeatSide =
+    batterSide ?? resolveBatterSide(currentBatter.handedness);
+  const [zoneBot, zoneTop] = resolveZoneBounds(
+    szBot ?? currentBatter.sz_bot,
+    szTop ?? currentBatter.sz_top,
+  );
   const innerZoneHeat = useMemo(
-    () => resolveInnerZoneHeat(currentBatter.hot_zones, resolvedHeatSide),
-    [currentBatter.hot_zones, resolvedHeatSide],
+    () => resolveInnerZoneHeat(currentBatter.zone_xwoba, resolvedHeatSide),
+    [currentBatter.zone_xwoba, resolvedHeatSide],
   );
   const cornerQuadrantHeat = useMemo(
-    () => resolveCornerQuadrantHeat(currentBatter.hot_zones, resolvedHeatSide),
-    [currentBatter.hot_zones, resolvedHeatSide],
+    () => resolveCornerQuadrantHeat(currentBatter.zone_xwoba, resolvedHeatSide),
+    [currentBatter.zone_xwoba, resolvedHeatSide],
   );
   const heatSignature = useMemo(() => {
-    const zones = currentBatter.hot_zones ?? {};
+    const zones = currentBatter.zone_xwoba ?? {};
     const serializedZones = Object.keys(zones)
       .sort()
       .map((key) => `${key}:${zones[key]}`)
       .join('|');
     return `${currentBatter.id}:${resolvedHeatSide}:${serializedZones}`;
-  }, [currentBatter.id, currentBatter.hot_zones, resolvedHeatSide]);
+  }, [currentBatter.id, currentBatter.zone_xwoba, resolvedHeatSide]);
   const heatFade = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -187,7 +244,7 @@ export function StrikeZoneGridWidget({
     const scaleY = Platform.OS === 'web' && coordinateScaleY > 0 ? coordinateScaleY : 1;
     const lx = Math.max(0, Math.min(GRID_WIDTH, e.nativeEvent.locationX / scaleX));
     const ly = Math.max(0, Math.min(GRID_HEIGHT, e.nativeEvent.locationY / scaleY));
-    onSetGloveTarget(gridToStatcastX(lx), gridToStatcastZ(ly));
+    onSetGloveTarget(gridToStatcastX(lx), gridToStatcastZ(ly, zoneBot, zoneTop));
   }
 
   if (variant === 'field') {
@@ -203,7 +260,7 @@ export function StrikeZoneGridWidget({
                 <Polygon
                   key={quadrant.id}
                   points={FIELD_OUTER_L_POLYGONS[quadrant.id]}
-                  fill={resolveZoneHeatColor(quadrant.slg, 'field')}
+                  fill={resolveZoneHeatColor(quadrant.xwoba, 'field')}
                   stroke="rgba(15, 23, 42, 0.28)"
                   strokeWidth={1}
                 />
@@ -216,7 +273,7 @@ export function StrikeZoneGridWidget({
                     y={CONTENT_TOP + rowIndex * FIELD_HEAT_CELL_PX}
                     width={FIELD_HEAT_CELL_PX}
                     height={FIELD_HEAT_CELL_PX}
-                    fill={resolveZoneHeatColor(cell.slg, 'field')}
+                    fill={resolveZoneHeatColor(cell.xwoba, 'field')}
                     stroke="rgba(15, 23, 42, 0.22)"
                     strokeWidth={1}
                   />
@@ -226,7 +283,17 @@ export function StrikeZoneGridWidget({
           </Animated.View>
 
           {/* One visible rectangle: the rulebook strike zone, edge inclusive. */}
-          <View style={styles.strikeZoneRect} />
+          <View
+            style={[
+              styles.strikeZoneRect,
+              {
+                borderTopWidth: 2 / Math.max(coordinateScaleY, 0.01),
+                borderBottomWidth: 2 / Math.max(coordinateScaleY, 0.01),
+                borderLeftWidth: 2 / Math.max(coordinateScaleX, 0.01),
+                borderRightWidth: 2 / Math.max(coordinateScaleX, 0.01),
+              },
+            ]}
+          />
 
           <View style={styles.fieldGloveLayer}>
             <GloveCloudOverlay
@@ -240,6 +307,8 @@ export function StrikeZoneGridWidget({
               effectiveCommand={effectiveCommand}
               realizedLocation={realizedLocation}
               animation={markerAnimation}
+              zoneBot={zoneBot}
+              zoneTop={zoneTop}
             />
           </View>
 
@@ -247,12 +316,17 @@ export function StrikeZoneGridWidget({
             pitches={numberedPitches}
             scaleX={coordinateScaleX}
             scaleY={coordinateScaleY}
+            zoneBot={zoneBot}
+            zoneTop={zoneTop}
+            batterSide={resolvedHeatSide}
           />
 
           <RecommendedTargetMarker
             target={recommendedTarget ?? null}
             scaleX={coordinateScaleX}
             scaleY={coordinateScaleY}
+            zoneBot={zoneBot}
+            zoneTop={zoneTop}
           />
 
           {onSetGloveTarget && (
@@ -271,6 +345,11 @@ export function StrikeZoneGridWidget({
     );
   }
 
+  const topChase = resolveSelectorChaseSlot('top', resolvedHeatSide);
+  const leftChase = resolveSelectorChaseSlot('left', resolvedHeatSide);
+  const rightChase = resolveSelectorChaseSlot('right', resolvedHeatSide);
+  const bottomChase = resolveSelectorChaseSlot('bottom', resolvedHeatSide);
+
   return (
     <View style={styles.container}>
       {/* Grid Box */}
@@ -278,9 +357,9 @@ export function StrikeZoneGridWidget({
       <View style={styles.gridBox}>
         {/* Chase High */}
         <ChaseZonePill
-          zoneId={STRIKE_ZONES.CHASE_HIGH}
-          label="CHASE HIGH"
-          isSelected={selectedZone === STRIKE_ZONES.CHASE_HIGH}
+          zoneId={topChase.zoneId}
+          label={topChase.label}
+          isSelected={selectedZone === topChase.zoneId}
           pitches={numberedPitches}
           onSelect={onSelectZone}
           transparent={chaseTransparent}
@@ -289,12 +368,12 @@ export function StrikeZoneGridWidget({
           markerScaleY={coordinateScaleY}
         />
 
-        {/* Middle row: Chase In + 3×3 + Chase Away */}
+        {/* Middle row: horizontal chase slots + 3×3 */}
         <View style={styles.middleRow}>
           <ChaseZonePill
-            zoneId={STRIKE_ZONES.CHASE_IN}
-            label={'CHASE\nIN'}
-            isSelected={selectedZone === STRIKE_ZONES.CHASE_IN}
+            zoneId={leftChase.zoneId}
+            label={leftChase.label}
+            isSelected={selectedZone === leftChase.zoneId}
             pitches={numberedPitches}
             onSelect={onSelectZone}
             transparent={chaseTransparent}
@@ -306,6 +385,9 @@ export function StrikeZoneGridWidget({
             selectedZone={selectedZone}
             onSelectZone={onSelectZone}
             currentBatter={currentBatter}
+            batterSide={resolvedHeatSide}
+            zoneBot={zoneBot}
+            zoneTop={zoneTop}
             pitches={numberedPitches}
             gloveTarget={gloveTarget}
             commandRating={commandRating}
@@ -320,9 +402,9 @@ export function StrikeZoneGridWidget({
             animation={markerAnimation}
           />
           <ChaseZonePill
-            zoneId={STRIKE_ZONES.CHASE_AWAY}
-            label={'CHASE\nAWAY'}
-            isSelected={selectedZone === STRIKE_ZONES.CHASE_AWAY}
+            zoneId={rightChase.zoneId}
+            label={rightChase.label}
+            isSelected={selectedZone === rightChase.zoneId}
             pitches={numberedPitches}
             onSelect={onSelectZone}
             transparent={chaseTransparent}
@@ -334,9 +416,9 @@ export function StrikeZoneGridWidget({
 
         {/* Chase Low */}
         <ChaseZonePill
-          zoneId={STRIKE_ZONES.CHASE_LOW}
-          label="CHASE LOW"
-          isSelected={selectedZone === STRIKE_ZONES.CHASE_LOW}
+          zoneId={bottomChase.zoneId}
+          label={bottomChase.label}
+          isSelected={selectedZone === bottomChase.zoneId}
           pitches={numberedPitches}
           onSelect={onSelectZone}
           transparent={chaseTransparent}
@@ -349,6 +431,8 @@ export function StrikeZoneGridWidget({
         target={recommendedTarget ?? null}
         scaleX={coordinateScaleX}
         scaleY={coordinateScaleY}
+        zoneBot={zoneBot}
+        zoneTop={zoneTop}
       />
       {onSetGloveTarget && (
         <View
@@ -373,86 +457,27 @@ export function StrikeZoneGridWidget({
 
 // ─── Inner 3×3 Strike Zone ───────────────────────────────────────────────────
 
-/** Square edge length of the 3×3 strike zone (kept 1:1). */
-const STRIKE_ZONE_SIZE = 190;
-const GRID_PAD_PX = 2;
-
 /** Semi-transparent panel backing so the 3D field shows through the HUD. */
 const GRID_PANEL_BG = 'rgba(13, 19, 26, 0.45)';
 const GRID_INNER_BG = 'rgba(27, 36, 48, 0.3)';
 
-// Fixed grid-box layout. The unified glove responder maps the whole box,
-// including the chase strips, so these offsets must stay in sync with styles.
-const GRID_BOX_PAD = 6;
-const GRID_BOX_GAP = 4;
-const CHASE_H = 26;
-const CHASE_V = 28;
-const INNER_LEFT = GRID_BOX_PAD + CHASE_V + GRID_BOX_GAP;
-const INNER_TOP = GRID_BOX_PAD + CHASE_H + GRID_BOX_GAP;
-const GRID_WIDTH = GRID_BOX_PAD * 2 + CHASE_V * 2 + GRID_BOX_GAP * 2 + STRIKE_ZONE_SIZE;
-const GRID_HEIGHT = GRID_BOX_PAD * 2 + CHASE_H * 2 + GRID_BOX_GAP * 2 + STRIKE_ZONE_SIZE;
-const CHASE_LEFT_PX = INNER_LEFT;
-const CHASE_TOP_PX = INNER_TOP;
-const CHASE_RIGHT_PX = GRID_WIDTH - INNER_LEFT - STRIKE_ZONE_SIZE;
-const CHASE_BOTTOM_PX = GRID_HEIGHT - INNER_TOP - STRIKE_ZONE_SIZE;
-
-/** Outer container padding, shared by the style and the exported rendered size. */
-const CONTAINER_PAD = 14;
-
-/** Rendered height while the pitch summary is hidden: grid box plus container padding. */
-export const STRIKE_ZONE_WIDGET_SIZE = GRID_HEIGHT + CONTAINER_PAD * 2;
-
-/** Rendered width of the 3x3 strike zone before any overlay scale. */
-export const STRIKE_ZONE_GRID_SIZE = STRIKE_ZONE_SIZE;
-
-/** Rendered width of the whole widget, including chase strips and container padding. */
-export const STRIKE_ZONE_WIDGET_WIDTH = GRID_WIDTH + CONTAINER_PAD * 2;
-
-/** Distance from the widget's top to the bottom edge of the 3x3 grid (unscaled). */
-export const STRIKE_ZONE_GRID_BOTTOM_OFFSET =
-  CONTAINER_PAD + INNER_TOP + STRIKE_ZONE_SIZE;
-
-/** Inner 3x3 content size, excluding the 2px inner padding. */
-export const STRIKE_ZONE_GRID_CONTENT_SIZE =
-  STRIKE_ZONE_SIZE - GRID_PAD_PX * 2;
-
-/** Distance from the widget's top to the 3x3 content top (unscaled). */
-export const STRIKE_ZONE_GRID_CONTENT_TOP =
-  CONTAINER_PAD + INNER_TOP + GRID_PAD_PX;
-
-const INNER_GRID = [
-  [
-    { id: STRIKE_ZONES.UPPER_IN, label: 'Upper-In' },
-    { id: STRIKE_ZONES.UPPER_MIDDLE, label: 'Upper-Mid' },
-    { id: STRIKE_ZONES.UPPER_AWAY, label: 'Upper-Away' },
-  ],
-  [
-    { id: STRIKE_ZONES.MIDDLE_IN, label: 'Mid-In' },
-    { id: STRIKE_ZONES.HEART, label: 'HEART' },
-    { id: STRIKE_ZONES.MIDDLE_AWAY, label: 'Mid-Away' },
-  ],
-  [
-    { id: STRIKE_ZONES.LOWER_IN, label: 'Low-In' },
-    { id: STRIKE_ZONES.LOWER_MIDDLE, label: 'Low-Mid' },
-    { id: STRIKE_ZONES.LOWER_AWAY, label: 'Low-Away' },
-  ],
-];
-
-// Statcast strike-zone bounds used by the spray cloud overlay.
-const ZONE_X_MIN = -0.7083;
-const ZONE_X_MAX = 0.7083;
-const ZONE_Z_BOT = 1.5;
-const ZONE_Z_TOP = 3.5;
+// Fixed grid-box layout aliases from strikeZoneGridMath.
+const GRID_BOX_PAD = STRIKE_ZONE_GRID_BOX_PAD;
+const GRID_BOX_GAP = STRIKE_ZONE_GRID_BOX_GAP;
+const CHASE_H = STRIKE_ZONE_CHASE_H;
+const CHASE_V = STRIKE_ZONE_CHASE_V;
+const INNER_LEFT = STRIKE_ZONE_INNER_LEFT;
+const INNER_TOP = STRIKE_ZONE_INNER_TOP;
+const GRID_WIDTH = STRIKE_ZONE_GRID_WIDTH;
+const GRID_HEIGHT = STRIKE_ZONE_GRID_HEIGHT;
+const CONTAINER_PAD = STRIKE_ZONE_CONTAINER_PAD;
 const GRID_CONTENT_PX = STRIKE_ZONE_GRID_CONTENT_SIZE;
-const CONTENT_LEFT = INNER_LEFT + GRID_PAD_PX;
-const CONTENT_RIGHT = CONTENT_LEFT + GRID_CONTENT_PX;
-const CONTENT_TOP = INNER_TOP + GRID_PAD_PX;
-const CONTENT_BOTTOM = CONTENT_TOP + GRID_CONTENT_PX;
-const EDGE_BAND_PX = GRID_PAD_PX + GRID_BOX_GAP;
-const CLOUD_PAD_PX = 64;
-const CLOUD_SIZE = STRIKE_ZONE_SIZE + CLOUD_PAD_PX * 2;
-const PX_PER_INCH_X = GRID_CONTENT_PX / 17;
-const PX_PER_INCH_Y = GRID_CONTENT_PX / 24;
+const CONTENT_LEFT = STRIKE_ZONE_CONTENT_LEFT;
+const CONTENT_TOP = STRIKE_ZONE_CONTENT_TOP;
+const CONTENT_RIGHT = STRIKE_ZONE_CONTENT_RIGHT;
+const CONTENT_BOTTOM = STRIKE_ZONE_CONTENT_BOTTOM;
+const CLOUD_PAD_PX = STRIKE_ZONE_CLOUD_PAD_PX;
+const CLOUD_SIZE = STRIKE_ZONE_CLOUD_SIZE;
 
 const FIELD_HEAT_CELL_PX = GRID_CONTENT_PX / 3;
 const FIELD_OUTER_L_POLYGONS = buildOuterLZonePolygons({
@@ -464,155 +489,13 @@ const FIELD_OUTER_L_POLYGONS = buildOuterLZonePolygons({
   innerBottom: CONTENT_BOTTOM,
 });
 
-/**
- * The visible layout has three bands on each side:
- *   padding (waste) -> chase strip -> shadow gap -> strike zone.
- * The strike boundary is the visible content rectangle, so taps exactly on
- * its border map to the inclusive rulebook edge and taps outside map to balls.
- */
-function gridToStatcastX(lx: number): number {
-  const stripOuter = GRID_BOX_PAD;
-  const stripInner = GRID_BOX_PAD + CHASE_V;
-
-  if (lx < stripOuter) {
-    const t = (stripOuter - lx) / GRID_BOX_PAD;
-    return ZONE_X_MIN - CHASE_BORDER_FT - t * SHADOW_BORDER_FT;
-  }
-  if (lx < stripInner) {
-    const t = (lx - stripOuter) / CHASE_V;
-    return ZONE_X_MIN - CHASE_BORDER_FT + t * (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-  }
-  if (lx < CONTENT_LEFT) {
-    const t = (lx - stripInner) / EDGE_BAND_PX;
-    return ZONE_X_MIN - SHADOW_BORDER_FT + t * SHADOW_BORDER_FT;
-  }
-  if (lx <= CONTENT_RIGHT) {
-    return ZONE_X_MIN + ((lx - CONTENT_LEFT) / GRID_CONTENT_PX) * (ZONE_X_MAX - ZONE_X_MIN);
-  }
-
-  const rightShadowStart = CONTENT_RIGHT;
-  const rightStripStart = rightShadowStart + EDGE_BAND_PX;
-  const rightStripEnd = rightStripStart + CHASE_V;
-  if (lx < rightStripStart) {
-    const t = (lx - rightShadowStart) / EDGE_BAND_PX;
-    return ZONE_X_MAX + t * SHADOW_BORDER_FT;
-  }
-  if (lx < rightStripEnd) {
-    const t = (lx - rightStripStart) / CHASE_V;
-    return ZONE_X_MAX + SHADOW_BORDER_FT + t * (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-  }
-  const t = (lx - rightStripEnd) / GRID_BOX_PAD;
-  return ZONE_X_MAX + CHASE_BORDER_FT + t * SHADOW_BORDER_FT;
-}
-
-/** Maps a grid-box touch Y to Statcast Z with the same band structure. */
-function gridToStatcastZ(ly: number): number {
-  const stripOuter = GRID_BOX_PAD;
-  const stripInner = GRID_BOX_PAD + CHASE_H;
-
-  if (ly < stripOuter) {
-    const t = (stripOuter - ly) / GRID_BOX_PAD;
-    return ZONE_Z_TOP + CHASE_BORDER_FT + t * SHADOW_BORDER_FT;
-  }
-  if (ly < stripInner) {
-    const t = (ly - stripOuter) / CHASE_H;
-    return ZONE_Z_TOP + CHASE_BORDER_FT - t * (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-  }
-  if (ly < CONTENT_TOP) {
-    const t = (ly - stripInner) / EDGE_BAND_PX;
-    return ZONE_Z_TOP + SHADOW_BORDER_FT - t * SHADOW_BORDER_FT;
-  }
-  if (ly <= CONTENT_BOTTOM) {
-    return ZONE_Z_TOP - ((ly - CONTENT_TOP) / GRID_CONTENT_PX) * (ZONE_Z_TOP - ZONE_Z_BOT);
-  }
-
-  const bottomShadowStart = CONTENT_BOTTOM;
-  const bottomStripStart = bottomShadowStart + EDGE_BAND_PX;
-  const bottomStripEnd = bottomStripStart + CHASE_H;
-  if (ly < bottomStripStart) {
-    const t = (ly - bottomShadowStart) / EDGE_BAND_PX;
-    return ZONE_Z_BOT - t * SHADOW_BORDER_FT;
-  }
-  if (ly < bottomStripEnd) {
-    const t = (ly - bottomStripStart) / CHASE_H;
-    return ZONE_Z_BOT - SHADOW_BORDER_FT - t * (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-  }
-  const t = (ly - bottomStripEnd) / GRID_BOX_PAD;
-  return ZONE_Z_BOT - CHASE_BORDER_FT - t * SHADOW_BORDER_FT;
-}
-
-/** Inverse of the mapping above, in inner-grid local SVG pixels. */
-function statcastToGrid(x: number, z: number) {
-  const leftChaseOuter = ZONE_X_MIN - CHASE_BORDER_FT;
-  const leftShadowOuter = ZONE_X_MIN - SHADOW_BORDER_FT;
-  let px: number;
-  if (x < leftChaseOuter) {
-    const t = Math.max(0, Math.min(1, (x - (leftChaseOuter - SHADOW_BORDER_FT)) / SHADOW_BORDER_FT));
-    px = -INNER_LEFT + t * GRID_BOX_PAD;
-  } else if (x < leftShadowOuter) {
-    const t = (x - leftChaseOuter) / (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-    px = -INNER_LEFT + GRID_BOX_PAD + t * CHASE_V;
-  } else if (x < ZONE_X_MIN) {
-    const t = (x - leftShadowOuter) / SHADOW_BORDER_FT;
-    px = -GRID_BOX_GAP + t * GRID_BOX_GAP;
-  } else if (x <= ZONE_X_MAX) {
-    px = GRID_PAD_PX + ((x - ZONE_X_MIN) / (ZONE_X_MAX - ZONE_X_MIN)) * GRID_CONTENT_PX;
-  } else {
-    const rightShadowOuter = ZONE_X_MAX + SHADOW_BORDER_FT;
-    const rightChaseOuter = ZONE_X_MAX + CHASE_BORDER_FT;
-    if (x < rightShadowOuter) {
-      const t = (x - ZONE_X_MAX) / SHADOW_BORDER_FT;
-      px = STRIKE_ZONE_SIZE + t * GRID_BOX_GAP;
-    } else if (x < rightChaseOuter) {
-      const t = (x - rightShadowOuter) / (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-      px = STRIKE_ZONE_SIZE + GRID_BOX_GAP + t * CHASE_V;
-    } else {
-      const t = Math.max(0, Math.min(1, (x - rightChaseOuter) / SHADOW_BORDER_FT));
-      px = STRIKE_ZONE_SIZE + GRID_BOX_GAP + CHASE_V + t * GRID_BOX_PAD;
-    }
-  }
-
-  const topChaseOuter = ZONE_Z_TOP + CHASE_BORDER_FT;
-  const topShadowOuter = ZONE_Z_TOP + SHADOW_BORDER_FT;
-  const bottomShadowOuter = ZONE_Z_BOT - SHADOW_BORDER_FT;
-  const bottomChaseOuter = ZONE_Z_BOT - CHASE_BORDER_FT;
-  let py: number;
-  if (z > topChaseOuter) {
-    const t = Math.max(0, Math.min(1, (z - topChaseOuter) / SHADOW_BORDER_FT));
-    py = -INNER_TOP + GRID_BOX_PAD - t * GRID_BOX_PAD;
-  } else if (z > topShadowOuter) {
-    const t = (topChaseOuter - z) / (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-    py = -INNER_TOP + GRID_BOX_PAD + t * CHASE_H;
-  } else if (z > ZONE_Z_TOP) {
-    const t = (topShadowOuter - z) / SHADOW_BORDER_FT;
-    py = -GRID_BOX_GAP + t * GRID_BOX_GAP;
-  } else if (z >= ZONE_Z_BOT) {
-    py = GRID_PAD_PX + ((ZONE_Z_TOP - z) / (ZONE_Z_TOP - ZONE_Z_BOT)) * GRID_CONTENT_PX;
-  } else if (z > bottomShadowOuter) {
-    const t = (ZONE_Z_BOT - z) / SHADOW_BORDER_FT;
-    py = STRIKE_ZONE_SIZE + t * GRID_BOX_GAP;
-  } else if (z > bottomChaseOuter) {
-    const t = (bottomShadowOuter - z) / (CHASE_BORDER_FT - SHADOW_BORDER_FT);
-    py = STRIKE_ZONE_SIZE + GRID_BOX_GAP + t * CHASE_H;
-  } else {
-    const t = Math.max(0, Math.min(1, (bottomChaseOuter - z) / SHADOW_BORDER_FT));
-    py = STRIKE_ZONE_SIZE + GRID_BOX_GAP + CHASE_H + t * GRID_BOX_PAD;
-  }
-
-  return { x: px, y: py };
-}
-
-function cloudDotColor(zone: string): string {
-  if (zone === 'HEART') return 'rgba(239, 68, 68, 0.55)';
-  if (zone === 'SHADOW') return 'rgba(64, 196, 255, 0.45)';
-  if (zone === 'CHASE') return 'rgba(255, 179, 0, 0.5)';
-  return 'rgba(148, 163, 184, 0.4)';
-}
-
 function InnerStrikeZone3x3({
   selectedZone,
   onSelectZone,
   currentBatter,
+  batterSide,
+  zoneBot,
+  zoneTop,
   pitches,
   gloveTarget,
   commandRating,
@@ -629,6 +512,9 @@ function InnerStrikeZone3x3({
   selectedZone: string;
   onSelectZone: (z: string) => void;
   currentBatter: BatterInfo;
+  batterSide: BatterHeatSide;
+  zoneBot: number;
+  zoneTop: number;
   pitches: NumberedPitch[];
   gloveTarget?: { x: number; z: number } | null;
   commandRating?: number;
@@ -642,10 +528,15 @@ function InnerStrikeZone3x3({
   realizedLocation?: { x: number; z: number } | null;
   animation?: PitchAnimation | null;
 }) {
+  const selectorRows = useMemo(
+    () => resolveSelectorGridCells(batterSide),
+    [batterSide],
+  );
+
   return (
     <View style={styles.innerGrid}>
-      {INNER_GRID.map((row) => (
-        <View key={row[0].id} style={styles.innerRow}>
+      {selectorRows.map((row, rowIndex) => (
+        <View key={`row-${rowIndex}`} style={styles.innerRow}>
           {row.map((cell) => (
             <InnerZoneCell
               key={cell.id}
@@ -675,6 +566,8 @@ function InnerStrikeZone3x3({
         effectiveCommand={effectiveCommand}
         realizedLocation={realizedLocation}
         animation={animation}
+        zoneBot={zoneBot}
+        zoneTop={zoneTop}
       />
     </View>
   );
@@ -691,6 +584,8 @@ interface GloveCloudOverlayProps {
   effectiveCommand?: number;
   realizedLocation?: { x: number; z: number } | null;
   animation?: PitchAnimation | null;
+  zoneBot?: number;
+  zoneTop?: number;
 }
 
 function GloveCloudOverlay({
@@ -704,8 +599,12 @@ function GloveCloudOverlay({
   effectiveCommand,
   realizedLocation,
   animation,
+  zoneBot,
+  zoneTop,
 }: GloveCloudOverlayProps) {
-  const markerPx = gloveTarget ? statcastToGrid(gloveTarget.x, gloveTarget.z) : null;
+  const markerPx = gloveTarget
+    ? statcastToGrid(gloveTarget.x, gloveTarget.z, zoneBot, zoneTop)
+    : null;
   if (!markerPx) return null;
 
   const cx = markerPx.x + CLOUD_PAD_PX;
@@ -720,11 +619,6 @@ function GloveCloudOverlay({
   const abilityTier = pitcherAbilityTier ?? getAbilityTier(effCmd);
   const tierAccentColor = getAbilityTierColor(abilityTier);
 
-  // Base radius: GOOD 1.0x baseline
-  const baseRadiusIn = getMaxErrorRadiusInches(effCmd);
-  const rxBase = baseRadiusIn * PX_PER_INCH_X;
-  const ryBase = baseRadiusIn * PX_PER_INCH_Y;
-
   // Execution Telemetry
   const timingTier =
     executionTelemetry?.timing_tier ?? executionTelemetry?.timingTier;
@@ -733,13 +627,17 @@ function GloveCloudOverlay({
   const isExecuted = Boolean(timingTier);
   const timingColor = timingTier ? getTimingTierColor(timingTier) : tierAccentColor;
 
-  // Executed radius (blooming / snapping: 0.52x PERFECT, 1.00x GOOD, 1.97x OKAY, 3.75x POOR)
-  const execRadiusIn =
+  // Base & executed radii (scaled vertically against per-batter zone height)
+  const executedRadiusIn =
     executionTelemetry?.executed_radius_inches ??
-    executionTelemetry?.executedRadiusInches ??
-    (timingTier ? getExecutedRadiusInches(baseRadiusIn, timingTier) : baseRadiusIn);
-  const rxExec = execRadiusIn * PX_PER_INCH_X;
-  const ryExec = execRadiusIn * PX_PER_INCH_Y;
+    executionTelemetry?.executedRadiusInches;
+  const { rxBase, ryBase, rxExec, ryExec } = computeGloveErrorRadiiPx(
+    effCmd,
+    timingTier,
+    executedRadiusIn,
+    zoneBot,
+    zoneTop,
+  );
 
   // Center Baseball icon
   const centerBallSize = 20;
@@ -826,7 +724,12 @@ function GloveCloudOverlay({
 }
 
 /** Resolve the exact realized pitch location, with legacy fallbacks. */
-function pitchRealizedLocation(pitch: ResolvedPitchDetails): { x: number; z: number } {
+function pitchRealizedLocation(
+  pitch: ResolvedPitchDetails,
+  zoneBot: number,
+  zoneTop: number,
+  batterSide: BatterHeatSide,
+): { x: number; z: number } {
   const execution = pitch.gameday_packet?.execution;
   if (
     execution &&
@@ -841,7 +744,12 @@ function pitchRealizedLocation(pitch: ResolvedPitchDetails): { x: number; z: num
     return { x: intent.targetX, z: intent.targetZ };
   }
 
-  const nominal = getZoneNominalTarget(pitch.actual_zone || 'heart');
+  const nominal = getZoneNominalTarget(
+    pitch.actual_zone || 'heart',
+    zoneBot,
+    zoneTop,
+    batterSide,
+  );
   return { x: nominal.x, z: nominal.z };
 }
 
@@ -849,10 +757,16 @@ function FieldPitchDots({
   pitches,
   scaleX,
   scaleY,
+  zoneBot,
+  zoneTop,
+  batterSide,
 }: {
   pitches: NumberedPitch[];
   scaleX: number;
   scaleY: number;
+  zoneBot: number;
+  zoneTop: number;
+  batterSide: BatterHeatSide;
 }) {
   if (pitches.length === 0) return null;
 
@@ -864,8 +778,8 @@ function FieldPitchDots({
   return (
     <View style={styles.fieldDotsOverlay}>
       {pitches.map(({ pitch, number }) => {
-        const location = pitchRealizedLocation(pitch);
-        const px = statcastToGrid(location.x, location.z);
+        const location = pitchRealizedLocation(pitch, zoneBot, zoneTop, batterSide);
+        const px = statcastToGrid(location.x, location.z, zoneBot, zoneTop);
         return (
           <View
             key={`${number}-${pitch.pitch_name}`}
@@ -920,10 +834,14 @@ function InnerZoneCell({
 }) {
   const isSelected = selectedZone === zoneId;
   const zonePitches = pitches.filter((p) => p.pitch.actual_zone === zoneId);
-  const slg = getZoneSlg(currentBatter.hot_zones, zoneId);
-  const heatBg = resolveZoneHeatColor(slg, 'selector');
+  const xwoba = getZoneXwoba(currentBatter.zone_xwoba, zoneId);
+  const heatBg = resolveZoneHeatColor(xwoba, 'selector');
 
-  const slgLabel = '.' + String(Math.floor(slg * 1000)).padStart(3, '0');
+  const xwobaMillis = Math.round(xwoba * 1000);
+  const xwobaLabel =
+    xwobaMillis >= 1000
+      ? (xwobaMillis / 1000).toFixed(3)
+      : '.' + String(Math.max(0, xwobaMillis)).padStart(3, '0');
 
   return (
     <TouchableOpacity
@@ -943,8 +861,8 @@ function InnerZoneCell({
           <Text style={[styles.cellLabel, { fontWeight: zoneId === STRIKE_ZONES.HEART ? '900' : '400' }]}>
             {displayLabel}
           </Text>
-          <Text style={[styles.slgLabel, { color: slg >= 0.6 ? Colors.yellow : Colors.textSecondary }]}>
-            {slgLabel}
+          <Text style={[styles.xwobaLabel, { color: xwoba >= 0.4 ? Colors.yellow : Colors.textSecondary }]}>
+            {xwobaLabel}
           </Text>
         </>
       )}
@@ -1039,10 +957,14 @@ function RecommendedTargetMarker({
   target,
   scaleX,
   scaleY,
+  zoneBot,
+  zoneTop,
 }: {
   target: { x: number; z: number } | null;
   scaleX: number;
   scaleY: number;
+  zoneBot: number;
+  zoneTop: number;
 }) {
   const pulse = useRef(new Animated.Value(0)).current;
 
@@ -1077,7 +999,7 @@ function RecommendedTargetMarker({
 
   if (!target) return null;
 
-  const px = statcastToGrid(target.x, target.z);
+  const px = statcastToGrid(target.x, target.z, zoneBot, zoneTop);
   const sx = Math.max(scaleX, 0.01);
   const sy = Math.max(scaleY, 0.01);
   const slotWidth = RECOMMENDED_TARGET_SIZE / sx;
@@ -1320,7 +1242,7 @@ const styles = StyleSheet.create({
   innerRow: { flex: 1, flexDirection: 'row', gap: 2 },
   innerCell: { flex: 1, borderRadius: 3, alignItems: 'center', justifyContent: 'center', padding: 2 },
   cellLabel: { fontSize: 9, color: '#FFF', textAlign: 'center' },
-  slgLabel: { fontSize: 8.5, fontWeight: '700', textAlign: 'center' },
+  xwobaLabel: { fontSize: 8.5, fontWeight: '700', textAlign: 'center' },
   // Numbered pitch markers
   pitchMarkersOverlay: {
     position: 'absolute',

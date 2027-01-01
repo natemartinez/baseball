@@ -10,6 +10,7 @@ import {
   ALL_ZONES,
   isStrike,
 } from '../types/api';
+import { resolveBatterSide } from '../components/gamefield/battingMath';
 
 function round1(val: number): number {
   return Math.round(val * 10) / 10;
@@ -214,17 +215,21 @@ export function calculateStrategyAndIntent(state: GameState): StrategyIntentDeci
   });
 
   // 2. Zone weights
-  const hotZones = batter?.hot_zones ?? {};
+  const zoneXwobaMap = batter?.zone_xwoba ?? {};
   const zoneWeightsRaw = ALL_ZONES.map((zone) => {
     let zw = 10.0;
-    const hotSlg = hotZones[zone] ?? 0.32;
+    const rawXwoba = zoneXwobaMap[zone];
+    const zoneXwoba =
+      typeof rawXwoba === 'number' && Number.isFinite(rawXwoba)
+        ? rawXwoba
+        : 0.315;
     const zoneIsStrike = isStrike(zone);
     const isChase = !zoneIsStrike;
 
     const zoneType =
-      hotSlg >= 0.5
+      zoneXwoba >= 0.360
         ? 'HOT_ZONE'
-        : hotSlg <= 0.28 || zone === STRIKE_ZONES.LOWER_AWAY || zone === STRIKE_ZONES.MIDDLE_AWAY
+        : zoneXwoba <= 0.270
           ? 'COLD_ZONE'
           : isChase
             ? 'CHASE_ZONE'
@@ -273,10 +278,8 @@ export function calculateStrategyAndIntent(state: GameState): StrategyIntentDeci
   });
 
   const topPitch = rankedPitchWeights[0]?.pitch_name ?? arsenal[0].name;
-  const pitcherHand: 'R' | 'L' = pitcher.throws === 'L' ? 'L' : 'R';
-  const batterRaw = batter.handedness ?? 'R';
-  const batterSide: 'R' | 'L' =
-    batterRaw === 'S' ? (pitcherHand === 'R' ? 'L' : 'R') : batterRaw === 'L' ? 'L' : 'R';
+  const pitcherHand: 'R' | 'L' = pitcher?.throws === 'L' ? 'L' : 'R';
+  const batterSide = resolveBatterSide(batter?.handedness, pitcherHand);
   const topZone = pitchSpecificZone(
     rankedZoneWeights[0]?.zone ?? STRIKE_ZONES.LOWER_AWAY,
     topPitch,

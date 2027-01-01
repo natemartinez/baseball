@@ -218,7 +218,7 @@ describe('Baseball asset and UI wiring', () => {
       new URL('../../gamefield/types.ts', import.meta.url),
       'utf8',
     );
-    assert.match(pitch, /<BaseballMesh[\s\S]*?radius=\{0\.12\}/);
+    assert.match(pitch, /<BaseballMesh[\s\S]*?radius=\{0\.22\}/);
     assert.match(pitch, /setFromAxisAngle\(spinAxis, elapsedRef\.current \* spinRate\)/);
     assert.match(pitch, /resolveVisualSpinRadPerSec/);
     assert.match(batted, /<BaseballMesh[\s\S]*?radius=\{ballRadius\}/);

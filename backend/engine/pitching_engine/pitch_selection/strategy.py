@@ -377,7 +377,7 @@ class PitchStrategy:
                     zw *= 0.7
                 else:
                     zw *= 0.22
-            elif zone in cold_set or zone in ('lower-away', 'middle-away'):
+            elif zone in cold_set:
                 zone_type = 'COLD_ZONE'
                 zw *= 2.4
             elif is_chase:

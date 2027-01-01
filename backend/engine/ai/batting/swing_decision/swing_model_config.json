@@ -45,8 +45,8 @@
     "ball": -0.3
   },
   "hot_cold": {
-    "center": 0.4,
-    "scale": 0.15,
+    "center": 0.315,
+    "scale": 0.08,
     "clamp": 1.0,
     "strike": 0.25,
     "ball": 0.1

@@ -57,7 +57,7 @@ export interface BaseballMeshProps {
  * The template is loaded once; instances share geometry/materials/textures.
  */
 export function BaseballMesh({
-  radius = 0.12,
+  radius = 0.22,
   fallback = null,
 }: BaseballMeshProps) {
   const [model, setModel] = useState<THREE.Group | null>(null);

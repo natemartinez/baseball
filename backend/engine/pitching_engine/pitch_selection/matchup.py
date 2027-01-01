@@ -9,8 +9,17 @@ to establish an authoritative, pre-baked game plan.
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from ...batting_engine.batter_info.batters import normalize_zone_xwoba
 from ...game_engine.game_logic.game_flow import _normalize_pitch_category
 from ..pitcher_info.pitch_objects import PITCH_CATEGORIES, PitchArsenal
+
+
+def _batter_attr(batter: Any, key: str) -> Any:
+    if batter is None:
+        return None
+    if isinstance(batter, dict):
+        return batter.get(key)
+    return getattr(batter, key, None)
 
 
 def _extract_player_val(player: Any, *keys: str) -> Any:
@@ -165,16 +174,20 @@ def evaluate_platoon_and_arsenal(
     putaway_weapon = max(putaway_scores, key=putaway_scores.get) if putaway_scores else primary_weapon
     grounder_weapon = max(grounder_scores, key=grounder_scores.get) if grounder_scores else primary_weapon
 
-    # 5. Batter Hot & Cold Zones
-    if isinstance(batter, dict):
-        hot_zones_data = batter.get('hot_zones') or batter.get('zones') or {}
-        b_id = batter.get('id')
-        b_name = str(batter.get('name') or 'Batter')
-    else:
-        hot_zones_data = getattr(batter, 'hot_zones', None) or getattr(batter, 'zones', None) or {}
-        b_id = getattr(batter, 'id', None)
-        b_name = str(getattr(batter, 'name', None) or 'Batter')
+    # 5. Batter Hot & Cold Zones (authoritative 13-zone xwOBA profile)
+    b_id = _batter_attr(batter, 'id')
+    b_name = str(_batter_attr(batter, 'name') or 'Batter')
+    raw_zones = _batter_attr(batter, 'zone_xwoba')
+    if not raw_zones:
+        for key in ('zones', 'hot_zones'):
+            candidate = _batter_attr(batter, key)
+            if isinstance(candidate, list) and any(
+                isinstance(item, dict) and 'xwoba' in item for item in candidate
+            ):
+                raw_zones = candidate
+                break
 
+    zone_xwoba = normalize_zone_xwoba(raw_zones)
     cold_zones: List[str] = []
     hot_zones: List[str] = []
 
@@ -186,10 +199,10 @@ def evaluate_platoon_and_arsenal(
     ]
 
     for z in ALL_ZONES:
-        slg = hot_zones_data.get(z, 0.32) if isinstance(hot_zones_data, dict) else 0.32
-        if slg >= 0.50:
+        xwoba = zone_xwoba.get(z, 0.315)
+        if xwoba >= 0.360:
             hot_zones.append(z)
-        elif slg <= 0.28 or z in ('lower-away', 'middle-away'):
+        elif xwoba <= 0.270:
             cold_zones.append(z)
 
     # Default attack zone: lower-away or first cold strike zone
