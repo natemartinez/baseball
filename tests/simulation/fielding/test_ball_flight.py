@@ -129,7 +129,8 @@ def test_solver_is_deterministic_and_fast():
     for _ in range(5000):
         compute_batted_ball_trace(100.0, 20.0, 5.0)
     elapsed = time.perf_counter() - started
-    assert elapsed < 2.0, f'5000 flight solves took {elapsed:.3f}s'
+    # Keep headroom for shared CI runners competing with pytest-xdist workers (<1ms/solve).
+    assert elapsed < 5.0, f'5000 flight solves took {elapsed:.3f}s'
 
 
 def test_feature_flag_disables_trace(monkeypatch):
