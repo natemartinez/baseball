@@ -5,20 +5,20 @@ from pathlib import Path
 from backend.engine.batting_engine.batter_info import (
     BatterInstanceManager,
     InGameBatterRatings,
-    DEFAULT_BATTER_ZONES,
+    DEFAULT_BATTER_ZONE_XWOBA,
     DEFAULT_BATTER_RATINGS,
-    LEAGUE_AVG_SLG,
-    normalize_hot_zones,
+    LEAGUE_AVG_XWOBA,
+    normalize_zone_xwoba,
     normalize_traits,
 )
 
 def test_batter_info_subpackage_exports():
     assert InGameBatterRatings is not None
     assert BatterInstanceManager is not None
-    assert isinstance(DEFAULT_BATTER_ZONES, dict)
+    assert isinstance(DEFAULT_BATTER_ZONE_XWOBA, dict)
     assert isinstance(DEFAULT_BATTER_RATINGS, dict)
-    assert LEAGUE_AVG_SLG == 0.400
-    assert callable(normalize_hot_zones)
+    assert LEAGUE_AVG_XWOBA == 0.315
+    assert callable(normalize_zone_xwoba)
     assert callable(normalize_traits)
 
 
@@ -41,5 +41,5 @@ def test_batter_info_functional_hydration():
     assert adj.effective_contact == 72.0
     assert adj.handedness == 'L'
     assert adj.batter_side == 'L'
-    assert 'heart' in adj.hot_zones
+    assert 'heart' in adj.zone_xwoba
 

@@ -211,8 +211,8 @@ def test_player_hydration_for_curated_and_derived_players():
             assert len(payload) >= 2
             assert all("velocity_display" in item for item in payload)
         else:
-            from backend.engine.batting_engine.batter_info.batters import normalize_hot_zones
-            zones = player.zones or normalize_hot_zones(None)
+            from backend.engine.batting_engine.batter_info.batters import normalize_zone_xwoba
+            zones = player.zone_xwoba or normalize_zone_xwoba(None)
             assert len(zones) == 13
 
 

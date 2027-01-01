@@ -35,7 +35,7 @@ def _resolve_flyout(game):
             'aim_x': rx,
             'aim_y': rz - 0.08,
             'timing_offset_ms': 45.0,
-            'charge': 0.3,
+            'charge': 0.25,
         },
     )
 
@@ -52,7 +52,7 @@ def test_manual_mode_defers_resolution_without_mutating_state():
             'aim_x': rx,
             'aim_y': rz - 0.08,
             'timing_offset_ms': 45.0,
-            'charge': 0.3,
+            'charge': 0.25,
         },
     )
 

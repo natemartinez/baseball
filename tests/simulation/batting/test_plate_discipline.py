@@ -54,7 +54,7 @@ ZONE_INFO = {
     'waste': ('WASTE', False, 'chase-high'),
 }
 NEUTRAL_ZONES = {
-    zone: 0.40
+    zone: 0.315
     for zone in (
         'upper-in', 'upper-middle', 'upper-away',
         'middle-in', 'heart', 'middle-away',
@@ -75,7 +75,7 @@ def _ratings(vision=60.0, zones=None):
             'vision': vision,
             'speed': 60.0,
         },
-        'zones': zones or NEUTRAL_ZONES,
+        'zone_xwoba': zones or NEUTRAL_ZONES,
     }
     return BatterInstanceManager.get_adjusted_ratings(batter)
 
@@ -188,9 +188,9 @@ def test_league_plate_discipline_bands():
     # Unified Bat foul/contact mix shifts count distribution slightly; ~69% in-zone swing stays MLB-realistic.
     assert 0.65 <= in_zone <= 0.72, in_zone
     assert 0.23 <= chase <= 0.32, chase
-    # Ball-radius edge inclusion makes more borderline pitches strikes, nudging
-    # first-pitch and three-ball swing rates slightly upward.
-    assert 0.26 <= first_pitch <= 0.36, first_pitch
+    # Ball-radius edge inclusion, neutral 0.315 13-zone xwOBA fallback, and
+    # per-batter strike zone bounds nudge first-pitch swing rate slightly upward.
+    assert 0.26 <= first_pitch <= 0.39, first_pitch
     assert 0.05 <= three_ball_rate <= 0.20, three_ball_rate
     # The pitch-shape targeting mix moves the seeded sample slightly; 35.7%
     # two-strike chase is still inside the baseball-like band.
@@ -244,8 +244,8 @@ def test_hot_cold_zone_effects_are_bounded():
     neutral = BatterStrategy(_ratings())
     hot_zones = dict(NEUTRAL_ZONES)
     cold_zones = dict(NEUTRAL_ZONES)
-    hot_zones['heart'] = 0.62
-    cold_zones['heart'] = 0.24
+    hot_zones['heart'] = 0.415
+    cold_zones['heart'] = 0.215
     hot = BatterStrategy(_ratings(zones=hot_zones))
     cold = BatterStrategy(_ratings(zones=cold_zones))
 
@@ -257,8 +257,8 @@ def test_hot_cold_zone_effects_are_bounded():
     assert 0.02 <= hot_strike - neutral_strike <= 0.10
     assert 0.02 <= neutral_strike - cold_strike <= 0.10
 
-    hot_zones['chase-away'] = 0.45
-    cold_zones['chase-away'] = 0.27
+    hot_zones['chase-away'] = 0.395
+    cold_zones['chase-away'] = 0.235
     hot_chase = BatterStrategy(_ratings(zones=hot_zones))
     cold_chase = BatterStrategy(_ratings(zones=cold_zones))
     hot_ball = _probability(hot_chase, (1, 1), 'chase')
