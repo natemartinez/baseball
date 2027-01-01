@@ -257,9 +257,15 @@ class PitchFlowOrchestrator:
             pitcher.record_at_bat_pitch(batter, pitch_name_thrown)
         if 'pitching_engine' in locals() and hasattr(pitching_engine, 'pitcher_state') and pitching_engine.pitcher_state:
             pitching_engine.pitcher_state.record_at_bat_pitch(batter, pitch_name_thrown)
+        ratings = self._context.batter.ratings
         is_strike = bool(exec_delivery.get('is_strike', False))
         actual_zone_name = nearest_zone_name(
-            is_strike, exec_delivery.get('realized_x', 0.0), exec_delivery.get('realized_z', 2.5)
+            is_strike,
+            exec_delivery.get('realized_x', 0.0),
+            exec_delivery.get('realized_z', 2.5),
+            sz_bot=ratings.sz_bot,
+            sz_top=ratings.sz_top,
+            batter_side=ratings.batter_side,
         )
         self._context.is_strike = is_strike
         self._context.actual_zone_name = actual_zone_name
@@ -278,7 +284,6 @@ class PitchFlowOrchestrator:
             self._context, description='Pitch in flight', gameday_packet=self._context.gameday_packet
         )
 
-        ratings = self._context.batter.ratings
         bat = Bat.from_ratings(ratings)
         bat_spec = bat.spec.to_dict()
 

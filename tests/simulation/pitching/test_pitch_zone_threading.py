@@ -501,3 +501,73 @@ class TestMatchupZoneXwobaNormalization:
             assert plan.hot_zones == []
             assert plan.cold_zones == []
             assert plan.recommended_attack_zone == "lower-away"
+
+
+class TestPitchOrchestratorZoneThreading:
+    def test_live_orchestrator_computes_batter_relative_actual_zone_name(self):
+        from backend.engine.game_engine.orchestration.pitch_orchestrator import (
+            PitchFlowOrchestrator,
+        )
+
+        pitcher = _make_pitcher("R")
+        tall_lhb = _make_batter(204, "Tall LHB", "L", sz_bot=2.20, sz_top=4.20)
+        short_rhb = _make_batter(205, "Short RHB", "R", sz_bot=1.20, sz_top=2.70)
+
+        # +X (+0.55) is inside for LHB; z=2.40 is in the lower third of [2.20, 4.20] -> lower-in
+        lhb_orch = PitchFlowOrchestrator(rng=random.Random(11))
+        lhb_res = lhb_orch.start_pitch(
+            pitcher=pitcher,
+            batter=tall_lhb,
+            balls=0,
+            strikes=0,
+            outs=0,
+            runners=(False, False, False),
+            situation="EMPTY_NEUTRAL",
+            pitch_count=1,
+            custom_target={"x": 0.55, "z": 2.40},
+            timing_tier="PERFECT",
+            timing_label="PERFECT!",
+        )
+        assert lhb_res["delivery"]["is_strike"] is True
+        assert lhb_res["actual_zone_name"] == "lower-in"
+        assert lhb_res["pending"].actual_zone_name == "lower-in"
+        assert lhb_res["pitch_details"]["actual_zone"] == "lower-in"
+
+        # Same (+0.55, 2.40) for short RHB ([1.20, 2.70]): +X is away, z=2.40 is upper third -> upper-away
+        rhb_orch = PitchFlowOrchestrator(rng=random.Random(11))
+        rhb_res = rhb_orch.start_pitch(
+            pitcher=pitcher,
+            batter=short_rhb,
+            balls=0,
+            strikes=0,
+            outs=0,
+            runners=(False, False, False),
+            situation="EMPTY_NEUTRAL",
+            pitch_count=1,
+            custom_target={"x": 0.55, "z": 2.40},
+            timing_tier="PERFECT",
+            timing_label="PERFECT!",
+        )
+        assert rhb_res["delivery"]["is_strike"] is True
+        assert rhb_res["actual_zone_name"] == "upper-away"
+        assert rhb_res["pending"].actual_zone_name == "upper-away"
+        assert rhb_res["pitch_details"]["actual_zone"] == "upper-away"
+
+        # Ball at +X (+1.00, 2.40) for LHB resolves to chase-in (vs chase-away for RHB)
+        lhb_chase_orch = PitchFlowOrchestrator(rng=random.Random(11))
+        lhb_chase = lhb_chase_orch.start_pitch(
+            pitcher=pitcher,
+            batter=tall_lhb,
+            balls=0,
+            strikes=0,
+            outs=0,
+            runners=(False, False, False),
+            situation="EMPTY_NEUTRAL",
+            pitch_count=1,
+            custom_target={"x": 1.00, "z": 2.40},
+            timing_tier="PERFECT",
+            timing_label="PERFECT!",
+        )
+        assert lhb_chase["delivery"]["is_strike"] is False
+        assert lhb_chase["actual_zone_name"] == "chase-in"
+        assert lhb_chase["pitch_details"]["actual_zone"] == "chase-in"
