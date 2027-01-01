@@ -18,9 +18,11 @@ from .pitcher_info.adjusted_ratings import (
 from .pitcher_info.active_pitcher import ActivePitcherState
 from .pitch_execution.calculations import calculate_pitch_delivery
 
+from ..batting_engine.batter_info.batters import _resolve_strike_zone_bounds
 from ..game_engine.geometry.gameday_math import (
     determine_situation_category,
     is_rulebook_strike,
+    resolve_zone_bounds,
 )
 
 
@@ -132,6 +134,9 @@ class PitchingEngine:
         team_strategy: Optional[Any] = None,
         flow_state: Optional[Any] = None,
         manager_override: Optional[Any] = None,
+        sz_bot: Optional[float] = None,
+        sz_top: Optional[float] = None,
+        batter_side: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Main Hand-Off Method:
@@ -147,6 +152,19 @@ class PitchingEngine:
         """
         r1, r2, r3 = runners
         sit_category = situation or determine_situation_category(balls, strikes, outs, r1, r2, r3)
+
+        if sz_bot is None and sz_top is None:
+            eff_sz_bot, eff_sz_top = resolve_zone_bounds(
+                *_resolve_strike_zone_bounds(self.batter)
+            )
+        else:
+            eff_sz_bot, eff_sz_top = resolve_zone_bounds(sz_bot, sz_top)
+
+        if batter_side is not None:
+            eff_batter_side = batter_side
+        else:
+            matchup = getattr(self.strategy, 'matchup_plan', None)
+            eff_batter_side = getattr(matchup, 'batter_side', None) or 'R'
 
         # 1. In-game adjusted ratings (without mutating persistent database objects)
         adjusted_ratings = PitcherInstanceManager.get_adjusted_ratings(
@@ -174,6 +192,9 @@ class PitchingEngine:
             team_strategy=team_strategy if team_strategy is not None else self.team_strategy,
             flow_state=flow_state if flow_state is not None else self.flow_state,
             manager_override=manager_override,
+            sz_bot=eff_sz_bot,
+            sz_top=eff_sz_top,
+            batter_side=eff_batter_side,
         )
 
         strat_result = {
@@ -356,6 +377,8 @@ class PitchingEngine:
             composure=composure,
             consistency=consistency,
             is_leverage=is_leverage,
+            sz_bot=eff_sz_bot,
+            sz_top=eff_sz_top,
         )
 
         pitch_category = PITCH_CATEGORIES.get(selected_pitch_name, 'Fastball')

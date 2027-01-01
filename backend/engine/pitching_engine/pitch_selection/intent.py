@@ -16,9 +16,8 @@ from ...game_engine.geometry.gameday_math import (
     ZONE_TARGET_BOUNDS,
     ZONE_X_MAX,
     ZONE_X_MIN,
-    ZONE_Z_BOT,
-    ZONE_Z_TOP,
     classify_gameday_zone,
+    resolve_zone_bounds,
     sample_zone_target,
 )
 
@@ -250,37 +249,50 @@ def mix_ball_intent(
     return recommended_zone
 
 
-def _sample_chase_target(rng) -> Tuple[str, float, float, str]:
+def _sample_chase_target(
+    rng,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: str = 'R',
+) -> Tuple[str, float, float, str]:
     rand = _rand_callable(rng)
     zone = 'chase-low' if rand() < 0.35 else 'chase-away'
-    x, z, category = sample_zone_target(zone, rng=rand)
+    x, z, category = sample_zone_target(
+        zone, rng=rand, sz_bot=sz_bot, sz_top=sz_top, batter_side=batter_side
+    )
     return zone, x, z, category
 
 
-def sample_waste_target(rng=None) -> Tuple[float, float, str]:
+def sample_waste_target(
+    rng=None,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: str = 'R',
+) -> Tuple[float, float, str]:
     """
     Samples a point at least half a chase width beyond the chase band on one
     side, guaranteeing ``classify_gameday_zone`` returns ``WASTE``. The
     canonical 13-zone display map is left untouched.
     """
     rand = _rand_callable(rng)
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
     margin = CHASE_BORDER_FT * (0.5 + 0.5 * rand())
     side = int(rand() * 4) % 4
 
     if side == 0:
         x = ZONE_X_MIN - CHASE_BORDER_FT - margin
-        z = ZONE_Z_BOT + (ZONE_Z_TOP - ZONE_Z_BOT) * rand()
+        z = bot + (top - bot) * rand()
     elif side == 1:
         x = ZONE_X_MAX + CHASE_BORDER_FT + margin
-        z = ZONE_Z_BOT + (ZONE_Z_TOP - ZONE_Z_BOT) * rand()
+        z = bot + (top - bot) * rand()
     elif side == 2:
         x = ZONE_X_MIN + (ZONE_X_MAX - ZONE_X_MIN) * rand()
-        z = ZONE_Z_BOT - CHASE_BORDER_FT - margin
+        z = bot - CHASE_BORDER_FT - margin
     else:
         x = ZONE_X_MIN + (ZONE_X_MAX - ZONE_X_MIN) * rand()
-        z = ZONE_Z_TOP + CHASE_BORDER_FT + margin
+        z = top + CHASE_BORDER_FT + margin
 
-    return x, z, classify_gameday_zone(x, z)
+    return x, z, classify_gameday_zone(x, z, sz_bot=bot, sz_top=top)
 
 
 def resolve_target_intent(
@@ -291,6 +303,9 @@ def resolve_target_intent(
     target_zone: Optional[str] = None,
     custom_target: Optional[Dict[str, float]] = None,
     rng=None,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: str = 'R',
 ) -> TargetIntent:
     """
     Resolves the target coordinates for one pitch.
@@ -302,6 +317,7 @@ def resolve_target_intent(
     4. recommended zone plus the probabilistic ball-intent mix
     """
     rand = _rand_callable(rng)
+    bot, top = resolve_zone_bounds(sz_bot, sz_top)
     normalized_intent = normalize_pitch_intent(pitch_intent)
 
     has_exact_target = bool(
@@ -315,12 +331,16 @@ def resolve_target_intent(
             nominal_zone=target_zone or recommended_zone,
             target_x=target_x,
             target_z=target_z,
-            intended_zone_cat=classify_gameday_zone(target_x, target_z),
+            intended_zone_cat=classify_gameday_zone(
+                target_x, target_z, sz_bot=bot, sz_top=top
+            ),
             is_manual_override=True,
         )
 
     if target_zone:
-        target_x, target_z, category = sample_zone_target(target_zone, rng=rand)
+        target_x, target_z, category = sample_zone_target(
+            target_zone, rng=rand, sz_bot=bot, sz_top=top, batter_side=batter_side
+        )
         return TargetIntent(
             nominal_zone=target_zone,
             target_x=target_x,
@@ -331,7 +351,9 @@ def resolve_target_intent(
 
     if normalized_intent == 'STRIKE':
         zone = recommended_zone if recommended_zone in _INNER_ZONES else 'heart'
-        target_x, target_z, category = sample_zone_target(zone, rng=rand)
+        target_x, target_z, category = sample_zone_target(
+            zone, rng=rand, sz_bot=bot, sz_top=top, batter_side=batter_side
+        )
         return TargetIntent(
             nominal_zone=zone,
             target_x=target_x,
@@ -341,7 +363,9 @@ def resolve_target_intent(
         )
 
     if normalized_intent == 'CHASE':
-        zone, target_x, target_z, category = _sample_chase_target(rand)
+        zone, target_x, target_z, category = _sample_chase_target(
+            rand, sz_bot=bot, sz_top=top, batter_side=batter_side
+        )
         return TargetIntent(
             nominal_zone=zone,
             target_x=target_x,
@@ -351,7 +375,9 @@ def resolve_target_intent(
         )
 
     if normalized_intent == 'WASTE':
-        target_x, target_z, category = sample_waste_target(rand)
+        target_x, target_z, category = sample_waste_target(
+            rand, sz_bot=bot, sz_top=top, batter_side=batter_side
+        )
         return TargetIntent(
             nominal_zone='waste',
             target_x=target_x,
@@ -361,7 +387,9 @@ def resolve_target_intent(
         )
 
     zone = mix_ball_intent(recommended_zone, balls, strikes, rng=rand)
-    target_x, target_z, category = sample_zone_target(zone, rng=rand)
+    target_x, target_z, category = sample_zone_target(
+        zone, rng=rand, sz_bot=bot, sz_top=top, batter_side=batter_side
+    )
     return TargetIntent(
         nominal_zone=zone,
         target_x=target_x,

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from ...batting_engine.batter_info.batters import _resolve_strike_zone_bounds
+from ...game_engine.geometry.gameday_math import resolve_zone_bounds
 from ..pitcher_info.pitch_objects import Pitch, PitchArsenal
 from .intent import (
     PitchSelectionError,
@@ -79,6 +81,11 @@ def _pitcher_hand(strategy: PitchStrategy) -> str:
 
 def _batter_side(strategy: PitchStrategy, pitcher_hand: str) -> str:
     raw = _value_from_player(getattr(strategy, 'batter', None), 'handedness', 'bats')
+    if raw is None:
+        matchup_plan = getattr(strategy, 'matchup_plan', None)
+        plan_side = getattr(matchup_plan, 'batter_side', None)
+        if plan_side:
+            return 'L' if str(plan_side).upper().startswith('L') else 'R'
     text = str(raw or 'R').upper()
     if text.startswith('S'):
         return 'L' if pitcher_hand == 'R' else 'R'
@@ -117,6 +124,9 @@ def select_pitch(
     team_strategy: Optional[Any] = None,
     flow_state: Optional[Any] = None,
     manager_override: Optional[Any] = None,
+    sz_bot: Optional[float] = None,
+    sz_top: Optional[float] = None,
+    batter_side: Optional[str] = None,
 ) -> PitchSelection:
     """
     Resolves who selects the pitch, the concrete pitch, and the target intent.
@@ -197,15 +207,26 @@ def select_pitch(
         velocity_mph = float(selected_pitch.velocity_mph)
         spin_rpm = int(selected_pitch.spin_rpm)
 
+    pitcher_hand = _pitcher_hand(strategy)
+    effective_batter_side = (
+        batter_side
+        if batter_side is not None
+        else _batter_side(strategy, pitcher_hand)
+    )
+    if sz_bot is None and sz_top is None:
+        eff_sz_bot, eff_sz_top = resolve_zone_bounds(
+            *_resolve_strike_zone_bounds(getattr(strategy, 'batter', None))
+        )
+    else:
+        eff_sz_bot, eff_sz_top = resolve_zone_bounds(sz_bot, sz_top)
+
     if normalized_intent is None and target_zone is None and not custom_target:
-        pitcher_hand = _pitcher_hand(strategy)
-        batter_side = _batter_side(strategy, pitcher_hand)
         strat_result = dict(strat_result)
         strat_result['recommended_zone'] = pitch_specific_zone(
             strat_result['recommended_zone'],
             selected_pitch_name,
             pitcher_hand=pitcher_hand,
-            batter_side=batter_side,
+            batter_side=effective_batter_side,
             last_pitch_name=last_pitch_name,
             last_target_zone=last_target_zone,
         )
@@ -218,6 +239,9 @@ def select_pitch(
         target_zone=target_zone,
         custom_target=custom_target,
         rng=rng,
+        sz_bot=eff_sz_bot,
+        sz_top=eff_sz_top,
+        batter_side=effective_batter_side,
     )
 
     return PitchSelection(
